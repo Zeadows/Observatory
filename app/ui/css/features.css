@@ -68,6 +68,7 @@
 .ask-bar-text { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s2); min-width: 0; }
 .ask-bar-title { font-size: var(--t-md); overflow-wrap: anywhere; } /* never clamped: Allow approves exactly what it says */
 .ask-bar-where { flex-basis: 100%; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); overflow-wrap: anywhere; }
+.ask-bar-warn { font-family: inherit; } /* recipient and "may have changed": words, not a path */
 .ask-bar-count, .ask-bar-timer { font-size: var(--t-xs); color: var(--muted); }
 .ask-bar-actions { display: flex; gap: var(--s2); margin-left: auto; }
 .ask-bar .ask-note { flex-basis: 100%; }

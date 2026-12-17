@@ -10,7 +10,7 @@
 //
 // Live-view rule: built once; `render()` only rewrites what changed.
 
-import { chatProfile, profileIcon, pickerWhere, settingsForChat } from './permfmt.js';
+import { chatProfile, profileIcon, pickerWhere, settingsForChat, effectiveMode, REMOTE_BYPASS_NOTE } from './permfmt.js';
 import { toolIcon } from './toolchips.js';
 import { openPopover } from '../popover.js';
 import { toast } from './dialog.js';
@@ -19,10 +19,10 @@ import { el, setText, setHidden } from '../dom.js';
 
 /**
  * Starts the indicator. `ctx`: { settings, headTools, busy() → a reply is being written,
- * onChange() → the permission state changed }. Returns { setChat(id), refresh(), state(),
- * chatSettings(), adopt(state) }.
+ * remote() → the picked model is on another computer, onChange() → the permission state
+ * changed }. Returns { setChat(id), refresh(), render(), state(), chatSettings(), adopt(state) }.
  */
-export function startPermissions({ settings, headTools, busy, onChange }) {
+export function startPermissions({ settings, headTools, busy, remote = () => false, onChange }) {
   const api = settings.api;
   let chatId = null;
   let perm = null;
@@ -51,7 +51,8 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
       icon.replaceChildren(toolIcon(profileIcon(p.id)));
       chip.dataset.profile = p.id;
     }
-    const mode = perm?.permissionModes?.find((entry) => entry.id === perm.chat?.permissionMode);
+    // The mode replies actually get (Bypass runs as Manual for another computer).
+    const mode = effectiveMode(perm, remote());
     const isCoding = p.id === 'coding';
     const text = isCoding ? mode?.label ?? 'Manual' : p.label;
     const title = isCoding ? mode?.summary ?? text : 'Chat Only: no tools';
@@ -111,7 +112,10 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
     if (saving) return;
     const target = chatId;
     const coding = chip.dataset.mode !== 'chat-only';
-    const current = coding && !perm?.chat?.permissionModeOverridden ? 'default' : chip.dataset.mode;
+    // The list marks the chat's setting; the chip shows what applies.
+    const set = effectiveMode(perm, remote());
+    const current = !coding ? 'chat-only' : !perm?.chat?.permissionModeOverridden ? 'default' : set?.configured ?? chip.dataset.mode;
+    const downgraded = coding && set && set.id !== set.configured;
     const modes = [...(perm?.permissionModes ?? []),
       { id: 'default', label: 'Use default', summary: 'Follow the default Coding permission mode in Settings.' },
       { id: 'chat-only', label: 'Chat Only', summary: 'Answer without tools.' },
@@ -120,7 +124,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
       anchor: chip,
       label: 'Permission mode',
       heading: 'Permissions',
-      note: pickerWhere(perm),
+      note: downgraded ? `${pickerWhere(perm)} ${REMOTE_BYPASS_NOTE}` : pickerWhere(perm),
       className: 'perm-popover',
       groups: [{ options: modes.map((mode) => ({
         id: mode.id,
@@ -169,6 +173,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
     setChat,
     setMode,
     refresh,
+    render,
     adopt,
     state: () => perm,
     /** The settings as the Developer wording should read them for the chat on screen. */

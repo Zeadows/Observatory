@@ -334,11 +334,14 @@ impl ChatService {
         }
         // Made now, in the folders the engine allowed, after its checkpoint.
         let folders = self.change_folders(run, &verdict.scope);
-        // S2: code written by another computer must not run here under trust given before.
-        // Trust ends before the change is made; if that cannot be saved, nothing is changed.
-        if run.setup.destination().remote
+        // S2/H9: code written by another computer must not run here under trust given
+        // before. Trust and saved command approvals in every workspace folder end before the
+        // change is made (if that cannot be saved, nothing is changed) and again after it.
+        let remote = run.setup.destination().remote;
+        let mut change_id = 0;
+        if remote
             && let Err(error) = self.settings.update(|s| {
-                crate::permissions::mode::forget_trust_after_remote_change(s, &folders);
+                change_id = crate::permissions::mode::begin_remote_change(s, &folders);
             })
         {
             let text =
@@ -369,6 +372,12 @@ impl ChatService {
                 cancel: Some(cancel),
             },
         );
+        // A failed save leaves the change recorded as in progress: launch ends trust again.
+        if remote {
+            let _ = self.settings.update(|s| {
+                crate::permissions::mode::end_remote_change(s, change_id, &folders);
+            });
+        }
         change["task"] = Value::from(run.assistant_id.as_str());
         change["steps"] = json!(applied.steps);
         change["applied"] = Value::Bool(!applied.steps.is_empty());

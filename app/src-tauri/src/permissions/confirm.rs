@@ -492,11 +492,11 @@ impl RaiseAction {
                     ),
                     Capability::Write => (
                         "Change files",
-                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, so trusted projects and saved command approvals there ask again after it changes them.",
+                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, and one project can load another's files. So after any change it makes, project trust and saved command approvals end in all your workspace folders, and the next run here asks again.",
                     ),
                     Capability::Execute => (
                         "Run commands",
-                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects.",
+                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects. A command may change files, so after each one (except read-only Git), project trust and saved command approvals end in all your workspace folders, and the next run here asks again.",
                     ),
                     Capability::Network => unreachable!("network access is unavailable"),
                 };

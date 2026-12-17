@@ -153,6 +153,7 @@ export function startChat(tauri, settings) {
     tray: ctx.tray,
     details: () => (state.selectedModel ? details.get(state.selectedModel) ?? null : null),
     busy: () => turns.size > 0,
+    remote: () => String(state.selectedModel ?? '').startsWith('@remote:'),
     onChange: () => ctx.syncEmpty?.(),
   });
 

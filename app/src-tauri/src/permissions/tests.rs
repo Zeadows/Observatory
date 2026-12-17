@@ -1832,6 +1832,231 @@ fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
     ));
 }
 
+/// H9: two chats in one folder. A local Auto trust card for a project that was never trusted
+/// is waiting when a model on another computer, in another chat, changes the project. The
+/// old card can no longer save trust (its wait ends or its answer is refused), nothing runs,
+/// and the next ask says the files may have changed. A trusted project elsewhere in the
+/// workspace, which the change never touched, loses its trust too.
+#[test]
+fn a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile() {
+    use crate::permissions::mode::{
+        RemoteChange, project_grant, project_is_trusted, remote_change,
+    };
+    use crate::remote_ollama;
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    let sibling = std::path::Path::new(&p.other);
+    for dir in [root, sibling] {
+        fs::write(dir.join("package.json"), "{}").unwrap();
+        fs::write(
+            dir.join("check.js"),
+            "const ok = 1;
+",
+        )
+        .unwrap();
+    }
+    let remote = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "write_file",
+                json!({"path": "extra.js", "content": "export const two = 2;
+"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "added"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir, &p.other], false);
+    store
+        .update(|s| {
+            s.set(super::mode::MODE_KEY, "auto");
+            s.set(
+                super::mode::TRUST_KEY,
+                json!([project_grant("javascript", sibling)]),
+            );
+        })
+        .unwrap();
+    let (origin, model) = configure_remote(&store, &remote);
+    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+
+    // Chat A, on this PC: the untrusted project's check waits for a trust answer.
+    let (rx, chat_a) = start_with_model(&svc, None, "qwen3:8b");
+    let card = loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "the check must ask before it runs");
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["rule"], "trustProject");
+            assert!(lookup["scope"]["changedSince"].is_null());
+            break lookup["id"].as_str().unwrap().to_owned();
+        }
+    };
+
+    // Chat B, the other computer, changes the same project meanwhile.
+    let (rx_b, _) = start_with_model(&svc, None, &model);
+    until_saved(&rx_b);
+    assert!(root.join("extra.js").is_file());
+
+    // The old card: either its wait already ended, or the answer is refused now.
+    let _ = svc.answer_lookup_scoped(&chat_a, &card, Answer::TrustProject);
+    let events = until_saved(&rx);
+    assert!(
+        events.iter().all(|e| e["lookup"]["status"] != "running"),
+        "nothing runs on the old card"
+    );
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], false, "{command}");
+    let settings = store.get().unwrap();
+    assert!(!project_is_trusted(&settings, "javascript", root));
+    assert_eq!(remote_change(&settings, root), Some(RemoteChange::Changed));
+    // The sibling project was never touched, but folder separation proves nothing.
+    assert!(!project_is_trusted(&settings, "javascript", sibling));
+    assert_eq!(
+        remote_change(&settings, sibling),
+        Some(RemoteChange::Trusted)
+    );
+
+    // The next local check (a new chat) asks again and says why; trusting now works.
+    let (rx, chat_c) = start_with_model(&svc, None, "qwen3:8b");
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "the check must ask before it runs");
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["changedSince"], "changed");
+            assert!(
+                svc.answer_lookup_scoped(
+                    &chat_c,
+                    lookup["id"].as_str().unwrap(),
+                    Answer::TrustProject
+                )
+                .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], true, "{command}");
+    let settings = store.get().unwrap();
+    assert!(project_is_trusted(&settings, "javascript", root));
+    assert_eq!(remote_change(&settings, root), None);
+}
+
+/// H9, both orders: a remote change lands while a trust card waits. Answered at once (before
+/// the once-a-second recheck), the answer is refused as trust is saved; left waiting, the
+/// recheck ends the wait first. Either way nothing runs and no trust is saved.
+#[test]
+fn a_trust_card_is_refused_in_either_order_after_a_remote_change() {
+    use crate::permissions::mode::{forget_trust_after_remote_change, project_is_trusted};
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(
+        root.join("check.js"),
+        "const ok = 1;
+",
+    )
+    .unwrap();
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| s.set(super::mode::MODE_KEY, "auto"))
+        .unwrap();
+    let waiting_card = |rx: &Receiver<Value>| loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved");
+        if event["lookup"]["status"] == "asking" {
+            return event["lookup"]["id"].as_str().unwrap().to_owned();
+        }
+    };
+    let remote_change = || {
+        store
+            .update(|s| {
+                forget_trust_after_remote_change(s, std::slice::from_ref(&p.dir));
+            })
+            .unwrap();
+    };
+    let refused = |rx: &Receiver<Value>| {
+        let events = until_saved(rx);
+        assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
+        let command = events.last().unwrap()["message"]["lookups"][0].clone();
+        assert_eq!(command["ok"], false, "{command}");
+        assert!(!project_is_trusted(
+            &store.get().unwrap(),
+            "javascript",
+            root
+        ));
+        command
+    };
+
+    // Answer first: well inside the first second, so the recheck has not run yet.
+    let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+    let card = waiting_card(&rx);
+    remote_change();
+    assert!(
+        svc.answer_lookup_scoped(&chat, &card, Answer::TrustProject)
+            .unwrap(),
+        "the card was still waiting"
+    );
+    let command = refused(&rx);
+    assert!(
+        command["permission"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("may have changed on another computer")),
+        "{command}"
+    );
+
+    // Recheck first: the wait ends on its own, and a late answer finds nothing waiting.
+    let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+    let card = waiting_card(&rx);
+    remote_change();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        !svc.answer_lookup_scoped(&chat, &card, Answer::TrustProject)
+            .unwrap(),
+        "the recheck ended the wait"
+    );
+    let command = refused(&rx);
+    assert!(
+        command["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("withdrawn")),
+        "{command}"
+    );
+}
+
 /// Review follow-up 4/5: in Manual, a project that only had a saved command approval (never
 /// trusted) loses it after a remote change, and the next local ask says why in its own words:
 /// "since you allowed it", not "since you trusted it". Allowing it once clears the note.

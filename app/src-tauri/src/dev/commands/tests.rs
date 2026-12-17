@@ -855,16 +855,19 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     ));
 }
 
-/// S2: a change made by a model on another computer ends trust in the projects around it,
-/// so the next local Auto run asks again and says why. Trusting again clears the note.
+/// S2/H9: a change made by a model on another computer ends trust in the projects around it
+/// and, since folder separation does not prove one project cannot load another's files, in
+/// every other project of the workspace too, so the next local Auto run asks again and says
+/// why. A project outside the workspace keeps its trust. Trusting again clears the note.
 #[test]
 fn a_remote_change_ends_project_trust_until_trusted_again() {
     use crate::permissions::mode::{
-        Mode, TRUST_KEY, changed_remotely, clear_remote_change, forget_trust_after_remote_change,
-        project_grant,
+        Mode, RemoteChange, TRUST_KEY, changed_remotely, clear_remote_change,
+        forget_trust_after_remote_change, project_grant, remote_change,
     };
     let dir = temp();
     let other = temp();
+    let outside = temp();
     std::fs::write(dir.0.join("Cargo.toml"), "").unwrap();
     std::fs::write(other.0.join("Cargo.toml"), "").unwrap();
     let folders = [dir.0.to_str().unwrap().to_owned()];
@@ -883,9 +886,11 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
     };
     let auto = |settings: &Settings| command_verdict(verdict.clone(), &plan, settings, Mode::Auto);
     let mut settings = Settings::default();
-    let trust = json!([project_grant("cargo", &plan.place.root), other.0]);
+    settings.set("allowedFolders", JsonValue::from(json!([dir.0, other.0])));
+    let trust = json!([project_grant("cargo", &plan.place.root), other.0, outside.0]);
     settings.set(TRUST_KEY, JsonValue::from(trust));
     assert_eq!(auto(&settings).decision, Decision::Allow);
+    let generation = crate::permissions::mode::change_generation(&settings);
 
     assert!(forget_trust_after_remote_change(&mut settings, &folders));
     let asked = auto(&settings);
@@ -899,11 +904,14 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
         asked.reason
     );
     assert!(changed_remotely(&settings, &plan.place.root));
-    // A project in another folder keeps its trust.
+    assert!(crate::permissions::mode::change_generation(&settings) > generation);
+    // An unrelated project in the same workspace loses its trust too; one outside keeps it.
     assert_eq!(
         crate::permissions::mode::trusted_projects(&settings),
-        [other.0.to_str().unwrap()]
+        [outside.0.to_str().unwrap()]
     );
+    assert!(changed_remotely(&settings, &other.0));
+    assert_eq!(remote_change(&settings, &outside.0), None);
     // Restoring the trust entry alone does not skip the ask while the note remains.
     let mut restored = settings.clone();
     restored.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
@@ -914,11 +922,71 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
     clear_remote_change(&mut settings, &plan.place.root);
     assert!(!changed_remotely(&settings, &plan.place.root));
     assert_eq!(auto(&settings).rule, "trustedProject");
-    // Nothing trusted nearby: nothing changes.
-    assert!(!forget_trust_after_remote_change(
-        &mut Settings::default(),
-        &folders
-    ));
+    // Nothing trusted nearby: nothing is removed, but the folder is still noted, so a project
+    // there that was never trusted hears that its files may have changed.
+    let mut fresh = Settings::default();
+    assert!(!forget_trust_after_remote_change(&mut fresh, &folders));
+    assert_eq!(
+        remote_change(&fresh, &plan.place.root),
+        Some(RemoteChange::Changed)
+    );
+    assert_eq!(remote_change(&fresh, &outside.0), None);
+    clear_remote_change(&mut fresh, &plan.place.root);
+    assert_eq!(remote_change(&fresh, &plan.place.root), None);
+    // A later remote change notes it again.
+    forget_trust_after_remote_change(&mut fresh, &folders);
+    assert_eq!(
+        remote_change(&fresh, &plan.place.root),
+        Some(RemoteChange::Changed)
+    );
+}
+
+/// H9: a remote change or command that never finished (the app closed while it ran) may have
+/// written after trust was given again here; launch ends that trust. Nothing in progress:
+/// launch changes nothing.
+#[test]
+fn launch_ends_trust_given_while_an_unfinished_remote_change_ran() {
+    use crate::permissions::mode::{
+        IN_PROGRESS_KEY, TRUST_KEY, begin_remote_change, change_generation, end_remote_change,
+        project_grant, project_is_trusted, recheck_at_launch,
+    };
+    let dir = temp();
+    std::fs::write(dir.0.join("Cargo.toml"), "").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let mut settings = Settings::default();
+    let id = begin_remote_change(&mut settings, &folders);
+    // Trusted again while the remote step was running, then the app stopped.
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &dir.0)])),
+    );
+    let before = change_generation(&settings);
+    assert!(recheck_at_launch(&mut settings));
+    assert!(!project_is_trusted(&settings, "cargo", &dir.0));
+    assert!(change_generation(&settings) > before);
+    assert!(!recheck_at_launch(&mut settings), "already rechecked");
+
+    // A finished run ends trust given while it ran, and leaves nothing for launch.
+    let id2 = begin_remote_change(&mut settings, &folders);
+    assert_ne!(id, id2);
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &dir.0)])),
+    );
+    end_remote_change(&mut settings, id2, &folders);
+    assert!(!project_is_trusted(&settings, "cargo", &dir.0));
+    assert_eq!(
+        settings
+            .get(IN_PROGRESS_KEY)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let quiet = settings.clone();
+    assert!(!recheck_at_launch(&mut settings));
+    assert_eq!(settings, quiet);
 }
 
 /// Review step 2/4: a change from another computer also removes the saved command approvals

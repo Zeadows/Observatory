@@ -523,7 +523,7 @@ pub fn command_verdict_for(
             (
                 Decision::Ask,
                 "trustProject",
-                "A model on another computer changed files in this project. Trust it again to run its tests, builds and code checks?",
+                "A model on another computer may have changed files in this project. Trust it again to run its tests, builds and code checks?",
             )
         } else if super::mode::project_is_trusted(settings, runner, &project) {
             (

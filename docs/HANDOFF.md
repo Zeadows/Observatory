@@ -150,7 +150,7 @@ not merged).** Closes the open parts above (review steps 1, 3 and 4):
   it is not withheld). A2 (ending trust and command approvals after a remote change) covers projects
   inside or around the changed folders only; sibling or linked projects outside them (another
   folder that imports these files, a path dependency, a workspace member elsewhere) keep their
-  trust.
+  trust. (Superseded by "Remote approval state" below: every workspace folder now loses it.)
 **Still open:** not checked in the real app window or against a real second computer.
 
 **Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3
@@ -166,6 +166,26 @@ pass unless the output was cut (then exit code only, partial); repeated identica
 count towards `checks`. The user's own test command sets the coverage needed. The reply saves `testEvidence` (`ids` of test steps it judged, `open`
 failures); `verifyfmt.js` leaves those steps to it. Older replies without it keep a runner-aware
 fallback. `agent.rs` keeps thin wrappers for the turn loop.
+
+**Remote approval state (2026-12-17, branch `t3/fix-remote-approval-state`, not merged).** H9 and
+the decision-text items of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list row 3):
+- `permissions/mode.rs`: a remote change or non-read-only remote command ends trust and
+  `commandRules` for every usable workspace folder, notes them in `foldersChangedRemotely`
+  (next ask: `changedSince: "changed"` for projects never trusted or allowed; cleared per
+  project in `projectsCheckedSinceRemoteChange` when trusted or allowed once) and bumps
+  `remoteChangeGeneration`. `begin_remote_change`/`end_remote_change` wrap each remote write
+  and command (trust ends before and after); `remoteChangesInProgress` left by a crash is
+  handled at launch (`recheck_store_at_launch`, `lifecycle/startup.rs`).
+- `chat/service/commands.rs`: a command card remembers the generation it was shown under; the
+  once-a-second recheck, the answer and the trust save (under the settings lock) all refuse
+  when it moved. Tests: `permissions::tests::a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile`
+  (two chats, one folder, sibling project loses trust) and `..._refused_in_either_order_...`.
+- UI: remote lookups offer Allow once only (`canChat`); the approval bar shows working folder,
+  recipient and the changed warning (`askfmt.askNotes`); wording says "may have changed"; the
+  permission chip shows the effective mode (`permfmt.effectiveMode`, Bypass → Manual remotely).
+- Not done: pending *change* (write) cards are not tied to the generation. If the save after a
+  remote run fails, trust given during the run lasts until the next launch, which ends it.
+  Not checked in the real window or against a real second computer.
 
 **In flight (2026-12-13, now superseded by the line above):**
 - Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.

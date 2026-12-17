@@ -83,8 +83,10 @@ read or changed by the model's file tools.
 permissions, command approvals and trusted projects, each with a button to remove it. "Allow for this
 chat" approvals end when Observatory closes. Turning the connection to another computer off in
 Settings › Model forgets its approval and workspace access. When another computer changes files
-or runs a command in a project, this PC's trust and command approvals for that project are
-removed, so the next run here asks again.
+or runs a command (other than read-only Git), this PC's project trust and command approvals in
+all your workspace folders are removed, since one project can load another's files. The next run
+here asks again and says files may have changed. A trust or command card that was already
+waiting can't be approved after that.
 
 **What Undo can't do.** Undo restores files that the model changed with its file tools. It can't
 reverse what a program did: a build, a test, an install, files a command wrote or anything sent

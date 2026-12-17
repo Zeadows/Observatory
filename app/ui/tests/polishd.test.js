@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { replyTimeline } from '../js/chat/timelinefmt.js';
 import { newTurn, applyEvent, liveMessage, liveStatusText } from '../js/chat/stream.js';
-import { askKind, askTitle, askWhere, pausedText } from '../js/chat/askfmt.js';
+import { askKind, askTitle, askWhere, askNotes, pausedText } from '../js/chat/askfmt.js';
 import { askState } from '../js/chat/askstate.js';
 import { askAnnouncement } from '../js/announcefmt.js';
 import { answerWithSeparateCheckLine, unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
@@ -233,5 +233,26 @@ test('the bar names exactly what Allow approves: the full path and a move destin
   const move = change({ tool: 'move_path', change: { kind: 'move', path: 'C:\\proj\\a.txt', to: 'C:\\proj\\old\\a.txt' } });
   assert.equal(askWhere(move), 'C:\\proj\\a.txt → C:\\proj\\old\\a.txt');
   assert.equal(askWhere(command()), '');
+  assert.equal(askWhere(lookup), '');
   assert.doesNotMatch(read('css/features.css').match(/\.ask-bar-title \{[^}]*\}/)[0], /line-clamp/);
+});
+
+test('the approval bar is as informed as the card: working folder, recipient and changed warning', () => {
+  const run = {
+    ...command(['test']),
+    args: { program: 'cargo', args: ['test'], cwd: '\\\\?\\C:\\proj\\crate' },
+    scope: { kind: 'command', remoteOrigin: 'http://192.168.1.5:11434', changedSince: 'trusted' },
+  };
+  assert.equal(askWhere(run), 'In C:\\proj\\crate');
+  const notes = askNotes(run);
+  assert.equal(notes[0], 'Recipient: http://192.168.1.5:11434');
+  assert.match(notes[1], /may have changed this project since you trusted it/);
+  assert.match(askNotes({ ...run, scope: { kind: 'command', changedSince: 'allowed' } })[0], /since you allowed this command/);
+  assert.match(askNotes({ ...run, scope: { kind: 'command', changedSince: 'changed' } })[0], /may have changed files in your workspace/);
+  assert.deepEqual(askNotes(command()), []);
+  assert.deepEqual(askNotes(lookup), []);
+  // The bar draws and announces them.
+  const bar = read('js/chat/askbar.js');
+  assert.match(bar, /askNotes\(next\)\.join/);
+  assert.match(bar, /\.\.\.askNotes\(next\)/);
 });

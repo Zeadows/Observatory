@@ -5,6 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- When another computer changes files or runs a command, I now end project trust and saved
+  command approvals in every workspace folder, not only the project it touched, because one
+  project can load another's files. Trust is ended again when that step finishes, and at launch
+  if the app closed while it ran. A trust or command card that was already waiting (in another
+  chat in the same folder, say) can no longer be approved afterwards, and the next ask says
+  files "may have changed", including for projects that were never trusted. The approval bar
+  above the message box now shows the recipient, that warning and the command's working folder,
+  like the full card. A lookup for another computer no longer offers "Allow for this chat",
+  which was always refused, and the permission chip shows Manual (and why) when a chat set to
+  Bypass uses a model on another computer.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

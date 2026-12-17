@@ -6,7 +6,7 @@
 // else cannot approve: a new step ignores clicks for a moment, a held key does not repeat, and
 // focus left in the bar moves off the buttons when the next step arrives.
 
-import { askTitle, askWhere } from './askfmt.js';
+import { askTitle, askWhere, askNotes } from './askfmt.js';
 import { askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
 import { el, setText, setHidden } from '../dom.js';
@@ -28,10 +28,12 @@ export function startAskBar({ after, scroller, input, view }) {
   const count = el('span', 'ask-bar-count');
   const timer = el('span', 'ask-bar-timer num');
   const where = el('span', 'ask-bar-where');
+  // Recipient and "may have changed" warning, as the full card says them.
+  const warn = el('span', 'ask-bar-where ask-bar-warn');
   const note = el('p', 'ask-note');
   note.setAttribute('role', 'status');
   const text = el('div', 'ask-bar-text');
-  text.append(title, count, timer, where);
+  text.append(title, count, timer, where, warn);
   const button = (className, label) => {
     const b = el('button', className, label);
     b.type = 'button'; // inside the composer's form: never its submit button
@@ -115,10 +117,13 @@ export function startAskBar({ after, scroller, input, view }) {
     setText(title, askTitle(next));
     setText(where, askWhere(next));
     setHidden(where, !askWhere(next));
+    const notes = askNotes(next).join(' ');
+    setText(warn, notes);
+    setHidden(warn, !notes);
     setText(allow, first.label);
     allow.title = first.title;
     allow.dataset.scope = first.scope;
-    bar.setAttribute('aria-label', `Waiting for your approval: ${[askTitle(next), askWhere(next)].filter(Boolean).join(', ')}`);
+    bar.setAttribute('aria-label', `Waiting for your approval: ${[askTitle(next), askWhere(next), ...askNotes(next)].filter(Boolean).join(', ')}`);
     bar.hidden = false;
     unsubscribe = askState(next).subscribe(draw);
     timerId = setInterval(draw, 1000);

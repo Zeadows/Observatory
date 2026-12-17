@@ -12,7 +12,7 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE } from '../js/chat/commandsteps.js';
+import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -286,7 +286,9 @@ test('What was sent shows the connected peer and its IP at approval when it chan
 });
 
 test('the trust-again card after another computer changed a project names host access and Undo limits', () => {
-  assert.match(CHANGED_TRUST_NOTE, /another computer changed files/);
+  // Trust ends before the remote step runs, so the code only may have changed.
+  assert.match(CHANGED_TRUST_NOTE, /another computer may have changed files/);
+  assert.match(CHANGED_APPROVAL_NOTE, /may have changed files/);
   assert.match(CHANGED_TRUST_NOTE, /on this PC with your account’s access/);
   assert.match(CHANGED_TRUST_NOTE, /cannot reverse what a program does/);
   assert.match(COMMAND_ACCESS, /network/);
@@ -308,4 +310,15 @@ test('a command ask says what changed since: trusted, a saved approval, or nothi
   assert.equal(commandAskText({ changedSince: 'trusted' }).note, CHANGED_TRUST_NOTE);
   assert.deepEqual(commandAskText({}), { title: 'Allow this command?', note: null });
   assert.equal(commandAskText(trust).note, null);
+});
+
+test('H9: a project never trusted or allowed still hears that another computer may have changed the workspace', () => {
+  const trust = commandAskText({ canTrustProject: true, changedSince: 'changed' });
+  assert.equal(trust.title, 'Trust this project to run its tests, builds and code checks?');
+  assert.equal(trust.note, CHANGED_FOLDER_NOTE);
+  const plain = commandAskText({ changedSince: 'changed' });
+  assert.equal(plain.title, 'Allow this command?');
+  assert.match(plain.note, /may have changed files in your workspace/);
+  assert.match(plain.note, /cannot reverse what a program does/);
+  assert.doesNotMatch(plain.note, /trusted|allowed this command/);
 });

@@ -12,6 +12,20 @@ pub const REMOTE_CHANGED_KEY: &str = "projectsChangedRemotely";
 /// apart from trust so the next ask says "since you allowed it", not "since you trusted it".
 /// Only the wording of the next ask uses it: the approvals themselves are already gone.
 pub const APPROVAL_CHANGED_KEY: &str = "commandApprovalsChangedRemotely";
+/// H9: counts changes and commands from another computer. A decision that waited (a trust or
+/// command card) compares it with the count it saw, so an older card cannot save trust or
+/// clear a note after code may have changed.
+pub const GENERATION_KEY: &str = "remoteChangeGeneration";
+/// H9: the workspace folders a model on another computer may have changed. Folder separation
+/// does not prove one project cannot run another's code, so every project in them is noted,
+/// trusted or not. Only the wording of the next ask uses it.
+pub const FOLDERS_CHANGED_KEY: &str = "foldersChangedRemotely";
+/// Projects approved here again (trusted, or a command allowed) since the last remote change,
+/// so their next ask no longer says files may have changed.
+pub const CHECKED_KEY: &str = "projectsCheckedSinceRemoteChange";
+/// Remote changes and commands that started and have not finished. Trust is ended before and
+/// again after each one; a crash in between leaves the entry, and launch ends trust again.
+pub const IN_PROGRESS_KEY: &str = "remoteChangesInProgress";
 
 /// What a project had here before another computer changed it (the next ask says which).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +34,8 @@ pub enum RemoteChange {
     Trusted,
     /// It had a saved command approval, and no trust.
     Allowed,
+    /// It had neither, but is in a workspace folder another computer may have changed.
+    Changed,
 }
 
 impl RemoteChange {
@@ -27,6 +43,7 @@ impl RemoteChange {
         match self {
             Self::Trusted => "trusted",
             Self::Allowed => "allowed",
+            Self::Changed => "changed",
         }
     }
 }
@@ -202,15 +219,113 @@ pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> 
     })
 }
 
-/// A model on another computer changed files in `folders`. Every trusted project inside
-/// them (or holding them) loses its trust, so the next local Auto run asks again instead of
-/// running code that other computer may have planted. Saved command approvals
-/// (`commandRules`) for those projects, or for a program inside the changed folders, are
-/// removed for the same reason: any of them could run the changed code. Returns whether
-/// anything changed.
+/// A model on another computer changed files in `folders`, or ran a command that may have.
+/// Folder separation does not prove execution independence (a project elsewhere in the
+/// workspace can import these files), so every project in the current workspace folders loses
+/// its trust, and the saved command approvals (`commandRules`) for them, or for a program
+/// inside them, are removed too. The next local run asks again instead of running code that
+/// other computer may have planted. The change count goes up, so a card that was already
+/// waiting cannot save trust. Returns whether any trust or approval was removed.
 pub fn forget_trust_after_remote_change(settings: &mut Settings, folders: &[String]) -> bool {
-    let trust = forget_project_trust(settings, folders);
-    forget_command_rules(settings, folders) || trust
+    let mut all = folders.to_vec();
+    for folder in workspace_folders(settings) {
+        if !all.iter().any(|f| same_project(f, Path::new(&folder))) {
+            all.push(folder);
+        }
+    }
+    let generation = change_generation(settings).saturating_add(1);
+    settings.set(GENERATION_KEY, JsonValue::from(json!(generation)));
+    let mut noted = listed_projects(settings, FOLDERS_CHANGED_KEY);
+    for folder in &all {
+        if !noted.iter().any(|f| same_project(f, Path::new(folder))) {
+            noted.push(folder.clone());
+        }
+    }
+    settings.set(FOLDERS_CHANGED_KEY, JsonValue::from(json!(noted)));
+    settings.set(CHECKED_KEY, JsonValue::from(json!([])));
+    let trust = forget_project_trust(settings, &all);
+    forget_command_rules(settings, &all) || trust
+}
+
+/// The workspace folders the permission engine uses (only the usable ones).
+fn workspace_folders(settings: &Settings) -> Vec<String> {
+    crate::dev::policy::usable_folders(&crate::settings::service::stored_folders(settings))
+}
+
+/// How many changes and commands from another computer have been noted (see [`GENERATION_KEY`]).
+pub fn change_generation(settings: &Settings) -> u64 {
+    settings
+        .get(GENERATION_KEY)
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0)
+}
+
+/// H9: before a change or command from another computer runs. Ends trust as
+/// [`forget_trust_after_remote_change`] does and records the run as in progress. Returns the
+/// id to pass to [`end_remote_change`] once it has finished.
+pub fn begin_remote_change(settings: &mut Settings, folders: &[String]) -> u64 {
+    forget_trust_after_remote_change(settings, folders);
+    let id = change_generation(settings);
+    let mut running = in_progress(settings);
+    running.push(json!({"id": id, "folders": folders}));
+    settings.set(IN_PROGRESS_KEY, JsonValue::from(Value::Array(running)));
+    id
+}
+
+/// H9: after the change or command has finished (or failed). Trust given while it ran is ended
+/// again, since the run may have written after it.
+pub fn end_remote_change(settings: &mut Settings, id: u64, folders: &[String]) {
+    let running: Vec<_> = in_progress(settings)
+        .into_iter()
+        .filter(|entry| entry["id"].as_u64() != Some(id))
+        .collect();
+    settings.set(IN_PROGRESS_KEY, JsonValue::from(Value::Array(running)));
+    forget_trust_after_remote_change(settings, folders);
+}
+
+fn in_progress(settings: &Settings) -> Vec<Value> {
+    settings
+        .get(IN_PROGRESS_KEY)
+        .map(JsonValue::to_serde_json)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// H9: at launch, a remote change or command that never finished (the app closed or crashed
+/// while it ran) may have written after trust was given again. End trust once more and clear
+/// the record. Returns whether anything was in progress.
+pub fn recheck_at_launch(settings: &mut Settings) -> bool {
+    let running = in_progress(settings);
+    if running.is_empty() {
+        return false;
+    }
+    let mut folders = Vec::new();
+    for entry in &running {
+        for folder in entry["folders"].as_array().into_iter().flatten() {
+            if let Some(folder) = folder.as_str()
+                && !folders.iter().any(|f| f == folder)
+            {
+                folders.push(folder.to_owned());
+            }
+        }
+    }
+    settings.set(IN_PROGRESS_KEY, JsonValue::from(json!([])));
+    forget_trust_after_remote_change(settings, &folders);
+    true
+}
+
+/// [`recheck_at_launch`] on the settings file, writing only when something was in progress.
+pub fn recheck_store_at_launch(store: &observatory_chats::SettingsStore) -> Result<(), String> {
+    let pending = store.get().is_ok_and(|s| !in_progress(&s).is_empty());
+    if !pending {
+        return Ok(());
+    }
+    store
+        .update(|s| {
+            recheck_at_launch(s);
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// The canonical form of `path`, or of its folder when the file itself is gone, so a saved
@@ -338,12 +453,28 @@ pub fn changed_remotely(settings: &Settings, project: &Path) -> bool {
 pub fn remote_change(settings: &Settings, project: &Path) -> Option<RemoteChange> {
     if changed_remotely(settings, project) {
         Some(RemoteChange::Trusted)
+    } else if listed_projects(settings, APPROVAL_CHANGED_KEY)
+        .iter()
+        .any(|saved| same_project(saved, project))
+    {
+        Some(RemoteChange::Allowed)
     } else {
-        listed_projects(settings, APPROVAL_CHANGED_KEY)
+        let checked = listed_projects(settings, CHECKED_KEY)
             .iter()
-            .any(|saved| same_project(saved, project))
-            .then_some(RemoteChange::Allowed)
+            .any(|saved| same_project(saved, project));
+        let folders = canonical_folders(&listed_projects(settings, FOLDERS_CHANGED_KEY));
+        (!checked && near(&project.to_string_lossy(), &folders)).then_some(RemoteChange::Changed)
     }
+}
+
+/// Notes that `project` was approved here again since the last remote change.
+fn mark_checked(settings: &mut Settings, project: &Path) {
+    let mut checked = listed_projects(settings, CHECKED_KEY);
+    if checked.iter().any(|saved| same_project(saved, project)) {
+        return;
+    }
+    checked.push(project.to_string_lossy().into_owned());
+    settings.set(CHECKED_KEY, JsonValue::from(json!(checked)));
 }
 
 fn clear_listed(settings: &mut Settings, key: &str, project: &Path) {
@@ -361,12 +492,14 @@ fn clear_listed(settings: &mut Settings, key: &str, project: &Path) {
 pub fn clear_remote_change(settings: &mut Settings, project: &Path) {
     clear_listed(settings, REMOTE_CHANGED_KEY, project);
     clear_listed(settings, APPROVAL_CHANGED_KEY, project);
+    mark_checked(settings, project);
 }
 
 /// Allowing a command here again (once, or a new saved approval) clears the approval note.
 /// The trust note stays: it still gates Auto until the project is trusted again.
 pub fn clear_approval_change(settings: &mut Settings, project: &Path) {
     clear_listed(settings, APPROVAL_CHANGED_KEY, project);
+    mark_checked(settings, project);
 }
 
 #[cfg(test)]
