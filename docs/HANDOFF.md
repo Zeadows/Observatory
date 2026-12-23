@@ -23,10 +23,13 @@ IDs (F1…F22) used below.
 - **S15 chat branching and replay (2026-12-24, branch `t3/chat-branching-replay`, not merged,
   not reviewed).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
   chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
-  `Permissions::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
   `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
   `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
-  - It touches approvals and Undo, so it needs an independent review before merging.
+  - Its safety review (2026-12-24) found nine things, all fixed on the branch: a panic on Try again
+    or Edit inside a summarised part with a remote model (`switch::unchosen_summary`), a Chat Only
+    version keeping the other version's workspace access, "Allow for this chat" stored before its
+    card was known to be waiting, and smaller ones. The fixes have not been reviewed.
   - **Not checked:** the real window, a real model, a screen reader, Linux.
 
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and

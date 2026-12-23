@@ -108,7 +108,7 @@ is inside, and a test fails if another module builds these paths. The one except
 
 The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory` on Windows. Its
 storage holds small page preferences (theme, Settings tab, Monitor view, Side Chat's "Can see
-main chat" choice per computer), apart from the data folder and not in backups.
+main chat" choice per computer, which other versions' commands were mentioned), apart from the data folder and not in backups.
 
 ## Chat storage format
 

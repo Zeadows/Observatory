@@ -1181,7 +1181,7 @@ its version number are unchanged.
 |---|---|---|---|
 | `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
 | `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
-| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest). Changes nothing | invalid id, chat not found |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `commandReplies` are the ids of the replies that ran the `commands`. Changes nothing | invalid id, chat not found |
 | `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
 
 Changed commands:
@@ -1190,8 +1190,9 @@ Changed commands:
   are kept as a version. Without it, the last question is answered again, as before.
 - `chat_version_switch` and the `start` event of `chat_edit` and `chat_regenerate` may carry
   `permissionsNote`: what ended with the branch that was shown. "Allow for this chat" and Bypass
-  always end. Showing a branch whose last agent reply ran in a stricter mode saves that mode
-  again; a mode is never made wider.
+  always end. Showing a branch goes by its last reply: a stricter mode it ran in is saved again
+  (Manual when it names none), and one without workspace tools makes the chat Chat Only. Neither
+  the mode nor the profile is ever made wider.
 - `chat_undo` accepts a reply that is not shown (refused while a reply is being written in the
   chat). A step is refused when a later change of a reply on another branch line, still on disk,
   touches the same path or a folder around or inside it.
@@ -1209,7 +1210,13 @@ Changed commands:
   `chat_branches`, `chat_branch_files` and `chat_replay`, plus the page's own switch and Undo.
 - The Branches button and the switcher are hidden while a chat has one version.
 - `#chat-files-notice` names files another version left on disk, with that reply's Undo or the
-  reason it is refused. Closing it lasts until there is something new to say.
+  reason it is refused. Closing it lasts until there is something new to say. With commands only,
+  it comes once for each reply in `commandReplies` (`localStorage`
+  `observatory.branches.commandsSeen`, the newest 500 ids).
+- After a refusal of `chat_edit` or `chat_regenerate` the page reads `chat_get` and shows what the
+  file has if its messages differ.
+- `wireReplyControls` (`chat/render.js`) makes the links and code buttons of drawn replies work, in the
+  conversation, Side Chat and Replay.
 - "Try again" (was "Regenerate") is on every reply that answers a question.
 - The Markdown export dialog offers "Include other versions" when there are some.
 

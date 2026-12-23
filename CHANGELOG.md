@@ -14,11 +14,12 @@ Built and tested; not yet checked in the real window. Design:
   and everything after it stay as another version, as they do when I edit a message.
 - **Branches panel.** A chat with more than one version has a Branches button. It opens a small
   tree beside the chat, and choosing a row shows that branch. The "‹ 2 / 3 ›" switcher is unchanged.
-- **Switching versions never changes files.** When another version's changes are still on disk, the
+- **Switching versions never changes files.** When the files may hold another version's changes, the
   chat says so, names the files and offers that reply's Undo. Undo is refused, with the reason,
   when a later change in another version touches the same file or folder.
 - **Permission doesn't cross versions.** "Allow for this chat" and Bypass end when the version
-  changes. A version that last ran in a stricter mode gets that mode back; a mode never gets wider.
+  changes. A version gets back the stricter mode its last reply ran in, and is Chat Only again if
+  that reply had no workspace tools. Neither ever gets wider.
 - **Replay.** A reply that used tools has a Replay button: its thinking, tool calls, approvals,
   diffs, commands and output in order, with a scrubber and arrow keys. It only reads, and says when
   a record is incomplete. New replies also record where each request's text and thinking ended.

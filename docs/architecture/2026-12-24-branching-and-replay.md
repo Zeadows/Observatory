@@ -43,7 +43,7 @@ below). Older builds ignore them.
 |---|---|
 | Request to the model | Built from `messages`, so only the active path is sent. |
 | What was sent | The record belongs to its reply and moves with it. A rebuilt body uses the active path. |
-| Summaries / compaction | A summary applies only when every message it covers is shown. Otherwise it is kept, unused, until that branch is shown again. |
+| Summaries / compaction | A summary applies only when every message it covers is shown. Otherwise it is kept, unused, until that branch is shown again. Edit and Try again inside a summarised part ignore it, also when deciding what a remote model may get. |
 | Context meter | Counts the active path only. |
 | History choice (remote models) | Bound to a message id. If that message isn't on the shown path, the choice doesn't apply and I am asked again. |
 | Side Chat | "See this chat" sees the active path only. |
@@ -63,7 +63,10 @@ folder on disk.
 Checkpoints are kept per reply, so each branch already has its own. New here:
 
 - The chat shows a notice when a reply that is *not shown* made changes that are still on disk. It
-  names the files and offers that reply's Undo, or the reason it can't be used.
+  names the files and offers that reply's Undo, or the reason it can't be used. It comes from the
+  Undo records, not from comparing the disk, so it says "may include".
+- When a hidden version only ran commands, the notice comes once for each reply that ran them, not
+  every session. The page remembers which replies it mentioned.
 - Undo works by reply id, shown or hidden, and marks the reply wherever it is stored.
 - **A change is refused** when a later change that is still on disk, made by a reply on *another
   branch line*, touches the same path or a folder around or inside it. The other change must be
@@ -86,14 +89,24 @@ One rule: **when the shown branch changes, permission given in the conversation 
 |---|---|
 | "Allow for this chat" approvals | Cleared. I am asked again. |
 | Bypass mode | Ends; the chat goes back to Manual. |
-| Permission mode | Never becomes wider. Switching to a branch whose last agent reply ran in a stricter mode lowers the chat to that mode. |
+| Permission mode | Never becomes wider. Switching goes by the last reply shown, and only by that one: a stricter mode it ran in comes back, and a reply that names no mode counts as Manual. |
+| Profile (Chat Only, Coding) | Never becomes wider. Switching to a branch whose last reply had no workspace tools makes the chat Chat Only again. Going back to Coding is my choice, with its confirmation. |
 | Pending approval card | Edit, Try again and switching are refused while a reply is running, so a card can't outlive its branch. Answers are matched by the unique id of the step. |
 | Plan approval | Works only when that plan is the last reply shown. |
 | Remote history choice | See the table above. |
 | Remote consent and workspace access | Belong to the address, not to a chat, so branches can't widen them. |
 | "Always allow" rules and project trust | Belong to a folder and are visible in Settings; unchanged. |
 
-The page says when approvals or a mode ended.
+The page says when approvals, a mode or the workspace tools ended.
+
+A reply doesn't record *why* it had no tools. One written in Coding by a model that can't use tools
+looks the same as a Chat Only one, so switching to it also gives Chat Only. That is the strict side.
+
+"Allow for this chat" is stored only when the waiting card gets the answer, before its reply can go
+on or end. So it can't turn up after another branch cleared the approvals.
+
+If Edit or Try again is refused after the new branch was saved, the page reads the chat again and
+shows what the file has.
 
 ## Try again and edit
 
