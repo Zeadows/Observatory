@@ -71,7 +71,7 @@ pub struct Round {
     pub(super) retired: Vec<super::context::Retirement>,
     pub context_full: bool,
     /// S15 (replay): how long the reply's text and thinking were when this request ended, in
-    /// JavaScript string units. `None` when the reply had only one request and no tool calls.
+    /// JavaScript string units. `None` when the reply was one request with no tools offered.
     pub ended_at: Option<(usize, usize)>,
 }
 

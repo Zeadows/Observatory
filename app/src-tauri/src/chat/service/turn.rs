@@ -1045,7 +1045,7 @@ impl ChatService {
             let round_text = js_slice(&content[round_text_from..], TOOL_ROUND_TEXT_MAX);
             // Everything this round does happens after its text.
             marks.push((lookups.len(), run.skills.records.len(), js_len(&content)));
-            if round_no > 0 || !calls.is_empty() {
+            if with_tools || round_no > 0 {
                 round.ended_at = Some((js_len(&content), js_len(&thinking)));
             }
             if run.record.workspace_context.is_some() {
