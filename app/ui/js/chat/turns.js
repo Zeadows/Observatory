@@ -211,8 +211,9 @@ export function startTurns(ctx) {
    * ask what to send there (review step 1), save the answer and try once more (only once).
    * `history.files` ('edit' or 'regenerate') lets a refusal over a question's files ask
    * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles, resendAddress, resendNames }`.
+   * `reload`: the call starts a branch, so after a refusal the file decides what is shown (S15).
    */
-  async function runTurn(view, { call, undo, pendingId = null, history = null }) {
+  async function runTurn(view, { call, undo, pendingId = null, history = null, reload = false }) {
     const ctl = {
       view, turn: newTurn(now()), model: state.selectedModel, pendingId,
       live: null, frame: 0, dirty: false, stopping: false, stopRequested: false, ended: false, saveTimer: 0,
@@ -260,7 +261,9 @@ export function startTurns(ctx) {
           }
         }
         const kept = chosen && !ctl.turn.chatId ? await undoHistory(api, history, chosen) : '';
+        const started = Boolean(ctl.turn.chatId);
         refused(view, ctl, shown, undo, kept);
+        if (reload && !started) await reloadFromFile(view);
         return;
       }
     }
@@ -290,6 +293,34 @@ export function startTurns(ctx) {
     ctx.markList();
     toast(text, ask ? { timeout: 7000 } : { kind: 'error', timeout: 7000 });
     if (!ask && /model|ollama/i.test(text)) ctx.loadModels();
+  }
+
+  /**
+   * S15: Edit and Try again save the new branch before the reply starts, so a late refusal can
+   * leave the file on the new branch. The page then shows what the file has; the old
+   * conversation is one step away in the switcher. The same messages: nothing to do.
+   */
+  async function reloadFromFile(view) {
+    if (turnClaimed(view) || view.busy) return;
+    const idsOf = (messages) => messages.map((m) => m.id).join(' ');
+    view.setBusy(true); // nothing starts from a conversation that may be out of date
+    if (view === state.current) ctx.renderComposer();
+    let stored = null;
+    try {
+      stored = await api.get(view.chat.id);
+    } catch (err) {
+      toast(`Could not read this chat again: ${errorText(err)} Open it again before you go on.`, { kind: 'error', timeout: 9000 });
+    }
+    view.setBusy(false);
+    const messages = stored?.chat?.messages;
+    if (Array.isArray(messages) && !stored.busy && idsOf(messages) !== idsOf(view.chat.messages)) {
+      loadStored(view, stored);
+      branchChanged(view, stored);
+      if (view === state.current) ctx.devBar?.refresh(); // the branch may have ended an approval
+      ctx.refreshList();
+    } else if (view === state.current) {
+      ctx.renderComposer();
+    }
   }
 
   function send() {
@@ -436,6 +467,7 @@ export function startTurns(ctx) {
     runTurn(view, {
       pendingId,
       history: { chatId, model, files: 'edit' },
+      reload: true,
       call: (onEv, resend) => api.edit({ chatId, messageId: msg.id, content: text, model, ...resend }, onEv),
       undo: () => view.restore(before),
     });
@@ -463,6 +495,7 @@ export function startTurns(ctx) {
     const model = state.selectedModel;
     runTurn(view, {
       history: { chatId, model, files: 'regenerate' },
+      reload: true,
       call: (onEv, resend) => api.regenerate({ chatId, model, messageId, ...resend }, onEv),
       undo: () => view.restore(before),
     });
@@ -528,12 +561,17 @@ export function startTurns(ctx) {
     }
     view.busy = false;
     reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
+    loadStored(view, reply);
+    return reply;
+  }
+
+  /** Shows the conversation of a `chat_get`-shaped answer in `view`. */
+  function loadStored(view, reply) {
     view.load(reply.chat.messages, reply.versions);
     if (reply.chat.summaries) view.chat.summaries = reply.chat.summaries;
     else delete view.chat.summaries;
     view.refresh();
     if (view === state.current) ctx.renderStage();
-    return reply;
   }
 
   /** The rest of the page follows the branch shown now. */

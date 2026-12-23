@@ -1048,7 +1048,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       replies[0].canUndo = false;
       replies[0].reason = `${replies[0].files[0].path} was changed later in another version of this chat, so undoing this would lose that work. Undo that reply's changes first.`;
     }
-    return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length };
+    return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length,
+      commandReplies: hidden.filter(({ m }) => (m.lookups ?? []).some((l) => l.command?.launched)).map(({ m }) => m.id) };
   }
   function chatReply(c, busy = false, asking = null) {
     const chat = c ? structuredClone(c) : null;

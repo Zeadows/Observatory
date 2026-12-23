@@ -8,16 +8,19 @@
 
 import { chatIcon, iconButton } from './view.js';
 import { errorText } from './chatfmt.js';
-import { renderMarkdown } from './render.js';
+import { renderMarkdown, wireReplyControls } from './render.js';
 import { commandStep } from './commandsteps.js';
 import { diffView } from './diffview.js';
 import { argsText } from './toolfmt.js';
-import { branchTreeRows, branchTreeHasChoice, branchTreeMove, branchFilesNotice } from './branchfmt.js';
+import {
+  branchTreeRows, branchTreeHasChoice, branchTreeMove, branchFilesNotice, readSeenCommands, saveSeenCommands,
+} from './branchfmt.js';
 import { replaySteps, replayMove, replayStepName } from './replayfmt.js';
 import { $, el, setHidden, setText } from '../dom.js';
 
 /**
- * Starts the panel. `ctx` is the Chat page's (api, state, side, showBranch, scrollToMessage).
+ * Starts the panel. `ctx` is the Chat page's (api, state, side, showBranch, scrollToMessage, and
+ * linkAction, copyText and preview for the replies replay shows).
  * Returns { sync(), refresh(), close(), openBranches(), openReplay(view, msg), isOpen() }.
  */
 export function startBranchPanel(ctx) {
@@ -40,6 +43,11 @@ export function startBranchPanel(ctx) {
   let filesAsk = 0;
   const closed = new Map(); // chat id → the notice closed there (this session)
 
+  // Which commands of other versions were already mentioned; kept across restarts.
+  const storage = () => { try { return window.localStorage; } catch { return null; } };
+  let raised = null; // { id, replies }: the commands the notice on screen is about
+
+  wireReplyControls(body, { onLink: ctx.linkAction, onCopy: ctx.copyText, onPreview: ctx.preview });
   closeBtn.append(chatIcon('close'));
   openBtn.prepend(chatIcon('branch'));
 
@@ -212,12 +220,14 @@ export function startBranchPanel(ctx) {
       body.replaceChildren(note(`Could not read this reply. ${problem}`, 'is-error'));
       return;
     }
-    drawReplay(replaySteps(got?.message ?? msg, got?.undo));
+    const message = got?.message ?? msg;
+    drawReplay(replaySteps(message, got?.undo), Boolean(message.lookups?.length));
   }
 
-  function drawReplay({ steps, notes }) {
+  function drawReplay({ steps, notes }, readFiles) {
     let at = 0;
     const box = el('div', 'replay');
+    if (readFiles) box.dataset.readFiles = '1'; // its links ask first, as in the conversation (03 F15)
     const controls = el('div', 'replay-controls');
     const back = iconButton('chevronLeft', 'Step back', () => go(at - 1));
     const next = iconButton('chevron', 'Step forward', () => go(at + 1));
@@ -322,6 +332,7 @@ export function startBranchPanel(ctx) {
     const id = chatId();
     const ask = ++filesAsk;
     if (!hasVersions(view)) {
+      raised = null;
       setHidden(notice, true);
       notice.replaceChildren();
       return;
@@ -339,7 +350,13 @@ export function startBranchPanel(ctx) {
       drawNotice(id, { title: 'Could not check which version the files on disk are from', text: problem, replies: [], more: 0, key: `problem ${problem}` });
       return;
     }
-    drawNotice(id, branchFilesNotice(report));
+    // What the notice on screen already says stays until it is closed or the chat is left.
+    const here = raised?.id === id ? raised.replies : [];
+    const seen = readSeenCommands(storage()).filter((r) => !here.includes(r));
+    const n = branchFilesNotice(report, seen);
+    raised = n ? { id, replies: n.commandReplies } : null;
+    drawNotice(id, n);
+    if (n && !notice.hidden) saveSeenCommands(storage(), n.commandReplies);
   }
 
   function drawNotice(id, n) {

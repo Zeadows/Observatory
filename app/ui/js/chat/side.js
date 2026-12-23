@@ -8,7 +8,7 @@
 // catches up when it is shown again. Finished messages are built once; the reply being written
 // follows its text with LiveMarkdown (only changed blocks are rebuilt).
 
-import { renderMarkdown, LiveMarkdown } from './render.js';
+import { renderMarkdown, LiveMarkdown, wireReplyControls } from './render.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText, modelDisplayName } from './chatfmt.js';
@@ -389,25 +389,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   }
 
   // Code-block buttons and links in side replies (delegated, as in the main chat).
-  listEl.addEventListener('click', (e) => {
-    const link = e.target.closest('a.md-link');
-    if (link) {
-      e.preventDefault();
-      onLink(link);
-      return;
-    }
-    const code = () => e.target.closest('.md-code')?.querySelector('pre')?.textContent ?? '';
-    const copy = e.target.closest('[data-copy="code"]');
-    if (copy) onCopy(code(), copy);
-    else if (e.target.closest('[data-preview="code"]')) onPreview(code());
-  });
-  listEl.addEventListener('keydown', (e) => {
-    const link = e.target.closest?.('a.md-link');
-    if (link && e.key === 'Enter') {
-      e.preventDefault();
-      onLink(link);
-    }
-  });
+  wireReplyControls(listEl, { onLink, onCopy, onPreview });
 
   toggleBtn.addEventListener('click', () => setOpen(panel.hidden));
   closeBtn.addEventListener('click', () => {

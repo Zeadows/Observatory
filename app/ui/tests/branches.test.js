@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { branchTreeRows, branchTreeHasChoice, branchTreeMove, branchFilesNotice } from '../js/chat/branchfmt.js';
+import {
+  branchTreeRows, branchTreeHasChoice, branchTreeMove, branchFilesNotice, readSeenCommands, saveSeenCommands,
+} from '../js/chat/branchfmt.js';
+import { wireReplyControls } from '../js/chat/render.js';
 import { replaySteps, replayMove, replayStepName, canReplay } from '../js/chat/replayfmt.js';
 import { chatMarkdown } from '../js/chat/exportfmt.js';
 import { startTurns } from '../js/chat/turns.js';
@@ -63,7 +66,8 @@ test('files another version left on disk are named, with Undo or the reason', ()
     ],
   };
   const n = branchFilesNotice({ replies: [reply], more: 0, commands: 1 });
-  assert.match(n.title, /another version of this chat \(3 files\)/);
+  // It is read from the saved records, not from the disk, so it doesn't claim more.
+  assert.equal(n.title, 'Files on disk may include changes from another version of this chat (3 files)');
   assert.match(n.text, /Switching versions never changes files\. Another version also ran 1 command\./);
   assert.deepEqual(n.replies[0].files.map((f) => `${f.name} ${f.words}`), ['app.py changed', 'new.py added', 'old.py moved to old2.py']);
   assert.equal(n.replies[0].reason, '');
@@ -280,4 +284,89 @@ test('the panel, its button and the notice are named, and every class has a rule
   // The scrubber and the tree say where they are.
   const src = read('../js/chat/branchpanel.js');
   for (const part of ["'aria-valuetext'", "'role', 'tree'", "'aria-level'", "'aria-current', 'step'"]) assert.ok(src.includes(part), part);
+});
+
+test('commands of another version are mentioned once for each reply that ran them', () => {
+  const kept = new Map();
+  const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
+  const report = (...ids) => ({ replies: [], more: 0, commands: ids.length, commandReplies: ids });
+  const next = (r) => {
+    const n = branchFilesNotice(r, readSeenCommands(storage));
+    if (n) saveSeenCommands(storage, n.commandReplies);
+    return Boolean(n);
+  };
+  assert.equal(next(report('a')), true);
+  assert.equal(next(report('a')), false, 'not again in a later session');
+  assert.equal(next(report('b')), true, 'the other version, seen from the first one');
+  assert.equal(next(report('a')), false);
+  assert.equal(next(report('a', 'c')), true, 'a reply that ran a command since');
+  // Files left on disk are said each time, whatever was mentioned before.
+  const files = [{ path: 'C:\\p\\a.txt', to: null, kind: 'modify' }];
+  assert.ok(branchFilesNotice({ ...report('a'), replies: [{ messageId: 'a', files, canUndo: true }] }, ['a']));
+  // Nothing readable or writable is not an error; the list stays bounded.
+  assert.deepEqual(readSeenCommands(null), []);
+  assert.deepEqual(readSeenCommands({ getItem: () => '{' }), []);
+  saveSeenCommands({ getItem: () => null, setItem() { throw new Error('full'); } }, ['a']);
+  saveSeenCommands(storage, Array.from({ length: 600 }, (_, i) => `r${i}`));
+  assert.equal(readSeenCommands(storage).length, 500);
+  assert.equal(readSeenCommands(storage).at(-1), 'r599');
+});
+
+test('links and code buttons work wherever a reply is drawn, Replay included', () => {
+  const on = {};
+  const done = [];
+  wireReplyControls({ addEventListener: (type, fn) => { on[type] = fn; } }, {
+    onLink: (l) => done.push(['link', l.href]), onCopy: (text) => done.push(['copy', text]), onPreview: (text) => done.push(['preview', text]),
+  });
+  const link = { href: 'x' };
+  const block = { querySelector: () => ({ textContent: 'code' }) };
+  const target = (hits) => ({ closest: (sel) => hits[sel] ?? null });
+  let stopped = 0;
+  const event = (hits, more = {}) => ({ target: target(hits), preventDefault: () => { stopped++; }, ...more });
+  on.click(event({ 'a.md-link': link }));
+  on.click(event({ '[data-copy="code"]': {}, '.md-code': block }));
+  on.click(event({ '[data-preview="code"]': {}, '.md-code': block }));
+  on.click(event({}));
+  on.keydown(event({ 'a.md-link': link }, { key: 'Enter' }));
+  on.keydown(event({ 'a.md-link': link }, { key: 'a' }));
+  assert.deepEqual(done, [['link', 'x'], ['copy', 'code'], ['preview', 'code'], ['link', 'x']]);
+  assert.equal(stopped, 2, 'a link never navigates the window');
+  // Every place that draws a whole reply wires them; Replay marks its links as following files read.
+  for (const file of ['replyactions.js', 'side.js', 'branchpanel.js']) assert.match(read(`../js/chat/${file}`), /wireReplyControls\(\w+, \{/, file);
+  assert.match(read('../js/chat/branchpanel.js'), /box\.dataset\.readFiles = '1'/);
+  assert.match(read('../js/chat/replyactions.js'), /if \(link\.closest\('\[data-read-files\]'\)\) return true;/);
+});
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => { setTimeout(r, 0); }); };
+
+test('after a late refusal the page shows what the file has', async (t) => {
+  const messages = [{ id: 'q1', role: 'user' }, { id: 'a1', role: 'assistant' }, { id: 'q2', role: 'user' }, { id: 'a2', role: 'assistant' }];
+  let file = [messages[0]]; // the branch was saved, then the reply could not start
+  let reads = 0;
+  const refuse = async () => { throw new Error('Could not start the reply'); };
+  const page = pageStub(messages, {
+    regenerate: refuse,
+    edit: refuse,
+    get: async () => { reads++; return { chat: { messages: file.slice() }, versions: { q1: {} } }; },
+  });
+  t.after(page.restore);
+  Object.assign(page.view, { cancelEdit() {}, append() {} });
+  const turns = startTurns(page.ctx);
+  turns.regenerate(page.view, messages[1]);
+  await settle();
+  assert.equal(reads, 1);
+  assert.deepEqual(page.view.chat.messages.map((m) => m.id), ['q1']);
+  assert.deepEqual(page.log, ['truncate 1', 'restore', 'load 1', 'sync', 'permissions']);
+  assert.equal(page.view.busy, false);
+  // The same for Edit.
+  page.log.length = 0;
+  file = [{ id: 'q9', role: 'user' }];
+  turns.editMessage(page.view, page.view.chat.messages[0], 'changed');
+  await settle();
+  assert.deepEqual(page.view.chat.messages.map((m) => m.id), ['q9']);
+  // Refused before anything was saved: the conversation is as it was, and is not drawn again.
+  page.log.length = 0;
+  turns.editMessage(page.view, page.view.chat.messages[0], 'changed');
+  await settle();
+  assert.deepEqual(page.log, ['truncate 0', 'restore']);
 });

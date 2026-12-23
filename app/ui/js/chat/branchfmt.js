@@ -71,10 +71,12 @@ function branchFileNames(files) {
 /**
  * The notice for files that a branch not shown left on disk (chat_branch_files), or null when
  * there are none: { title, text, replies: [{ messageId, question, files, canUndo, reason }],
- * more, key }. `key` changes when there is something new to say, so a closed notice stays closed
+ * commandReplies, more, key }. It comes from the saved records, not from looking at the disk, so it
+ * says "may". When commands are all there is, it is raised once for each reply that ran them:
+ * `seen` has the ones already mentioned. `key` changes when there is something new to say, so a closed notice stays closed
  * until then.
  */
-export function branchFilesNotice(report) {
+export function branchFilesNotice(report, seen = []) {
   const replies = (Array.isArray(report?.replies) ? report.replies : []).map((r) => ({
     messageId: r.messageId,
     question: r.question || 'A reply in another version',
@@ -83,22 +85,48 @@ export function branchFilesNotice(report) {
     reason: r.canUndo === true ? '' : String(r.reason || 'These changes can’t be undone.'),
   }));
   const commands = Number.isInteger(report?.commands) ? report.commands : 0;
+  const commandReplies = (Array.isArray(report?.commandReplies) ? report.commandReplies : []).filter((r) => typeof r === 'string');
   if (!replies.length && !commands) return null;
+  if (!replies.length && commandReplies.length && commandReplies.every((r) => seen.includes(r))) return null;
   const ran = commands ? `Another version also ran ${branchCount(commands, 'command')}. Undo can’t put back what a command changed.` : '';
-  const key = JSON.stringify([replies.map((r) => [r.messageId, r.files.length, r.canUndo]), commands]);
+  const key = JSON.stringify([replies.map((r) => [r.messageId, r.files.length, r.canUndo]), commands, commandReplies]);
   if (!replies.length) {
     return {
       title: `Another version of this chat ran ${branchCount(commands, 'command')}`,
       text: 'Files on disk may include what they changed. Switching versions never changes files.',
-      replies, more: 0, key,
+      replies, commandReplies, more: 0, key,
     };
   }
   const names = new Set(replies.flatMap((r) => r.files.map((f) => f.path)));
   return {
-    title: `Files on disk include changes from another version of this chat (${branchCount(names.size, 'file')})`,
+    title: `Files on disk may include changes from another version of this chat (${branchCount(names.size, 'file')})`,
     text: ['Switching versions never changes files.', ran].filter(Boolean).join(' '),
     replies,
+    commandReplies,
     more: Number.isInteger(report.more) ? report.more : 0,
     key,
   };
+}
+
+const SEEN_KEY = 'observatory.branches.commandsSeen';
+const SEEN_MAX = 500;
+
+/** The replies whose commands the notice already mentioned (ids). [] when nothing is readable. */
+export function readSeenCommands(storage) {
+  try {
+    const list = JSON.parse(storage?.getItem(SEEN_KEY) ?? '[]');
+    return Array.isArray(list) ? list.filter((r) => typeof r === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remembers `replies` as mentioned; the oldest go past SEEN_MAX. */
+export function saveSeenCommands(storage, replies) {
+  const seen = readSeenCommands(storage);
+  const fresh = replies.filter((r) => !seen.includes(r));
+  if (!fresh.length) return;
+  try {
+    storage?.setItem(SEEN_KEY, JSON.stringify([...seen, ...fresh].slice(-SEEN_MAX)));
+  } catch { /* a page preference only: the notice comes again */ }
 }
