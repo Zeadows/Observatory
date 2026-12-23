@@ -380,64 +380,109 @@ fn the_trash_commands_return_what_the_page_shows() {
     assert_eq!(svc.status()["emptyConfirm"], trash::EMPTY_CONFIRM);
 }
 
+/// The app's own locks, with a collection indexed again after the backup listed its files and
+/// right before it is copied. While it is copied, a change to it has to wait.
+struct IndexedMeanwhile<'a> {
+    stores: &'a Stores,
+    id: String,
+}
+
+impl IndexedMeanwhile<'_> {
+    fn index(&self) {
+        self.stores
+            .knowledge
+            .index(
+                &self.id,
+                None,
+                crate::knowledge::index::Mode::All,
+                &mut |_| {},
+            )
+            .unwrap();
+    }
+}
+
+impl StoreLocks for IndexedMeanwhile<'_> {
+    fn hold(
+        &self,
+        store: Store,
+        rel: &str,
+        copy: &mut dyn FnMut() -> io::Result<FileEntry>,
+    ) -> io::Result<FileEntry> {
+        if store == Store::Knowledge {
+            self.index();
+        }
+        LiveLocks(self.stores).hold(store, rel, copy)
+    }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        self.index();
+        std::thread::scope(|scope| {
+            LiveLocks(self.stores).hold_collections(&mut || {
+                let (tx, changed) = mpsc::channel();
+                scope.spawn(move || {
+                    let store = self.stores.knowledge.store();
+                    let _ = tx.send(store.update(&self.id, |_| Ok(())).is_ok());
+                });
+                assert_eq!(
+                    changed.recv_timeout(Duration::from_millis(200)),
+                    Err(mpsc::RecvTimeoutError::Timeout),
+                    "a collection was changed while it was copied"
+                );
+                copy();
+            });
+        });
+    }
+}
+
 /// S16: a collection that is indexed again while a backup runs is copied as one: every passage
 /// file its list names is in the backup.
 #[test]
 fn a_backup_during_indexing_has_every_passage_file_its_collections_name() {
-    use crate::knowledge::index::Mode;
-    use crate::knowledge::store::SourceKind;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let tmp = TempDir::in_workspace();
     let paths = fx::data_folder(&tmp.0);
     let mine = TempDir::in_workspace();
-    for n in 0..30 {
+    for n in 0..3 {
         fs::write(mine.0.join(format!("n{n}.md")), format!("Note {n}.")).unwrap();
     }
     let stores = stores(&paths);
-    let knowledge = Arc::clone(&stores.knowledge);
+    let knowledge = &stores.knowledge;
     knowledge.set_picker(Arc::new(FixedPicker::new([Some(mine.0.clone())])));
     let id = knowledge.create("Being indexed").unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    knowledge.add(&id, SourceKind::Folder, &mut |_| {}).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let indexer = {
-        let (stop, id) = (Arc::clone(&stop), id.clone());
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                knowledge.index(&id, None, Mode::All, &mut |_| {}).unwrap();
-            }
-        })
-    };
-    let mut lost = Vec::new();
-    for n in 0..6 {
-        let written = backup::write(
-            &paths.data,
-            &tmp.0.join("backups"),
-            &format!("b{n}"),
-            "manual",
-            &std::collections::BTreeMap::new(),
-            &LiveLocks(&stores),
+    knowledge
+        .add(
+            &id,
+            crate::knowledge::store::SourceKind::Folder,
+            &mut |_| {},
         )
         .unwrap();
-        assert_eq!(written.counts.knowledge, 2);
-        let copy = Path::new(&written.folder)
-            .join(backup::DATA_FOLDER)
-            .join("knowledge")
-            .join(&id);
-        let list: serde_json::Value =
-            serde_json::from_slice(&fs::read(copy.join("collection.json")).unwrap()).unwrap();
-        let files = list["files"].as_array().unwrap();
-        assert_eq!(files.len(), 30);
-        for f in files {
-            let data = f["data"].as_str().unwrap();
-            if !copy.join(format!("{data}.json")).is_file() {
-                lost.push(format!("b{n}: {}", f["label"]));
-            }
-        }
+    let written = backup::write(
+        &paths.data,
+        &tmp.0.join("backups"),
+        "b",
+        "manual",
+        &std::collections::BTreeMap::new(),
+        &IndexedMeanwhile {
+            stores: &stores,
+            id: id.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(written.counts.knowledge, 2);
+    let copy = Path::new(&written.folder)
+        .join(backup::DATA_FOLDER)
+        .join("knowledge")
+        .join(&id);
+    let list: serde_json::Value =
+        serde_json::from_slice(&fs::read(copy.join("collection.json")).unwrap()).unwrap();
+    let files = list["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for f in files {
+        let data = f["data"].as_str().unwrap();
+        assert!(copy.join(format!("{data}.json")).is_file(), "{f}");
     }
-    stop.store(true, Ordering::SeqCst);
-    indexer.join().unwrap();
-    assert!(lost.is_empty(), "{lost:?}");
 }
