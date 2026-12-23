@@ -1,8 +1,9 @@
 # Observatory — development roadmap
 
 *Living plan, revised as work lands. Status words match the in-app badges. Last revised
-2026-12-17. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.
-Where new features live and their order: `docs/architecture/2026-12-10-roadmap-and-placement.md`.
+2026-12-24. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.
+Where new features live: `docs/architecture/2026-12-10-roadmap-and-placement.md`. The order of
+what comes next: `docs/architecture/2026-12-24-roadmap-research.md`.
 Deferred items: `docs/BACKLOG.md`. What changed: `CHANGELOG.md`.*
 
 ## Direction change (2026-12-08)
