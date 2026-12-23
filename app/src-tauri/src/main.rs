@@ -56,6 +56,7 @@ mod preview;
 #[cfg(test)]
 mod release_tests;
 mod remote_ollama;
+mod retrieval;
 #[cfg(test)]
 mod security_tests;
 mod settings;

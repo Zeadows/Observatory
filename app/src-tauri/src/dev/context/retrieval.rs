@@ -1,50 +1,33 @@
 //! Local retrieval over the checked workspace snapshot. The in-memory keyword index
 //! has no database dependency. A reranker can be added between rank() and prompt selection.
 
-use super::{Cache, MAX_WORKSPACES, Source, repository_map, words};
+use super::{Cache, MAX_WORKSPACES, Source, repository_map};
 use crate::chat::service::js_len;
 use crate::dev::tools::js_slice;
-use observatory_chats::{JsonValue, Settings, write_atomic};
+use crate::retrieval::{
+    SEMANTIC_MIN, Unusable, check_setting, cosine, document_input, fused_scores, hash,
+    model_identity, pick_model, query_input, word_weight, words,
+};
+use observatory_chats::write_atomic;
 use observatory_ollama::{CancelToken, ModelSummary, OllamaClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(crate) const EMBEDDING_KEY: &str = "workspaceEmbeddingModel";
-pub(crate) const EMBEDDING_CPU_KEY: &str = "workspaceEmbeddingCpu";
-const DEFAULT_MODEL: &str = "nomic-embed-text";
 const VERSION: u32 = 2;
 const MAX_CACHED_VECTORS: usize = 256;
 const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 const CHUNK_CHARS: usize = 980;
 const MAX_CHUNKS_PER_FILE: usize = 64;
-/// The cosine similarity from which an embedding match counts.
-const SEMANTIC_MIN: f32 = 0.45;
-
-pub(crate) fn embedding_setting(settings: &Settings) -> &str {
-    settings
-        .get(EMBEDDING_KEY)
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default()
-}
-
 pub(super) struct Chunk {
     key: String,
     line: usize,
     last_line: usize,
     text: String,
     terms: HashSet<String>,
-}
-
-fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|n| format!("{n:02x}"))
-        .collect()
 }
 
 pub(super) fn chunks(path: &str, text: &str) -> Vec<Chunk> {
@@ -96,7 +79,6 @@ pub(super) fn chunks(path: &str, text: &str) -> Vec<Chunk> {
 }
 
 struct Match<'a> {
-    index: usize,
     workspace: usize,
     file: &'a Source,
     chunk: &'a Chunk,
@@ -121,7 +103,7 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
             }
         }
     }
-    let weight = |term: &str| 1 + 32 / (1 + document_frequency.get(term).copied().unwrap_or(0));
+    let weight = |term: &str| word_weight(document_frequency.get(term).copied().unwrap_or(0));
     let mut matches = Vec::new();
     for &(file, workspace) in files {
         let path = words(&file.label);
@@ -136,7 +118,6 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
                     .map(|t| weight(t))
                     .sum::<usize>();
             matches.push(Match {
-                index: matches.len(),
                 workspace,
                 file,
                 chunk,
@@ -150,50 +131,19 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
 }
 
 fn rank(matches: &mut Vec<Match<'_>>) {
-    // Give both channels a vote without assuming keyword counts and cosine similarities
-    // are comparable measurements. Ignore weak semantic-only matches.
-    let mut semantic: Vec<_> = matches
-        .iter()
-        .filter_map(|m| {
-            m.semantic
-                .filter(|s| *s >= SEMANTIC_MIN)
-                .map(|score| (m.index, score))
-        })
-        .collect();
-    semantic.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let semantic: BTreeMap<_, _> = semantic
+    let scores = fused_scores(
+        &matches
+            .iter()
+            .map(|m| (m.keyword, m.semantic))
+            .collect::<Vec<_>>(),
+    );
+    let mut ranked: Vec<_> = scores
         .into_iter()
-        .enumerate()
-        .map(|(i, (index, _))| (index, i))
+        .zip(std::mem::take(matches))
+        .filter(|(score, _)| *score > 0)
         .collect();
-    let lexical: BTreeMap<_, _> = matches
-        .iter()
-        .filter(|m| m.keyword > 0)
-        .enumerate()
-        .map(|(i, m)| (m.index, i))
-        .collect();
-    let score = |m: &Match<'_>| {
-        lexical.get(&m.index).map_or(0, |i| 6000 / (12 + i))
-            + semantic.get(&m.index).map_or(0, |i| 5000 / (12 + i))
-    };
-    matches.retain(|m| score(m) > 0);
-    matches.sort_by_key(|m| std::cmp::Reverse(score(m)));
-}
-
-fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
-    if a.len() != b.len() {
-        return None;
-    }
-    let (dot, aa, bb) = a
-        .iter()
-        .zip(b)
-        .fold((0f64, 0f64, 0f64), |(dot, aa, bb), (&a, &b)| {
-            let (a, b) = (f64::from(a), f64::from(b));
-            (dot + a * b, aa + a * a, bb + b * b)
-        });
-    (aa > 0.0 && bb > 0.0)
-        .then(|| (dot / (aa * bb).sqrt()) as f32)
-        .filter(|s| s.is_finite())
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    matches.extend(ranked.into_iter().map(|(_, m)| m));
 }
 
 #[derive(Serialize, Deserialize)]
@@ -311,11 +261,6 @@ impl NotUsed {
     }
 }
 
-/// True when the setting turns embedding search off (any letter case).
-fn is_off(setting: &str) -> bool {
-    setting.trim().eq_ignore_ascii_case("off")
-}
-
 #[allow(clippy::too_many_arguments)]
 fn add_semantic(
     cache: &Cache,
@@ -329,23 +274,15 @@ fn add_semantic(
     complete: &[bool],
     cancel: &CancelToken,
 ) -> Result<String, NotUsed> {
-    if is_off(setting) {
-        return Err(NotUsed {
+    check_setting(setting).map_err(|why| match why {
+        Unusable::Off => NotUsed {
             note: "Embedding search is off. Used keyword search.",
             unavailable: false,
-        });
-    }
-    let setting = setting.trim();
-    if crate::local_ai::names::is_cloud(setting) {
-        return Err(NotUsed::unavailable(
-            "A cloud embedding model is never used. Used keyword search.",
-        ));
-    }
-    let name = if setting.is_empty() {
-        DEFAULT_MODEL
-    } else {
-        setting
-    };
+        },
+        Unusable::Cloud => {
+            NotUsed::unavailable("A cloud embedding model is never used. Used keyword search.")
+        }
+    })?;
     let now = Instant::now();
     let pause = |cache: &Cache| {
         if !cancel.is_cancelled() {
@@ -387,23 +324,11 @@ fn add_semantic(
             listed
         }
     };
-    let model = models
-        .into_iter()
-        .filter(|m| !crate::local_ai::names::is_cloud(&m.name))
-        .find(|m| {
-            m.name == name
-                || m.name.strip_suffix(":latest") == Some(name)
-                || (setting.is_empty()
-                    && m.name.split_once(':').is_some_and(|(stem, _)| stem == name))
-        })
-        .ok_or_else(|| {
-            pause(cache);
-            NotUsed::unavailable("The embedding model is not installed. Used keyword search.")
-        })?;
-    let identity = model
-        .digest
-        .as_ref()
-        .map(|digest| format!("{}:{digest}", model.name));
+    let model = pick_model(models, setting).ok_or_else(|| {
+        pause(cache);
+        NotUsed::unavailable("The embedding model is not installed. Used keyword search.")
+    })?;
+    let identity = model_identity(&model);
     let paths: Vec<_> = folders.iter().map(|root| cache_path(cache, root)).collect();
     let cached = {
         let _io = cache.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
@@ -431,20 +356,10 @@ fn add_semantic(
             missing.push(i);
         }
     }
-    let nomic = model.name.starts_with("nomic-embed-text");
-    let mut inputs = vec![format!(
-        "{}{}",
-        if nomic { "search_query: " } else { "" },
-        js_slice(query, 2000)
-    )];
+    let mut inputs = vec![query_input(&model.name, &js_slice(query, 2000))];
     inputs.extend(missing.iter().map(|&i| {
         let m = &matches[i];
-        format!(
-            "{}{}\n{}",
-            if nomic { "search_document: " } else { "" },
-            m.file.label,
-            m.chunk.text
-        )
+        document_input(&model.name, &m.file.label, &m.chunk.text)
     }));
     let mut vectors = client
         .clone()

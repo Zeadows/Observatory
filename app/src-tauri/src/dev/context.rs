@@ -3,16 +3,16 @@
 
 use super::{effort::Effort, tools};
 use observatory_ollama::CancelToken;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 mod retrieval;
-pub(crate) use retrieval::{
-    EMBEDDING_CPU_KEY, EMBEDDING_KEY, Query, embedding_setting, workspace_prompt,
-};
+use crate::retrieval::words;
+pub(crate) use crate::retrieval::{EMBEDDING_CPU_KEY, EMBEDDING_KEY, embedding_setting};
+pub(crate) use retrieval::{Query, workspace_prompt};
 
 const MAX_WORKSPACES: usize = 8;
 
@@ -337,13 +337,6 @@ impl Cache {
             .get(root)
             .is_some_and(|workspace| workspace.files.contains_key(path))
     }
-}
-
-pub(super) fn words(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|word| word.len() >= 2)
-        .map(str::to_lowercase)
-        .collect()
 }
 
 fn symbols(path: &Path, text: &str) -> Vec<String> {
