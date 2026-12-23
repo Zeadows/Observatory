@@ -919,6 +919,33 @@ fn restore_treats_allow_unsigned_ollama_as_a_permission() {
     assert_eq!(diff(&now, &then), super::restore::Diff::default());
 }
 
+/// Stage 7: a backup can't add or move a server connection without being confirmed, and
+/// keeping this PC's choices puts the present one back.
+#[test]
+fn restore_treats_your_own_server_as_a_permission() {
+    use super::restore::{diff, keep, put_back};
+    use crate::remote_ollama::{Config, Kind, SERVER_KEY};
+    let with = |address: &str| {
+        let mut s = Settings::default();
+        s.set(
+            SERVER_KEY,
+            observatory_chats::JsonValue::from(json!({ "address": address })),
+        );
+        s
+    };
+    let address = |s: &Settings| Config::public(Kind::Compatible, s)["address"].clone();
+    let off = Settings::default();
+    for now in [off.clone(), with("http://127.0.0.1:8080")] {
+        let mut then = with("http://192.168.1.20:8080");
+        let d = diff(&now, &then);
+        assert_eq!(d.raises.len(), 1, "{d:?}");
+        assert!(d.raises[0].contains("http://192.168.1.20:8080"), "{d:?}");
+        put_back(&mut then, &keep(&now));
+        assert_eq!(address(&then), address(&now));
+        assert_eq!(diff(&now, &then), super::restore::Diff::default());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grants for subagents: narrowing never widens
 // ---------------------------------------------------------------------------------------------

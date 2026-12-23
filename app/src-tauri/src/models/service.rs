@@ -697,6 +697,7 @@ impl ModelLibrary {
         context: Option<u64>,
         started: impl FnOnce(),
     ) -> Result<Value, String> {
+        crate::remote_ollama::server_refusal(name, "This model can't be tested from here.")?;
         if let Some(n) = context {
             super::fit::validate_context(n)?;
         }
@@ -805,7 +806,6 @@ impl ModelLibrary {
     ) -> Result<(Option<String>, TestResult), String> {
         let deadline = Instant::now() + TEST_TIME;
         let client = self.client.clone().with_timeout(Duration::from_secs(4));
-        crate::remote_ollama::server_refusal(name, "This model can't be tested from here.")?;
         check_model_name(name)?;
         if cancel.is_cancelled() {
             return Err("Model test cancelled.".into());

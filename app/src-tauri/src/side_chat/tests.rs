@@ -103,6 +103,46 @@ fn ask(svc: &Arc<SideChatService>, messages: Value, main: Option<&str>) -> Vec<V
     until_done(&rx)
 }
 
+/// Stage 7: the side chat with your own server's model as the default.
+#[test]
+fn a_compatible_server_answers_the_side_chat() {
+    let local = fake(false);
+    let server = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/v1/models" => json_reply(s, 200, &json!({"data": [{"id": "sample"}]})),
+        "/v1/chat/completions" => crate::test_support::sse_reply(
+            s,
+            &[json!({"choices": [{"delta": {"content": "Aside"}, "finish_reason": "stop"}]})],
+        ),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let origin = format!("http://{}", server.addr);
+    let settings = remote_ollama::save_server(&svc.settings, &json!({"address": origin}), |_| {
+        panic!("loopback prompted")
+    })
+    .unwrap();
+    let config = remote_ollama::Config::of(remote_ollama::Kind::Compatible, &settings).unwrap();
+    let id = remote_ollama::remote_catalog(&svc.settings, &config).unwrap()[0]
+        .id
+        .clone();
+    svc.settings.update(|s| s.set("model", id)).unwrap();
+    let events = ask(
+        &svc,
+        json!([{ "role": "user", "content": "A side question" }]),
+        None,
+    );
+    assert!(
+        Value::from(events).to_string().contains("Aside"),
+        "the server's answer reaches the page"
+    );
+    let sent = server.bodies("/v1/chat/completions");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], "sample");
+    assert!(sent[0].get("options").is_none() && sent[0].get("think").is_none());
+    assert!(local.chat_bodies().is_empty());
+}
+
 #[test]
 fn a_send_is_bound_to_both_the_shown_model_and_machine() {
     let local = fake(false);

@@ -398,6 +398,11 @@ fn metadata_ip(ip: IpAddr) -> bool {
 
 /// The addresses a host name points to now, without the cloud metadata address.
 fn system_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
+    // A name that stands for another computer: tests can't reach a real one.
+    #[cfg(test)]
+    if host == TEST_COMPUTER {
+        return Ok(vec![Ipv4Addr::LOCALHOST.into()]);
+    }
     if metadata_hostname(host) {
         return Err(io::Error::other("Cloud metadata address"));
     }
@@ -407,6 +412,9 @@ fn system_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
         .filter(|ip| !metadata_ip(*ip))
         .collect())
 }
+
+#[cfg(test)]
+pub const TEST_COMPUTER: &str = "other-computer.test";
 
 type LookupFn = dyn Fn(&str) -> io::Result<Vec<IpAddr>> + Send + Sync;
 
@@ -2340,6 +2348,356 @@ mod tests {
         let both = destination(Some(approved_ip), vec![other_ip, approved_ip]);
         assert_eq!(chat(&both).reason, FinishReason::Completed);
         assert_eq!((sent(&approved), sent(&other)), (2, 0));
+    }
+
+    fn server_store() -> (TempDir, SettingsStore) {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        (area, store)
+    }
+
+    fn no_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
+        panic!("{host} must not be looked up")
+    }
+
+    fn no_dialog(prompt: &ConfirmPrompt) -> Confirmation {
+        panic!("no dialog expected: {}", prompt.message)
+    }
+
+    #[test]
+    fn a_server_address_on_the_internet_is_refused_with_the_reason() {
+        let (_area, store) = server_store();
+        let save = |address: &str| {
+            save_connection(
+                Kind::Compatible,
+                &store,
+                &json!({"address": address}),
+                &no_lookup,
+                no_dialog,
+            )
+            .unwrap_err()
+        };
+        for address in [
+            "http://8.8.8.8:8080",
+            "https://1.1.1.1",
+            "http://[2606:4700::1111]:8080",
+            "http://[::ffff:8.8.8.8]:8080",
+            "http://172.32.0.1:8080",
+            "http://100.128.0.1:8080",
+        ] {
+            assert!(
+                save(address).contains("public internet address"),
+                "{address}"
+            );
+        }
+        for address in [
+            "https://api.openai.com/v1",
+            "https://API.OpenAI.com",
+            "https://api.openai.com.",
+            "https://openrouter.ai",
+            "https://my-resource.openai.azure.com",
+            "http://generativelanguage.googleapis.com",
+        ] {
+            assert!(save(address).contains("is a cloud service"), "{address}");
+        }
+        for address in ["http://169.254.169.254", "http://metadata.google.internal"] {
+            assert!(save(address).contains("metadata"), "{address}");
+        }
+        assert!(save("http://0.0.0.0:8080").contains("127.0.0.1"));
+        for address in [
+            "127.0.0.1:8080",
+            "ftp://127.0.0.1",
+            "http://user:pw@127.0.0.1:8080",
+            "http://127.0.0.1:8080/v1/chat",
+            "http://127.0.0.1:8080/?key=1",
+            "http://127.0.0.1:0",
+            "",
+        ] {
+            save(address);
+        }
+        assert!(store.get().unwrap().get(SERVER_KEY).is_none());
+        // A name that merely ends like a cloud host is not one.
+        assert!(!cloud_host("notopenai.com"));
+    }
+
+    #[test]
+    fn a_name_that_points_to_the_internet_is_refused_before_any_dialog_or_contact() {
+        let (_area, store) = server_store();
+        for ips in [vec!["93.184.216.34"], vec!["192.168.1.20", "93.184.216.34"]] {
+            let ips: Vec<IpAddr> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+            let lookup = move |_: &str| Ok(ips.clone());
+            let error = save_connection(
+                Kind::Compatible,
+                &store,
+                &json!({"address": "https://box.example:8443"}),
+                &lookup,
+                no_dialog,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("points to a public internet address"),
+                "{error}"
+            );
+        }
+        assert!(store.get().unwrap().get(SERVER_KEY).is_none());
+        assert!(!Approval::file(Kind::Compatible, &store).exists());
+    }
+
+    /// Even an edited approval file cannot send a chat to a public address.
+    #[test]
+    fn an_edited_approval_cannot_name_a_public_machine() {
+        let (_area, store) = server_store();
+        let origin = "http://box.example:8080";
+        store
+            .update(|s| s.set(SERVER_KEY, json!({"address": origin})))
+            .unwrap();
+        let address = Address::parse(Kind::Compatible, origin).unwrap();
+        Approval::new(&address, Some("93.184.216.34".parse().unwrap()))
+            .write(&store)
+            .unwrap();
+        let settings = store.get().unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let destination =
+            Destination::from_id(&store, &settings, &local, &address.model_id("m")).unwrap();
+        assert_eq!(destination.approved_peer, None);
+        let error = destination.provider().list_models().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::RequestRefused, "{}", error.message);
+    }
+
+    #[test]
+    fn a_server_on_this_pc_is_saved_as_typed_elsewhere_and_needs_no_approval() {
+        let (_area, store) = server_store();
+        let saved = |address: &str| {
+            let settings = save_server(&store, &json!({"address": address}), no_dialog).unwrap();
+            Config::public(Kind::Compatible, &settings)
+        };
+        for address in [
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/",
+            "http://localhost:8080/v1",
+            "HTTP://LOCALHOST:8080/v1/",
+        ] {
+            let public = saved(address);
+            assert_eq!(public["address"], "http://127.0.0.1:8080", "{address}");
+            assert_eq!(public["thisPc"], true);
+        }
+        assert_eq!(saved("http://[::1]:8080")["thisPc"], true);
+        assert!(!Approval::file(Kind::Compatible, &store).exists());
+        let error = save_workspace_for(
+            Kind::Compatible,
+            &store,
+            "http://[::1]:8080",
+            Capability::Read,
+            true,
+            no_dialog,
+        )
+        .unwrap_err();
+        assert!(error.contains("same workspace access"), "{error}");
+    }
+
+    #[test]
+    fn the_context_length_has_a_range_a_default_and_a_reset() {
+        let (_area, store) = server_store();
+        let save = |context: Value| {
+            save_server(
+                &store,
+                &json!({"address": "http://127.0.0.1:8080", "contextLength": context}),
+                no_dialog,
+            )
+        };
+        let context = |settings: &Settings| {
+            Config::public(Kind::Compatible, settings)["contextLength"].clone()
+        };
+        assert_eq!(context(&save(json!(16384)).unwrap()), 16384);
+        for bad in [
+            json!(511),
+            json!(1_048_577),
+            json!(-1),
+            json!(4096.5),
+            json!("8192"),
+        ] {
+            let error = save(bad.clone()).unwrap_err();
+            assert!(
+                error.contains("between 512 and 1,048,576"),
+                "{bad}: {error}"
+            );
+        }
+        assert_eq!(
+            context(&store.get().unwrap()),
+            16384,
+            "a refused value changes nothing"
+        );
+        let reset = save(Value::Null).unwrap();
+        assert_eq!(context(&reset), COMPATIBLE_DEFAULT_CONTEXT);
+        assert_eq!(
+            reset.get(SERVER_KEY).unwrap().to_serde_json(),
+            json!({"address": "http://127.0.0.1:8080"}),
+            "the default is not written down"
+        );
+        // A hand-edited value out of range reads as the default.
+        store
+            .update(|s| {
+                s.set(
+                    SERVER_KEY,
+                    json!({"address": "http://127.0.0.1:8080", "contextLength": 3}),
+                )
+            })
+            .unwrap();
+        assert_eq!(context(&store.get().unwrap()), COMPATIBLE_DEFAULT_CONTEXT);
+        let off = save_server(&store, &Value::Null, no_dialog).unwrap();
+        assert_eq!(Config::public(Kind::Compatible, &off), Value::Null);
+    }
+
+    /// The consent rules of Ollama on another computer, for a compatible server: a home-network
+    /// address needs no network dialog, starts with no workspace access, and each grant asks.
+    #[test]
+    fn a_home_network_server_starts_without_workspace_access_and_asks_for_each_grant() {
+        let area = TempDir::new();
+        let project = TempDir::in_workspace();
+        let folder = project.0.to_str().unwrap().to_owned();
+        let store = SettingsStore::open(&area.0).unwrap();
+        store
+            .update(|s| s.set("allowedFolders", json!([folder.clone()])))
+            .unwrap();
+        let origin = "http://192.168.1.20:11434";
+        // Ollama at the same address already has every grant.
+        save(&store, &json!({"address": origin}), no_dialog).unwrap();
+        for cap in [Capability::Read, Capability::Write, Capability::Execute] {
+            save_workspace(&store, origin, cap, true, |_| Confirmation::Confirmed).unwrap();
+        }
+        let settings = save_server(&store, &json!({"address": origin}), no_dialog).unwrap();
+        let config = Config::of(Kind::Compatible, &settings).unwrap();
+        assert!(config.approved(&store));
+        let status = |store: &SettingsStore| {
+            Config::of(Kind::Compatible, &store.get().unwrap())
+                .unwrap()
+                .workspace_status(store, &store.get().unwrap())
+        };
+        for cap in ["read", "write", "execute"] {
+            assert_eq!(
+                status(&store)[cap]["allowed"],
+                0,
+                "{cap}: Ollama's grant is not shared"
+            );
+        }
+        let grant = |cap, answer: Confirmation| {
+            save_workspace_for(Kind::Compatible, &store, origin, cap, true, |prompt| {
+                assert!(prompt.message.contains(origin), "{}", prompt.message);
+                answer.clone()
+            })
+        };
+        assert!(grant(Capability::Read, Confirmation::Declined).is_err());
+        assert_eq!(status(&store)["read"]["allowed"], 0);
+        grant(Capability::Read, Confirmation::Confirmed).unwrap();
+        assert_eq!(status(&store)["read"]["allowed"], 1);
+        assert_eq!(status(&store)["write"]["allowed"], 0);
+        // Off and on again: the grants are gone, and Ollama's are untouched.
+        save_server(&store, &Value::Null, no_dialog).unwrap();
+        save_server(&store, &json!({"address": origin}), no_dialog).unwrap();
+        assert_eq!(status(&store)["read"]["allowed"], 0);
+        assert!(
+            Approval::read(Kind::Ollama, &store, origin)
+                .unwrap()
+                .workspace
+                .includes(Capability::Read, &folder)
+        );
+    }
+
+    #[test]
+    fn addresses_that_are_not_plain_home_network_ones_are_confirmed_first() {
+        let lookup = |_: &str| Ok(vec!["192.168.1.30".parse().unwrap()]);
+        for address in [
+            "http://169.254.10.1:8080",
+            "http://100.100.1.2:8080",
+            "http://[fe80::1]:8080",
+            "https://box.home:8443",
+        ] {
+            let (_area, store) = server_store();
+            let value = json!({"address": address});
+            let error = save_connection(Kind::Compatible, &store, &value, &lookup, |prompt| {
+                assert!(
+                    prompt
+                        .message
+                        .contains("HTTP sends data without encryption")
+                );
+                Confirmation::Declined
+            })
+            .unwrap_err();
+            assert_eq!(error, "The server address was not changed.", "{address}");
+            assert!(store.get().unwrap().get(SERVER_KEY).is_none());
+            save_connection(Kind::Compatible, &store, &value, &lookup, |_| {
+                Confirmation::Confirmed
+            })
+            .unwrap();
+            // Settings copied to another PC, without the approval, cannot be used.
+            Approval::forget(Kind::Compatible, &store).unwrap();
+            let settings = store.get().unwrap();
+            let config = Config::of(Kind::Compatible, &settings).unwrap();
+            assert!(!config.approved(&store), "{address}");
+            assert!(config.destination(&store).is_err(), "{address}");
+        }
+    }
+
+    /// Turning it off, or pointing it elsewhere, ends the replies that were using it.
+    #[test]
+    fn a_reply_does_not_outlive_its_server() {
+        let (_area, store) = server_store();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        for (origin, other) in [
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8081"),
+            ("http://192.168.1.20:8080", "http://192.168.1.21:8080"),
+        ] {
+            let settings = save_server(&store, &json!({"address": origin}), no_dialog).unwrap();
+            let id = Address::parse(Kind::Compatible, origin)
+                .unwrap()
+                .model_id("m");
+            let destination = Destination::from_id(&store, &settings, &local, &id).unwrap();
+            assert!(destination.still_current(&store, &settings), "{origin}");
+            let moved = save_server(&store, &json!({"address": other}), no_dialog).unwrap();
+            assert!(!destination.still_current(&store, &moved), "{origin}");
+            assert!(Destination::from_id(&store, &moved, &local, &id).is_err());
+            let off = save_server(&store, &Value::Null, no_dialog).unwrap();
+            assert!(!destination.still_current(&store, &off), "{origin}");
+            let error = Destination::from_id(&store, &off, &local, &id).unwrap_err();
+            assert!(error.contains("not connected any more"), "{error}");
+        }
+    }
+
+    #[test]
+    fn model_ids_say_what_kind_of_connection_they_belong_to() {
+        let id =
+            |kind, origin: &str, name: &str| Address::parse(kind, origin).unwrap().model_id(name);
+        let here = id(
+            Kind::Compatible,
+            "http://127.0.0.1:8080",
+            "C:\\models\\a b.gguf",
+        );
+        let away = id(
+            Kind::Compatible,
+            "http://192.168.1.20:8080",
+            "org/model:tag",
+        );
+        let ollama = id(Kind::Ollama, "http://192.168.1.20:8080", "org/model:tag");
+        for (id, remote, server) in [
+            (&here, false, true),
+            (&away, true, true),
+            (&ollama, true, false),
+        ] {
+            assert!(check_model_id(id).is_ok(), "{id}");
+            assert_eq!((is_remote(id), is_server(id)), (remote, server), "{id}");
+        }
+        assert_ne!(away, ollama);
+        assert_eq!(model_name(&here), "C:\\models\\a b.gguf");
+        assert_eq!(server_display_name(model_name(&here)), "a b");
+        assert_eq!(model_name(&away), "org/model:tag");
+        assert_eq!(server_display_name(".gguf"), ".gguf");
+        for bad in [
+            "@server:abc:m",
+            "@server:m",
+            &format!("@server:{}:", "a".repeat(32)),
+        ] {
+            assert!(check_model_id(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1488,3 +1488,6 @@ mod switch_tests;
 
 #[cfg(test)]
 mod remote_scope_tests;
+
+#[cfg(test)]
+mod server_tests;
