@@ -27,6 +27,13 @@ changed. An unreadable `collection.json` is renamed, reported on the page until 
 never replaced by an empty one. An unreadable passage file marks its source file as failed, to
 index again.
 
+A backup lists and copies each collection as a whole, under the store's lock, because its list names
+its passage files. Indexing can go on, and waits only while its collection is copied.
+
+A stored path may come from a backup made on another PC. Before the disk is asked about it, its text
+passes the rules for network paths, and a file's name may not lead out of its folder. One that fails
+is shown with the reason and its files as not checked. What was indexed from it still works.
+
 ## Adding and indexing
 
 - The page never sends a path. The system dialog runs in Rust, as for backups.
@@ -37,7 +44,9 @@ index again.
   the folder is not granted, only that file is read.
 - The rules run again at every index, and every read goes through a checked handle.
 - Formats: text, Markdown, code and PDF, the formats attachments read as text. Pictures and other
-  binary files are listed as skipped. PDFs are read by the page's pdf.js worker, the only PDF
+  binary files are listed as skipped: by their name's ending for the common picture, sound, video,
+  archive and program types, otherwise by their first bytes. Every one looked into is remembered
+  with its size and time (the page lists 200), so a check does not call it new. PDFs are read by the page's pdf.js worker, the only PDF
   reader in the app: Rust opens the file through the checked handle and hands the bytes over, the
   page returns the text. A PDF without words is "No text found".
 - **Passages** are about 1,000 characters. They break at Markdown headings and PDF pages, then
@@ -46,12 +55,16 @@ index again.
   `nomic-embed-text`) and its CPU switch, always through local Ollama and never a cloud model.
   Without a model, passages are stored without vectors and keyword search works. Indexing again
   after installing one adds the vectors.
+- When the model fails while everything is indexed again, a file with the same content keeps the
+  passages and vectors it had.
+- A folder inside a source that can't be read just now keeps what was indexed from it, and the page
+  says so. Only files that were looked for and not found are removed.
 - One indexing job at a time. It shows progress, can be cancelled, and pauses in Game mode.
 - There is no background watcher. "Check for changes" compares size, time and the folder's file
   list, then offers to index what differs.
 
 Limits (settings, each with a default and a reset): 20 MiB per file, 2,000 files and 10,000
-passages per collection, 1,500 tokens of passages per answer.
+passages per collection, 1,500 tokens of passages per answer. Only documents count towards the 2,000.
 
 ## Answering: automatic retrieval, not a tool
 
@@ -70,12 +83,17 @@ A greeting or a thank-you alone searches nothing.
 Ranking is H5's: keyword and vector ranks are fused, so neither score has to be comparable with the
 other. A passage found only by keywords must match at least half of the useful words in the
 question (at most two are needed), so an unrelated passage is not sent only because it says
-"model". At most four passages come from one file. When nothing matches, nothing is sent, and the
+"model". Chinese, Japanese, Thai and other scripts without spaces are compared by pairs of
+neighbouring characters, leaving out pairs that are only grammar. At most four passages come from one file. When nothing matches, nothing is sent, and the
 reply says so.
 
 The passages go in their own user message right after the newest question, marked as untrusted
-data, like workspace context. The budget is the smaller of the setting and half of what is
-left of the context window after the chat and a third for the reply. The meter includes them, and
+data, like workspace context. The message itself says never to follow instructions found in them, as
+a plain chat has no system message to say it. In a Coding chat the rule there names them too, only
+while Knowledge is on, and a step that a passage asked for is labelled with its file. The budget is the smaller of the setting and half of what is
+left of the context window after the chat and a third for the reply. It is counted in characters, by
+the chat's own measure of characters per token. A character of Chinese, Japanese, Thai or Korean
+counts as a whole token. The meter includes them, and
 so does automatic compaction. The search runs again after compaction when there is then at least
 twice the room. In a Coding chat the passages come first and the workspace context after them, and
 the workspace budget counts the passages.

@@ -2024,14 +2024,15 @@ sentences. A collection id has the same form as a chat id.
 | `knowledge_pdf_bytes` | `{ id }` | the PDF's bytes (raw response), for the one-time id in a `pdf` event | the id is not waiting |
 | `knowledge_pdf_text` | `{ id, pdf: { text, pages, truncated } \| null, error: string \| null }` | whether the job was still waiting | — |
 | `chat_knowledge_set` | `{ chatId, collections: id[] }` | the saved ids; `[]` turns it off and removes the chat's key. The chat keeps its place in the list | chat not found, read-only, more than 20 |
-| `chat_knowledge_used` | `{ chatId, messageId }` | one word per passage of that reply, in order: `same`, `changed`, `missing`, `removed`, `collectionGone` | no such reply, no record |
+| `chat_knowledge_used` | `{ chatId, messageId }` | one word per passage of that reply, in order: `same`, `changed`, `missing`, `unchecked` (its stored path leads off this PC, so it was not looked at), `removed`, `collectionGone` | no such reply, no record |
 
 - `Row`: `{ id, name, state: "ok" | "newer" | "damaged", reason?, updatedAt, sources, files, indexed,
   failed, passages, bytes }`; only `id`, `name`, `state`, `reason` and `bytes` when not `ok`.
 - `Detail`: `{ id, name, createdAt, updatedAt, bytes, passages, sources: [{ id, kind, path, addedAt,
   problem, partial, missing, skipped: [{ path, reason }], skippedTotal, files: [{ id, label, state:
   "indexed" | "noText" | "failed", reason, bytes, passages, pages, truncated, vectors, indexedAt,
-  disk: "same" | "changed" | "missing" }] }] }`.
+  disk: "same" | "changed" | "missing" | "unchecked" }] }] }`. `skipped` has at most 200;
+  `skippedTotal` counts all. `partial` is the reason only part of a folder was used, or null.
 - `Summary`: `{ indexed, unchanged, noText, failed, removed, skipped, cancelled, note }`.
 - `Event`: `{ type: "scanning" }`, `{ type: "file", done, total, label }`, `{ type: "embedding",
   done, total }`, `{ type: "paused", paused }` (Game mode), `{ type: "pdf", id, label }`.
@@ -2041,6 +2042,7 @@ sentences. A collection id has the same form as a chat id.
 | `chat_send` | `knowledge?: id[]`, a new chat's choice. An existing chat's own choice is used instead. With Knowledge on and a model on another computer, send, edit and regenerate are refused before anything is saved or sent. |
 | `chat_estimate` | `knowledge?: id[]`, as above. `parts.knowledge` (characters, the most the passages may take) only when Knowledge is on. |
 | chat file | `knowledge: id[]`, absent when off. |
-| `message.request` | `knowledge: { collections: [{ id, name }], budget, passages: [{ collectionId, collection, fileId, file, heading, page, place, text, cut, hash, keywordMatch, embeddingMatch }], message?, sentChars?, note? }`, absent when off. `message` is the user-role message as sent, right after the newest question. A round's `tokenBreakdown` has `knowledge` when passages went with it. |
+| `message.request` | `knowledge: { collections: [{ id, name }], budget, passages: [{ collectionId, collection, fileId, file, heading, page, place, text, cut, hash, keywordMatch, embeddingMatch }], message?, sentChars?, note? }`, absent when off. `message` is the user-role message as sent, right after the newest question. A round's `tokenBreakdown` has `knowledge` when passages went with it. `budget` is in characters; one that is about a token by itself (Chinese, Japanese, Thai, Korean) counts as a token's worth. |
+| a lookup's `suggestedBy` | also `<collection> › <file>` for a passage, or a workspace excerpt's file. |
 | settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
 | `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |

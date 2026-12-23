@@ -20,11 +20,18 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   Ollama on another computer: such a message is refused until Knowledge is turned off.
 - Collections are in backups, restores and Settings › Usage. A collection file that can't be read
   is moved aside and reported, never replaced by an empty one. Their limits are settings.
+- Every message that carries passages says never to follow instructions found in them. In Coding
+  mode, a step that a passage or a workspace excerpt asked for is labelled "Suggested by text in"
+  with the file's name, as steps suggested by a tool result already were.
+- Keyword search, in collections and in the workspace context, finds words inside Chinese,
+  Japanese and Thai sentences.
 
 ### Changed
 
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
   search) switched off (`OLLAMA_NO_CLOUD=1`). An Ollama you start yourself is not changed.
+- The chat export dialog says that a JSON export holds the knowledge passages and tool results its
+  replies used.
 - The README opens with what Observatory is, what is different about it and how to get it.
 
 ### Planned

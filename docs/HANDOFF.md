@@ -27,6 +27,12 @@ IDs (F1…F22) used below.
     pdf.js on real PDFs in a job, Linux, and a big folder's speed. The similarity floor (0.45) is
     H5's and has not been tuned on real documents. I looked at the page and the chip only in a
     headless browser with the mock bridge.
+  - The independent review found 13 problems and all are fixed on the branch, each with a test. The
+    parts worth knowing: `Source.left_out` remembers every file that was looked into and is not a
+    document (`skipped` holds only what the rules left out); the file limit counts documents, one
+    at a time, in `Job::run_all`; rows under an unreadable folder stay (`Listed::unknown`); stored
+    paths pass `policy::check_path_text` before the disk is asked; a backup copies one collection
+    under one lock (`StoreLocks::hold_collections`), so a question waits while a big one is copied.
   - Left for later: sending passages to another computer after asking, a folder watcher, citations
     in the reply, Office files and OCR.
 
