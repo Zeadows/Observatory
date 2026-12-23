@@ -4,8 +4,12 @@
 //! on a drive of this PC, reached without any link or junction. It is opened once so that
 //! nobody can write, rename or delete it while the handle is open, judged and hashed through
 //! that handle. The handles are held until the plug-in has answered its first requests, because
-//! an interpreter only reads its script after it has started. So the bytes that were checked are
-//! the bytes that run, with no gap to swap a file in.
+//! an interpreter only reads its script after it has started. So on Windows the bytes that were
+//! checked are the bytes that run, with no gap to swap a file in.
+//!
+//! **Linux has that gap.** An open file is not locked there: a program running as you could
+//! change or replace the file between the check and the start. The hash still notices a file
+//! that changed before the check.
 //!
 //! **What this does not say:** the files a program loads afterwards (its libraries, a script's
 //! imports, what a package runner downloads) are not checked, and a running plug-in can do
@@ -26,6 +30,9 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The longest path as the confirmation writes it.
+const MAX_SHOWN_PATH: usize = 300;
+
 /// What a path may look like, judged from its text alone.
 pub fn check_path_text(path: &str, what: &str) -> Result<(), String> {
     if path.is_empty() {
@@ -35,6 +42,11 @@ pub fn check_path_text(path: &str, what: &str) -> Result<(), String> {
         return Err(format!(
             "The path of the {what} is over {} characters. Move it somewhere shorter, so the confirmation can show all of it.",
             super::config::MAX_PATH
+        ));
+    }
+    if crate::permissions::confirm::shown_chars(path) > MAX_SHOWN_PATH {
+        return Err(format!(
+            "The path of the {what} is too long for the confirmation window, which writes an accented letter or a symbol with up to nine characters. Move it to a shorter or simpler folder."
         ));
     }
     if super::config::clean_text(path) != path {
@@ -63,7 +75,8 @@ pub fn check_path_text(path: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A file that passed the checks, held so it can't change until this is dropped.
+/// A file that passed the checks, held so it can't change until this is dropped (on Windows;
+/// see the module docs for Linux).
 pub struct Checked {
     pub path: PathBuf,
     pub sha256: String,
@@ -86,9 +99,11 @@ impl Checked {
     }
 }
 
-const SHELL: &str = "That program is a command shell, or runs whatever it is given. A plug-in is started directly, never through a shell, so choose its own program.";
+const SHELL: &str = "By its name, that program is a command shell or runs whatever it is given. Choose the plug-in’s own program. (Only a reminder: a renamed shell isn’t noticed.)";
+const SCRIPT: &str = "That file is a script that names its interpreter in its first line. Choose the interpreter as the program and this file as its script, so both are checked.";
 
-/// Shells and hosts that would run whatever text or file they are given.
+/// Shells and hosts that would run whatever text or file they are given, by file name. It keeps
+/// me from choosing one by mistake; a renamed copy passes.
 fn is_shell(path: &Path) -> bool {
     let stem = path
         .file_stem()
@@ -173,12 +188,24 @@ pub fn check_file(path: &str, what: &str, program: bool) -> Result<Checked, Stri
             path.display()
         ));
     }
+    if program && starts_with_interpreter(&file).map_err(missing)? {
+        return Err(SCRIPT.to_owned());
+    }
     let sha256 = hash(&file).map_err(missing)?;
     Ok(Checked {
         path: path.to_path_buf(),
         sha256,
         file,
     })
+}
+
+/// A `#!` script: Linux would start the interpreter it names, which nobody checked.
+fn starts_with_interpreter(file: &File) -> std::io::Result<bool> {
+    let mut file = file;
+    file.rewind()?;
+    let mut start = Vec::new();
+    file.take(2).read_to_end(&mut start)?;
+    Ok(start == b"#!")
 }
 
 fn hash(file: &File) -> std::io::Result<String> {

@@ -135,7 +135,10 @@ pub fn spawn_tree_suspended(command: &mut Command) -> io::Result<OwnedTree> {
         let job = windows::Job::new()?;
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         let mut child = command.spawn()?;
-        match job.assign(&child).and_then(|()| windows::resume(&child)) {
+        let assigned = job.assign(&child);
+        #[cfg(test)]
+        tests::before_resume(&child);
+        match assigned.and_then(|()| windows::resume(&child)) {
             Ok(()) => Ok(OwnedTree {
                 child,
                 job: Some(job),
@@ -554,9 +557,38 @@ pub(crate) mod windows {
 #[cfg(all(test, windows))]
 mod tests {
     use super::windows::Job;
+    use std::cell::{Cell, RefCell};
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    type Look = Box<dyn FnOnce(&Child)>;
+    thread_local! {
+        static BEFORE_RESUME: RefCell<Option<Look>> = const { RefCell::new(None) };
+    }
+
+    /// Called by `spawn_tree_suspended` when the process is made and not yet resumed.
+    pub(super) fn before_resume(child: &Child) {
+        if let Some(look) = BEFORE_RESUME.take() {
+            look(child);
+        }
+    }
+
+    fn in_a_job(child: &Child) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let mut inside = 0;
+        // SAFETY: the child's handle is open; a null job asks about any job.
+        let ok = unsafe {
+            IsProcessInJob(
+                child.as_raw_handle().cast(),
+                std::ptr::null_mut(),
+                &raw mut inside,
+            )
+        };
+        ok != 0 && inside != 0
+    }
 
     fn long_running() -> Command {
         // A system tool that runs for ~30 s and needs no network: ping to loopback.
@@ -680,12 +712,34 @@ mod tests {
     fn a_tree_started_suspended_runs_and_its_child_is_in_the_job() {
         let mut cmd = Command::new("cmd");
         // The first process ends at once; the one it started stays.
-        cmd.args(["/D", "/C", "start /B ping -n 30 127.0.0.1 >NUL & exit 3"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let marker = std::env::temp_dir().join(format!("observatory-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        cmd.args([
+            "/D",
+            "/C",
+            "echo ran>%RAN% & start /B ping -n 30 127.0.0.1 >NUL & exit 3",
+        ])
+        .env("RAN", &marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        // Between the start and the resume it is in a job already and has done nothing, however
+        // long that takes.
+        let looked = Rc::new(Cell::new(false));
+        BEFORE_RESUME.set(Some(Box::new({
+            let (looked, marker) = (Rc::clone(&looked), marker.clone());
+            move |child| {
+                std::thread::sleep(Duration::from_millis(700));
+                assert!(in_a_job(child), "it is in its job before it runs");
+                assert!(!marker.exists(), "it ran before it was resumed");
+                looked.set(true);
+            }
+        })));
         let mut tree = super::spawn_tree_suspended(&mut cmd).expect("spawn");
+        assert!(looked.get(), "it is started suspended");
         let status = tree.child_mut().wait().expect("it was resumed and ended");
+        assert!(marker.exists());
+        let _ = std::fs::remove_file(&marker);
         assert_eq!(status.code(), Some(3));
         assert!(tree.active_processes().is_some_and(|n| n >= 1));
         drop(tree);

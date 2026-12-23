@@ -12,6 +12,11 @@ pub const MAX_OFFERED: usize = 32;
 const MAX_DESCRIPTION: usize = 1024;
 /// The largest definition offered, as JSON text. A bigger tool can't be switched on.
 pub const MAX_DEFINITION: usize = 8 * 1024;
+/// The deepest input schema offered. A chat file holds what was sent, and can only be read back
+/// down to 128 levels.
+const MAX_DEPTH: usize = 32;
+/// Why a tool can't be switched on.
+pub const CANNOT_SEND: &str = "This tool’s definition is over 8 KB or nested more than 32 levels deep, so it can’t be sent to a model or switched on.";
 
 /// One tool offered in a reply, pinned to the definition you switched on.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,24 +48,64 @@ impl Offered {
     }
 }
 
-/// A tool as the model gets it: its name with the plug-in's id in front, the start of its
-/// description as plain text, and its input schema.
-pub fn definition(server: &str, name: &str, description: &str, schema: &Value) -> Value {
-    let mut text = config::clean_text(description);
-    if text.chars().count() > MAX_DESCRIPTION {
-        text = text.chars().take(MAX_DESCRIPTION - 1).collect::<String>() + "…";
+/// Whether an input schema is nested deeper than [`MAX_DEPTH`].
+pub fn too_deep(schema: &Value) -> bool {
+    fn within(v: &Value, left: usize) -> bool {
+        match v {
+            Value::Array(a) => left > 0 && a.iter().all(|v| within(v, left - 1)),
+            Value::Object(o) => left > 0 && o.values().all(|v| within(v, left - 1)),
+            _ => true,
+        }
     }
+    !within(schema, MAX_DEPTH)
+}
+
+/// The words in a schema as plain text, like the description. Everything the plug-in needs
+/// back as it wrote it (property names, allowed values) stays; the setup page shows hidden
+/// characters in those.
+fn clean_words(schema: &mut Value) {
+    match schema {
+        Value::Array(a) => a.iter_mut().for_each(clean_words),
+        Value::Object(o) => {
+            for (key, v) in o.iter_mut() {
+                match v {
+                    Value::String(text)
+                        if matches!(key.as_str(), "description" | "title" | "$comment") =>
+                    {
+                        *text = config::clean_text(text);
+                    }
+                    v => clean_words(v),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tool as the model gets it: its name with the plug-in's id in front, the start of its
+/// description as plain text (marked where it was cut), and its input schema. Also how long
+/// the description was, when it was cut.
+pub fn definition(
+    server: &str,
+    name: &str,
+    description: &str,
+    schema: &Value,
+) -> (Value, Option<usize>) {
+    let mut text = config::clean_text(description);
+    let cut = config::cut_text(&mut text, MAX_DESCRIPTION);
     let mut parameters = schema.clone();
+    clean_words(&mut parameters);
     if let Some(o) = parameters.as_object_mut() {
         o.remove("$schema");
         o.insert("type".to_owned(), json!("object"));
         o.entry("properties").or_insert_with(|| json!({}));
     }
-    json!({"type": "function", "function": {
+    let definition = json!({"type": "function", "function": {
         "name": config::wire_name(server, name),
         "description": text,
         "parameters": parameters,
-    }})
+    }});
+    (definition, cut)
 }
 
 /// Whether Plan mode leaves a tool of this kind out.
@@ -93,6 +138,7 @@ pub fn tools(server: &Server, listed: &[Listed], plan: bool) -> Vec<Offered> {
             let on = tool.effective_setting() != ToolSetting::Off
                 && tool.fingerprint == l.fingerprint
                 && l.chars <= MAX_DEFINITION
+                && !l.definition.is_null()
                 && (!plan || plan_allows(tool.effective_kind()));
             on.then(|| Offered {
                 server: server.id.clone(),
@@ -103,7 +149,7 @@ pub fn tools(server: &Server, listed: &[Listed], plan: bool) -> Vec<Offered> {
                 wire: wire(l),
                 fingerprint: l.fingerprint.clone(),
                 kind: tool.effective_kind(),
-                definition: definition(&server.id, &l.name, &l.description, &l.schema),
+                definition: l.definition.clone(),
             })
         })
         .collect()

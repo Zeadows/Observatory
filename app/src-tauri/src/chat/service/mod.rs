@@ -438,6 +438,7 @@ impl ChatService {
             plugins: crate::mcp::manager::Manager::new(
                 Arc::clone(&settings),
                 paths.plugins.clone(),
+                paths.plugins_key.clone(),
             ),
             settings,
             client,

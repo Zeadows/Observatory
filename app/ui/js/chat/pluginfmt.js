@@ -113,6 +113,7 @@ export function toolsLine(server) {
 export function statusView(server) {
   const s = server?.status ?? {};
   if (server?.changedFile) return { text: 'Switched off: a file changed', tone: 'warn' };
+  if (server?.unsealed) return { text: 'Switched off: confirm it again', tone: 'warn' };
   if (!server?.enabled) return { text: 'Not enabled', tone: 'muted' };
   if (s.state === 'running') {
     const memory = bytesText(s.memoryBytes, '');
@@ -137,6 +138,13 @@ export function changedFileText(changed) {
   return `${fileName(changed.path)} is not the file you confirmed, so this plug-in was switched off. `
     + 'That is normal after an update. If you didn’t update it, don’t enable it. '
     + `Confirmed: ${changed.was || 'unknown'}. Now: ${changed.now || 'unknown'}.`;
+}
+
+/** What the note says when the stored entry was not confirmed on this PC. */
+export function unsealedText(server) {
+  if (!server?.unsealed) return null;
+  return 'Its settings were copied here, restored or changed outside Observatory, so your confirmation doesn’t count for them. '
+    + 'It was switched off, and tools that ran without asking ask again. Check the command above, then enable it to confirm it again.';
 }
 
 // ---- the setup form ---------------------------------------------------------------------------
@@ -201,13 +209,15 @@ export function menuNote(state, remote) {
   if (remote) return 'The picked model is on another computer. Plug-ins are never offered to it, because their results would leave this PC.';
   if (state?.chat?.coding === false) return 'This chat is Chat Only, so the model gets no plug-ins. Give it Coding permissions to use one.';
   const plan = state?.chat?.plan ? ' In Plan mode only tools marked as reading or using the network are offered.' : '';
-  return `For this chat, until Observatory closes. A plug-in’s tools are sent with every request while it is on.${plan}`;
+  const bypass = state?.chat?.bypass ? ' Bypass asks before every command and change while one is on.' : '';
+  return `For this chat, until Observatory closes. A plug-in’s tools are sent with every request while it is on.${plan}${bypass}`;
 }
 
 /** One plug-in's line in the menu, and why it can't be switched on (null when it can). */
 export function menuOption(server) {
   const c = toolCounts(server);
   const blocked = server.changedFile ? 'A file changed. Look at it in Library › Plug-ins.'
+    : server.unsealed ? 'Confirm it again in Library › Plug-ins.'
     : !server.enabled ? 'Not enabled. Enable it in Library › Plug-ins.'
       : c.total && !c.on ? 'All its tools are off. Switch some on in Library › Plug-ins.' : null;
   const facts = [
@@ -235,14 +245,18 @@ export const PLUGIN_ACCESS = 'The plug-in is a program that runs as you: it can 
 export function outsideText(scope) {
   if (scope?.rule !== 'afterPlugin') return null;
   const name = scope.outside || 'a plug-in';
-  const how = scope.outsidePlan ? 'The plan you approved was written after reading' : 'This reply has read';
+  if (scope.outsideHow === 'offered') {
+    return `${name} is on in this reply, and its own descriptions of its tools are sent to the model. They come from outside Observatory and could try to steer it, so Bypass asks before every command and change while a plug-in is on.`;
+  }
+  const how = scope.outsideHow === 'plan' ? 'The plan you approved was written after reading' : 'This reply has read';
   return `${how} a result from ${name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it asks, in every mode.`;
 }
 
 /** The same in a few words, for the bar above the message box. */
 export function outsideShort(scope) {
   if (scope?.rule !== 'afterPlugin') return null;
-  return `Asks because ${scope.outsidePlan ? 'the approved plan followed' : 'this reply read'} a result from ${scope.outside || 'a plug-in'}`;
+  if (scope.outsideHow === 'offered') return `Asks because ${scope.outside || 'a plug-in'} is on in this chat`;
+  return `Asks because ${scope.outsideHow === 'plan' ? 'the approved plan followed' : 'this reply read'} a result from ${scope.outside || 'a plug-in'}`;
 }
 
 const OUTCOME = {

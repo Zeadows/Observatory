@@ -14,7 +14,7 @@ use observatory_core::child::OwnedTree;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,6 +28,12 @@ const STDERR_LINES: usize = 5;
 const STDERR_LINE: usize = 300;
 /// Messages waiting to be written before a plug-in counts as not reading.
 const OUTBOX: usize = 64;
+/// The whole tool list, all pages together, as JSON text.
+pub const MAX_LIST: usize = 8 * 1024 * 1024;
+/// The longest id a request from the plug-in may have; the answer repeats it.
+const MAX_ID: usize = 128;
+/// Answers to its requests waiting to be written.
+const MAX_REPLIES: usize = 8;
 const POLL: Duration = Duration::from_millis(25);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -50,7 +56,9 @@ type Answer = Result<Value, String>;
 #[derive(Default)]
 struct Shared {
     /// Messages to the plug-in; taken to close its input.
-    outbox: Mutex<Option<SyncSender<String>>>,
+    outbox: Mutex<Option<SyncSender<Outgoing>>>,
+    /// Answers to the plug-in's own requests that are not written yet.
+    replies: Arc<AtomicUsize>,
     waiting: Mutex<HashMap<u64, Sender<Answer>>>,
     /// Why the connection is over (the first reason stays).
     gone: Mutex<Option<String>>,
@@ -59,13 +67,35 @@ struct Shared {
     stderr: Mutex<Vec<String>>,
 }
 
+/// One line to write, and whether it answers a request from the plug-in.
+struct Outgoing {
+    text: String,
+    reply: bool,
+}
+
 impl Shared {
     fn send(&self, message: &Value) -> Result<(), String> {
+        self.put(message, false)
+    }
+
+    /// Answers a request from the plug-in. One that asks faster than it reads is ended.
+    fn reply(&self, message: &Value) -> Result<(), String> {
+        if self.replies.fetch_add(1, Ordering::SeqCst) >= MAX_REPLIES {
+            return Err("It asks faster than it reads the answers.".to_owned());
+        }
+        self.put(message, true)
+    }
+
+    fn put(&self, message: &Value, reply: bool) -> Result<(), String> {
         let outbox = lock(&self.outbox);
         let Some(sender) = outbox.as_ref() else {
             return Err("The plug-in was stopped.".to_owned());
         };
-        sender.try_send(message.to_string()).map_err(|e| match e {
+        let outgoing = Outgoing {
+            text: message.to_string(),
+            reply,
+        };
+        sender.try_send(outgoing).map_err(|e| match e {
             TrySendError::Full(_) => "The plug-in stopped reading its input.".to_owned(),
             TrySendError::Disconnected(_) => "The plug-in ended.".to_owned(),
         })
@@ -104,7 +134,13 @@ impl Connection {
                 .map(|_| ())
                 .map_err(|e| format!("Observatory could not start a thread: {e}"))
         };
-        spawn("write", Box::new(move || write_loop(stdin, &rx)))?;
+        spawn(
+            "write",
+            Box::new({
+                let replies = Arc::clone(&shared.replies);
+                move || write_loop(stdin, &rx, &replies)
+            }),
+        )?;
         *lock(&shared.outbox) = Some(tx);
         let reader = Arc::clone(&shared);
         spawn("read", Box::new(move || read_loop(stdout, &reader)))?;
@@ -245,6 +281,7 @@ impl Connection {
         let deadline = Instant::now() + timeout;
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut size = 0;
         loop {
             let params = cursor
                 .as_ref()
@@ -255,6 +292,12 @@ impl Connection {
             let Some(page) = answer["tools"].as_array() else {
                 return Err(Fail::Gone("Its tool list could not be read.".to_owned()));
             };
+            size += answer.to_string().len();
+            if size > MAX_LIST {
+                return Err(Fail::Gone(
+                    "Its tool list is over 8 MB, so it was stopped.".to_owned(),
+                ));
+            }
             tools.extend(page.iter().cloned());
             if tools.len() > super::config::MAX_TOOLS {
                 return Err(Fail::Gone(format!(
@@ -291,16 +334,19 @@ impl Connection {
 
 const NOT_MCP: &str = "What it wrote isn’t the plug-in protocol, so it was stopped. Is this really an MCP server for standard input and output?";
 
-fn write_loop(mut stdin: impl Write, messages: &Receiver<String>) {
+fn write_loop(mut stdin: impl Write, messages: &Receiver<Outgoing>, replies: &AtomicUsize) {
     for message in messages {
         // `to_string` never writes a line break inside a message.
         if stdin
-            .write_all(message.as_bytes())
+            .write_all(message.text.as_bytes())
             .and_then(|()| stdin.write_all(b"\n"))
             .and_then(|()| stdin.flush())
             .is_err()
         {
             return;
+        }
+        if message.reply {
+            replies.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -351,13 +397,16 @@ fn read_loop(stdout: impl Read, shared: &Shared) {
         match (method, message.get("id")) {
             // A request from the plug-in: only `ping` is answered.
             (Some(method), Some(id)) if id.is_string() || id.is_number() => {
+                if id.as_str().is_some_and(|id| id.len() > MAX_ID) {
+                    break "It sent a request with an oversized id, so it was stopped.";
+                }
                 let reply = if method == "ping" {
                     json!({"jsonrpc": "2.0", "id": id, "result": {}})
                 } else {
                     json!({"jsonrpc": "2.0", "id": id, "error": {
                         "code": -32601, "message": "Observatory does not offer this to plug-ins."}})
                 };
-                if shared.send(&reply).is_err() {
+                if shared.reply(&reply).is_err() {
                     break "It stopped reading the answers to its own requests.";
                 }
             }

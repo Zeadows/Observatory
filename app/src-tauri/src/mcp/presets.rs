@@ -23,6 +23,10 @@ pub struct Preset {
     pub folder: &'static str,
 }
 
+/// The program `uv` installs is a launcher for code in uv's own folder, so the entry is marked
+/// "Unverified" (`config::LAUNCHERS`). On Linux it is a `#!` script, which can't be a plug-in's
+/// program, so nothing is suggested there.
+///
 /// Source: README.md, LICENSE and pyproject.toml of the repository (version 3.5.2): MIT,
 /// `openzim-mcp <folder>` serves the `.zim` files in the folder over standard input and output.
 pub const PRESETS: [Preset; 1] = [Preset {
@@ -34,17 +38,14 @@ pub const PRESETS: [Preset; 1] = [Preset {
     licence: "MIT",
     checked: "2026-12-24",
     install: "uv tool install openzim-mcp",
-    program: if cfg!(windows) {
-        "openzim-mcp.exe"
-    } else {
-        "openzim-mcp"
-    },
+    program: "openzim-mcp.exe",
     folder: "the folder with your .zim files",
 }];
 
 pub fn json() -> Value {
     PRESETS
         .iter()
+        .filter(|_| cfg!(windows))
         .map(|p| {
             json!({
                 "id": p.id,
@@ -57,6 +58,7 @@ pub fn json() -> Value {
                 "install": p.install,
                 "program": p.program,
                 "folder": p.folder,
+                "unverified": super::config::unverified_reason(p.program, None, [].into_iter()),
             })
         })
         .collect()

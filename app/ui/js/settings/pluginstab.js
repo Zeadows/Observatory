@@ -10,7 +10,7 @@ import {
   button, card, row, toggle, note, showNote, resetButton, formDialog, field, input, textarea,
 } from './ui.js';
 import {
-  KIND_LABEL, SETTING_LABEL, UNVERIFIED, statusView, toolsLine, toolCounts, commandText, changedFileText,
+  KIND_LABEL, SETTING_LABEL, UNVERIFIED, statusView, toolsLine, toolCounts, commandText, changedFileText, unsealedText,
   visible, argsFromText, envFromText, envToText, checkPluginForm,
 } from '../chat/pluginfmt.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
@@ -42,10 +42,10 @@ export function buildPluginsTab(panel, settings) {
     'Programs on this PC that give the model more tools (MCP servers). A plug-in runs as you and can do anything you can do on this PC; Observatory doesn’t confine it. It is started only for a chat you switch it on in.');
   const rules = el('ul', 'plugin-rules');
   rules.append(
-    el('li', null, 'Enabling one shows exactly what runs, and asks again if its file changes.'),
+    el('li', null, 'Enabling one shows exactly what runs, and asks again if its program or script changes. Only these files are checked, not the libraries or scripts they load.'),
     el('li', null, 'Every tool starts off, and asks each time once it is on. You decide which may run without asking.'),
-    el('li', null, 'After a plug-in’s result, commands and changes in that reply always ask, in every permission mode. So does carrying out a plan written after one.'),
-    el('li', null, 'Keys, tokens and passwords aren’t stored for plug-ins in this version, so one that needs them can’t be set up yet.'),
+    el('li', null, 'After a plug-in’s result, commands and changes in that reply always ask, in every permission mode. So does carrying out a plan written after one. In Bypass they ask as soon as a plug-in is on in the chat.'),
+    el('li', null, 'Plug-ins that need a key, token or password can’t be set up in this version. Don’t put one in the arguments or environment: they are stored as plain text, and Observatory only notices the common names.'),
   );
   const bar = el('div', 'set-bar');
   const countEl = el('span', 'set-help');
@@ -134,7 +134,7 @@ export function buildPluginsTab(panel, settings) {
       body.append(el('p', 'preview-note', title), pre);
     };
     part('Name', sent.name);
-    part('Description', sent.description);
+    part(sent.cutFrom ? `Description (the first part; it is ${sent.cutFrom.toLocaleString('en-GB')} characters long)` : 'Description', sent.description);
     part('Input it takes (JSON schema)', sent.parameters);
     part('SHA-256 of the definition, as the confirmation window shows it', sent.fingerprint);
     dlg.addEventListener('close', () => from.focus());
@@ -172,7 +172,7 @@ export function buildPluginsTab(panel, settings) {
         setText(tag, 'Changed: switched off');
         setText(desc, shown.description || 'The plug-in gives no description.');
         const notes = [];
-        if (t.tooBig) notes.push('Its description is too big to send with every request, so it can’t be switched on.');
+        if (t.tooBig) notes.push('Its definition is too big or too deeply nested to send, so it can’t be switched on.');
         else if (t.setting !== 'off' && t.kind === 'notSure') notes.push('Say what it does before it may run without asking.');
         if (t.saysChanges && (t.kind === 'read' || t.kind === 'network')) notes.push('The plug-in itself says this changes things, so it is treated as changing files or data.');
         else if (t.saysNetwork && t.kind === 'read') notes.push('The plug-in itself says this reaches other systems, so it is treated as using the network.');
@@ -183,8 +183,8 @@ export function buildPluginsTab(panel, settings) {
           if (kind.value !== t.kind) kind.value = t.kind;
           if (setting.value !== t.setting) setting.value = t.setting;
         }
-        all.disabled = locked || !current().enabled;
-        all.title = current().enabled ? '' : 'Enable the plug-in first: it says this itself when it runs.';
+        all.disabled = locked || !current().enabled || t.tooBig;
+        all.title = t.tooBig ? 'It is never sent.' : current().enabled ? '' : 'Enable the plug-in first: it says this itself when it runs.';
         kind.disabled = locked;
         setting.disabled = locked || t.tooBig;
         const allow = [...setting.options].find((o) => o.value === 'allow');
@@ -215,6 +215,7 @@ export function buildPluginsTab(panel, settings) {
     head.append(title, tag, state, on.el);
     const command = el('p', 'set-path plugin-command');
     const changed = note(root);
+    const unsealed = note(root);
     const unverified = note(root);
     const failed = note(root);
     const problem = note(root);
@@ -251,7 +252,7 @@ export function buildPluginsTab(panel, settings) {
       box.append(r.el);
     }
     tools.append(summary, toolBar, box);
-    root.append(head, command, changed, unverified, failed, problem, tools, buttons);
+    root.append(head, command, changed, unsealed, unverified, failed, problem, tools, buttons);
 
     return {
       key: keyOf(server),
@@ -269,7 +270,8 @@ export function buildPluginsTab(panel, settings) {
         setText(command, commandText(s));
         setHidden(tag, !s.unverified);
         showNote(changed, changedFileText(s.changedFile), 'warn');
-        showNote(unverified, s.unverified || null, 'warn');
+        showNote(unsealed, unsealedText(s), 'warn');
+        showNote(unverified, s.unverified ? `${UNVERIFIED}. ${s.unverified}` : null, 'warn');
         showNote(failed, s.status?.state === 'failed' ? s.status.reason || 'It could not be started.' : null, 'error');
         const said = problems.get(id);
         showNote(problem, said && said !== s.status?.reason ? said : null, 'error');
@@ -355,7 +357,7 @@ export function buildPluginsTab(panel, settings) {
       fields.append(f);
       return { path, choose };
     };
-    const program = file('Program', 'program', 'The plug-in itself, or the interpreter that runs it (such as node or python). Not a command prompt or a batch file.', server?.path, false);
+    const program = file('Program', 'program', 'The plug-in itself, or the interpreter that runs it (such as node or python). Its own file, not a command prompt or a batch file. A renamed one isn’t noticed.', server?.path, false);
     const script = file('Script (only for an interpreter)', 'script', 'The file the interpreter runs. It is checked like the program.', server?.script?.path, true);
     const args = field(fields, 'Arguments, one per line', textarea((server?.args ?? []).join('\n'), 20000, 3), 'Passed on exactly as written, without a shell.');
     const folderBtn = button(preset ? `Add ${preset.folder}` : 'Add a folder as an argument', 'btn btn-small plugin-add-folder');
@@ -372,7 +374,7 @@ export function buildPluginsTab(panel, settings) {
     });
     args.closest('.dialog-field').after(folderBtn);
     const env = field(fields, 'Environment, NAME=value, one per line', textarea(envToText(server?.env), 20000, 2),
-      'A plug-in gets an almost empty environment. List only what it needs. No keys, tokens or passwords.');
+      'A plug-in gets an almost empty environment. List only what it needs. No keys, tokens or passwords: this is stored as plain text, and not every secret is noticed.');
     const timeout = field(fields, 'Time limit for one call, in seconds', input(String(server?.timeoutSecs ?? limits.default ?? 20), 3),
       `From ${limits.min ?? 5} to ${limits.max ?? 120}. Default: ${limits.default ?? 20}.`);
     timeout.inputMode = 'numeric';
@@ -431,6 +433,7 @@ export function buildPluginsTab(panel, settings) {
     presetList.replaceChildren(...presets.map((p) => {
       const r = row(presetList, p.name, `${p.summary} ${p.project}, ${p.licence} licence.`);
       r.text.append(el('div', 'set-path', p.source));
+      if (p.unverified) r.text.append(el('div', 'set-help', `${UNVERIFIED}. ${p.unverified}`));
       const use = button('Set up', 'btn btn-small');
       use.setAttribute('aria-label', `Set up ${p.name}`);
       use.addEventListener('click', () => edit(null, p));

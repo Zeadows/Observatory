@@ -8,6 +8,8 @@
 use super::client::{Connection, Fail};
 use super::config::{self, Pinned, Server, Tool, ToolSetting};
 use super::launch::{self, StartError};
+use super::offer::{self, MAX_DEFINITION};
+use super::seal::SealKey;
 use crate::applog::{self, Logger, redact::redact_secrets};
 use crate::events::{EventKind, EventLog};
 use observatory_chats::{Settings, SettingsStore};
@@ -57,12 +59,16 @@ impl Default for Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
     pub name: String,
+    /// The start of its description, for the setup page.
     pub description: String,
-    pub schema: Value,
+    /// The definition as sent; null when it can't be sent (too big or nested too deep).
+    pub definition: Value,
+    /// How long its description is, when the model gets only the start.
+    pub cut: Option<usize>,
     pub fingerprint: String,
     pub says_changes: bool,
     pub says_network: bool,
-    /// The length of its definition as sent.
+    /// The length of its definition as sent; over [`MAX_DEFINITION`] when it can't be.
     pub chars: usize,
 }
 
@@ -107,13 +113,28 @@ pub(super) fn read_tools(server: &str, raw: &[Value]) -> Result<Vec<Listed>, Str
         ])
         .to_string();
         let description = tool["description"].as_str().unwrap_or_default();
+        // One nested deeper would make the chat it is recorded in unreadable. Neither it nor an
+        // oversized one is kept.
+        let (sent, cut) = if offer::too_deep(&tool["inputSchema"]) {
+            (Value::Null, None)
+        } else {
+            offer::definition(server, name, description, &tool["inputSchema"])
+        };
+        let chars = if sent.is_null() {
+            MAX_DEFINITION + 1
+        } else {
+            sent.to_string().len()
+        };
         out.push(Listed {
             name: name.to_owned(),
-            chars: super::offer::definition(server, name, description, &tool["inputSchema"])
-                .to_string()
-                .len(),
-            description: description.to_owned(),
-            schema: tool["inputSchema"].clone(),
+            chars,
+            description: config::kept_description(description),
+            definition: if chars > MAX_DEFINITION {
+                Value::Null
+            } else {
+                sent
+            },
+            cut,
             fingerprint: Sha256::digest(definition.as_bytes())
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -147,7 +168,7 @@ pub(super) fn reconcile(
             };
             let tool = Tool {
                 fingerprint: l.fingerprint.clone(),
-                description: config::kept_description(&l.description),
+                description: l.description.clone(),
                 says_changes: l.says_changes,
                 says_network: l.says_network,
                 chars: l.chars,
@@ -280,6 +301,20 @@ pub struct Called {
     pub took: Duration,
 }
 
+impl Called {
+    /// The plug-in did not start. The reason can quote the program's own error output.
+    pub fn not_started(why: &str) -> Self {
+        let text = format!("The plug-in could not be started. {why}");
+        Self {
+            outcome: Outcome::Failed,
+            bytes: text.len(),
+            text,
+            outside: true,
+            took: Duration::ZERO,
+        }
+    }
+}
+
 /// One tool a reply was offered, pinned to the definition it was offered with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target<'a> {
@@ -293,6 +328,7 @@ pub struct Manager {
     settings: Arc<SettingsStore>,
     /// `<data>/plugins`: one folder for each plug-in.
     root: PathBuf,
+    key: SealKey,
     log: Mutex<Option<Arc<Logger>>>,
     events: Mutex<Option<Arc<EventLog>>>,
     limits: Mutex<Limits>,
@@ -303,11 +339,12 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(settings: Arc<SettingsStore>, root: PathBuf) -> Arc<Self> {
+    pub fn new(settings: Arc<SettingsStore>, root: PathBuf, key: PathBuf) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             settings,
             root,
+            key: SealKey::new(key),
             log: Mutex::default(),
             events: Mutex::default(),
             limits: Mutex::default(),
@@ -328,6 +365,11 @@ impl Manager {
     #[cfg(test)]
     pub fn set_limits(&self, limits: Limits) {
         *lock(&self.limits) = limits;
+    }
+
+    /// What the stored entries are sealed with.
+    pub fn key(&self) -> &SealKey {
+        &self.key
     }
 
     pub fn settings(&self) -> &SettingsStore {
@@ -521,7 +563,7 @@ impl Manager {
 
     fn enabled(&self, id: &str) -> Result<Server, String> {
         let settings = self.settings.get().map_err(|e| e.to_string())?;
-        config::find(&settings, id)
+        config::find(&settings, &self.key, id)
             .filter(|s| s.enabled)
             .ok_or_else(|| "This plug-in is switched off or was removed.".to_owned())
     }
@@ -529,7 +571,7 @@ impl Manager {
     /// A file changed: off until you confirm the new one (both hashes are then shown).
     fn switch_off(&self, id: &str, found: &Pinned) {
         let _ = self.settings.update(|s| {
-            config::change(s, id, |server| {
+            config::change(s, &self.key, id, |server| {
                 server.enabled = false;
                 server.changed_file = Some(found.clone());
             });
@@ -591,12 +633,15 @@ impl Manager {
     /// Brings the stored tools in line with `listed`; writes only when something differs.
     fn store_tools(&self, server: &Server, listed: &[Listed]) -> Result<(), String> {
         let differs = |s: &Settings| {
-            config::find(s, &server.id).is_some_and(|s| reconcile(&s.tools, listed) != s.tools)
+            config::find(s, &self.key, &server.id)
+                .is_some_and(|s| reconcile(&s.tools, listed) != s.tools)
         };
         if differs(&self.settings.get().map_err(|e| e.to_string())?) {
             self.settings
                 .update(|s| {
-                    config::change(s, &server.id, |s| s.tools = reconcile(&s.tools, listed));
+                    config::change(s, &self.key, &server.id, |s| {
+                        s.tools = reconcile(&s.tools, listed)
+                    });
                 })
                 .map_err(|e| format!("Its tool list could not be saved: {e}"))?;
         }
@@ -649,14 +694,7 @@ impl Manager {
             Err(_) if cancel.is_cancelled() => {
                 return done(Outcome::Cancelled, STOPPED.to_owned(), false);
             }
-            // The reason can quote the program's own error output.
-            Err(why) => {
-                return done(
-                    Outcome::Failed,
-                    format!("The plug-in could not be started. {why}"),
-                    true,
-                );
-            }
+            Err(why) => return Called::not_started(&why),
         };
         let current = lock(&live.tools)
             .iter()

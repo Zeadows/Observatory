@@ -32,7 +32,7 @@ fn check_chat(chat: Option<&str>) -> Result<(), String> {
 
 fn load(svc: &ChatService, id: &str) -> Result<Server, String> {
     let settings = svc.plugins.settings().get().map_err(|e| e.to_string())?;
-    config::find(&settings, id).ok_or_else(|| GONE.to_owned())
+    config::find(&settings, svc.plugins.key(), id).ok_or_else(|| GONE.to_owned())
 }
 
 /// Changes one stored plug-in; an error when it is gone or `f` refuses.
@@ -45,7 +45,7 @@ fn change(
     svc.plugins
         .settings()
         .update(|s| {
-            config::change(s, id, |server| {
+            config::change(s, svc.plugins.key(), id, |server| {
                 let mut next = server.clone();
                 result = f(&mut next);
                 if result.is_ok() {
@@ -64,7 +64,8 @@ pub fn state(svc: &ChatService, chat: Option<&str>) -> Result<Value, String> {
     let engine = svc.permissions();
     let on = engine.plugins_for(chat);
     let (profile, _) = engine.profile_for(chat, &settings);
-    let servers: Vec<Value> = config::servers(&settings)
+    let mode = engine.mode_for(chat, &settings);
+    let servers: Vec<Value> = config::servers(&settings, svc.plugins.key())
         .iter()
         .map(|s| server_json(svc, s, on.contains(&s.id)))
         .collect();
@@ -85,7 +86,8 @@ pub fn state(svc: &ChatService, chat: Option<&str>) -> Result<Value, String> {
         "chat": {
             "id": chat,
             "coding": profile.grants_capability(crate::permissions::model::Capability::Read),
-            "plan": engine.mode_for(chat, &settings) == crate::permissions::mode::Mode::Plan,
+            "plan": mode == crate::permissions::mode::Mode::Plan,
+            "bypass": mode == crate::permissions::mode::Mode::Bypass,
         },
         "confirm": {
             "available": engine.confirm_note().is_none(),
@@ -110,6 +112,7 @@ fn server_json(svc: &ChatService, s: &Server, on_here: bool) -> Value {
         "enabled": s.enabled,
         "timeoutSecs": s.timeout_secs,
         "unverified": s.unverified(),
+        "unsealed": s.unsealed,
         "changedFile": s.changed_file.as_ref().map(|now| json!({
             "path": now.path,
             "was": confirmed(&now.path),
@@ -223,6 +226,7 @@ fn read_form(body: &Value) -> Result<Server, String> {
         timeout_secs,
         tools: BTreeMap::new(),
         changed_file: None,
+        unsealed: false,
     };
     config::check(&server)?;
     Ok(server)
@@ -253,14 +257,14 @@ pub fn save(svc: &ChatService, chat: Option<&str>, body: &Value) -> Result<Value
         svc.plugins
             .settings()
             .update(|s| {
-                let mut all = config::servers(s);
+                let mut all = config::servers(s, svc.plugins.key());
                 full = all.len() >= config::MAX_SERVERS;
                 if !full {
                     all.push(Server {
                         id: config::new_id(&next.name, &all),
                         ..next.clone()
                     });
-                    config::store(s, &all);
+                    config::store(s, svc.plugins.key(), &all);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -351,9 +355,9 @@ pub fn action(
             svc.plugins
                 .settings()
                 .update(|s| {
-                    let mut all = config::servers(s);
+                    let mut all = config::servers(s, svc.plugins.key());
                     all.retain(|x| x.id != id);
-                    config::store(s, &all);
+                    config::store(s, svc.plugins.key(), &all);
                 })
                 .map_err(|e| e.to_string())?;
             svc.permissions().forget_plugin(id);
@@ -376,8 +380,11 @@ fn enable(svc: &ChatService, server: &Server) -> Result<(), String> {
         return Ok(());
     }
     let files = launch::check_files(server)?;
+    // Before you are asked, so a yes is never lost.
+    svc.plugins.key().ready()?;
+    // Without a valid seal the stored hash is no one's confirmation.
     let was = |old: &Pinned, now: &str| {
-        (!old.sha256.is_empty() && !old.sha256.eq_ignore_ascii_case(now))
+        (!server.unsealed && !old.sha256.is_empty() && !old.sha256.eq_ignore_ascii_case(now))
             .then(|| old.sha256.clone())
     };
     let count = |f: fn(ToolSetting) -> bool| {
@@ -409,6 +416,7 @@ fn enable(svc: &ChatService, server: &Server) -> Result<(), String> {
         args: server.args.clone(),
         env: server.env.clone(),
         unverified: server.unverified(),
+        unsealed: server.unsealed,
         tools_on: count(|s| s != ToolSetting::Off),
         tools_allowed: count(|s| s == ToolSetting::Allow),
     }));
@@ -426,6 +434,7 @@ fn enable(svc: &ChatService, server: &Server) -> Result<(), String> {
             }
             s.enabled = true;
             s.changed_file = None;
+            s.unsealed = false;
             Ok(())
         })
     })
@@ -441,12 +450,16 @@ pub fn definition(svc: &ChatService, id: &str, name: &str) -> Result<Value, Stri
     let live = svc.plugins.ensure(id, &CancelToken::new())?;
     let tools = live.tools();
     let tool = tools.iter().find(|t| t.name == name).ok_or(NO_TOOL)?;
-    let sent = offer::definition(id, &tool.name, &tool.description, &tool.schema);
-    let function = &sent["function"];
+    if tool.definition.is_null() {
+        return Err(offer::CANNOT_SEND.to_owned());
+    }
+    let function = &tool.definition["function"];
     Ok(json!({
         "fingerprint": tool.fingerprint,
         "name": function["name"],
         "description": function["description"],
+        // How long the description is when only its start is sent.
+        "cutFrom": tool.cut,
         "parameters": serde_json::to_string_pretty(&function["parameters"])
             .map_err(|e| e.to_string())?,
     }))
@@ -490,10 +503,7 @@ pub fn set_tool(
     }
     if let Some(setting) = setting {
         if setting != ToolSetting::Off && wanted.chars > offer::MAX_DEFINITION {
-            return Err(
-                "This tool’s description is too big to send with every request, so it can’t be switched on."
-                    .to_owned(),
-            );
+            return Err(offer::CANNOT_SEND.to_owned());
         }
         if setting == ToolSetting::Allow && wanted.kind == Kind::NotSure {
             return Err(

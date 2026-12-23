@@ -738,14 +738,15 @@ fn a_restore_keeps_the_record_of_changes_from_another_computer() {
 /// there: a backup never brings a program, not even a switched-off one.
 #[test]
 fn a_restore_keeps_this_pcs_plugins_and_never_brings_one() {
-    use crate::mcp::{config, tests as plugin};
+    use crate::mcp::{config, seal::SealKey, tests as plugin};
     let tmp = TempDir::new();
     let paths = fx::data_folder(&tmp.0);
+    let key = SealKey::new(paths.plugins_key.clone());
     let program = plugin::fake_program(&tmp.0);
     let set = |id: &str| {
         observatory_chats::SettingsStore::open(&paths.data)
             .unwrap()
-            .update(|s| config::store(s, &[plugin::fake_entry(id, &program, &[])]))
+            .update(|s| config::store(s, &key, &[plugin::fake_entry(id, &program, &[])]))
             .unwrap();
     };
     set("theirs");
@@ -767,11 +768,11 @@ fn a_restore_keeps_this_pcs_plugins_and_never_brings_one() {
         .unwrap()
         .get()
         .unwrap();
-    let ids: Vec<String> = config::servers(&settings)
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
+    let servers = config::servers(&settings, &key);
+    let ids: Vec<&str> = servers.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["mine"]);
+    assert!(servers[0].enabled, "its confirmation still counts");
+    assert!(!Path::new(&w.folder).join("plugins.key").exists());
 }
 
 /// F4: the backup trusted a project; a later change from another computer ended that trust.

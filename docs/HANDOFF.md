@@ -21,8 +21,9 @@ IDs (F1…F22) used below.
   build under it: sandbox step 1 for Windows, on branch `t3/sandbox-windows-writes`.
 
 - **MCP plug-ins (D20), first version: built, unverified** (2026-12-24, branch
-  `t3/mcp-plugins`, waiting for two security reviews). Rust in `app/src-tauri/src/mcp/`
-  (`config` stored entries, `launch` file checks and start, `client` JSON-RPC over stdio,
+  `t3/mcp-plugins`; the findings of two security reviews are fixed, the fixes are not reviewed
+  again). Rust in `app/src-tauri/src/mcp/`
+  (`config` stored entries, `seal` the key that proves a confirmation, `launch` file checks and start, `client` JSON-RPC over stdio,
   `manager` lifecycle, `offer` tools per reply, `service`/`bridge` commands, `presets`), the
   reply side in `chat/service/plugins.rs`, the decisions in `permissions/engine.rs`
   (`plugin_verdict`, `after_outside`). Page: `settings/pluginstab.js`, `chat/pluginpicker.js`,

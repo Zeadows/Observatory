@@ -14,7 +14,12 @@ seen in the real window yet.
   plug-in runs as me and can do anything I can do; Observatory says so and doesn't call it
   sandboxed. Enabling one opens a system window with the program, its hash and signer, the
   arguments and the environment. The file is checked again before every start: if it changed,
-  the plug-in is switched off and I'm shown the old and the new hash.
+  the plug-in is switched off and I'm shown the old and the new hash. Only the program and its
+  script are checked, not the libraries they load, and the window says so.
+- **A copied settings file enables nothing.** My confirmation is sealed with a key that stays in
+  this PC's data folder and is never backed up. An entry copied from elsewhere or edited by hand is
+  switched off, its tools ask again, and Library says to confirm it again. This doesn't stop a
+  program that already runs as me, which could read the key.
 - **Off unless I say so.** Every tool starts off, then asks on each call. I say what a tool does
   (reads, changes, runs programs, uses the network, not sure) and may let one run without
   asking; "Not sure" always asks. A plug-in is used only in the chats I switch it on in, with
@@ -23,7 +28,8 @@ seen in the real window yet.
 - **Commands and changes ask after a plug-in's result.** Once a reply has read one, every later
   command and file change in it needs my approval in every permission mode, Bypass and trusted
   projects included, and the card says why. Carrying out a plan written after such a result asks
-  the same way.
+  the same way. In Bypass they ask as soon as a plug-in is on in the chat, because its tools'
+  descriptions are its own text too.
 - **What I approve is what is sent.** The card shows a call's arguments in a box of their own, with
   hidden characters written out. Each tool has "Show everything sent to the model", and it can
   only be switched on from a page that shows its current definition.
@@ -32,7 +38,8 @@ seen in the real window yet.
   needs it, stops after 10 idle minutes, and ends with everything it started when Observatory
   closes.
 - **Package runners** such as `npx` and `uvx` work but are marked "Unverified" everywhere: they
-  download code that can't be checked. A plug-in that needs a key or password can't be set up
+  download code that can't be checked. So are launchers whose code is elsewhere and plug-ins whose
+  environment loads other code. A plug-in that needs a key or password can't be set up
   yet, and a model on another computer never gets plug-ins.
 - **A suggestion for an offline library:** the form for OpenZIM MCP (MIT), which reads `.zim`
   files. Nothing is downloaded by Observatory, and I haven't run it yet.

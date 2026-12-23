@@ -8,6 +8,7 @@
 //! whole process tree, and every tool call goes through the permission engine.
 //!
 //! - [`config`]: what is stored (`mcpServers` in `settings.json`), checked every time it is read;
+//! - [`seal`]: proof that a stored entry was confirmed here, so a copied file enables nothing;
 //! - [`launch`]: the checks before every start and the start itself, never through a shell;
 //! - [`client`]: a small hand-written client for one protocol version ([`client::PROTOCOL`]);
 //! - [`manager`]: running plug-ins (started when needed, stopped when idle, on error, at exit);
@@ -26,6 +27,7 @@ pub mod launch;
 pub mod manager;
 pub mod offer;
 pub mod presets;
+pub mod seal;
 pub mod service;
 
 #[cfg(test)]

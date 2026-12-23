@@ -6,7 +6,7 @@ use crate::chat::service::SendOptions;
 use crate::events::EventLog;
 use crate::mcp::config::{self, Kind, Tool, ToolSetting};
 use crate::mcp::tests::{fake_entry, fake_program, quick, wait_until};
-use crate::permissions::engine::{AFTER_PLUGIN, Outside, PluginFacts, after_outside};
+use crate::permissions::engine::{AFTER_PLUGIN, Came, Outside, PluginFacts, after_outside};
 use crate::permissions::mode::Mode;
 use observatory_ollama::CancelToken;
 
@@ -149,9 +149,9 @@ fn after_a_plugin_result_everything_but_reading_asks_and_a_denial_stays() {
         let before = decide(&st, tool, scope);
         let outside = Outside {
             name: "Fake".into(),
-            plan: false,
+            how: Came::Result,
         };
-        let after = after_outside(before.clone(), Some(&outside));
+        let after = after_outside(before.clone(), Some(&outside), Mode::Auto);
         (before.decision, after)
     };
     for tool in ["edit_file", "write_file", "create_folder", "move", "delete"] {
@@ -168,7 +168,37 @@ fn after_a_plugin_result_everything_but_reading_asks_and_a_denial_stays() {
     let off = CallScope::Plugin(facts(Kind::Write, ToolSetting::Off));
     assert_eq!(gate(TOOL, &off).1.rule, "pluginToolOff");
     let v = decide(&st, "edit_file", &in_a());
-    assert_eq!(after_outside(v.clone(), None), v);
+    assert_eq!(after_outside(v.clone(), None, Mode::Bypass), v);
+}
+
+/// With only the plug-in's own descriptions in a reply, Bypass asks before commands and
+/// changes; the other modes decide as they always do, and so does a tool you allowed.
+#[test]
+fn an_offered_plugin_makes_bypass_ask() {
+    let mut st = on(ProfileId::Coding);
+    st.mode = Mode::Bypass;
+    st.edit_approval = crate::permissions::model::EditApproval::AllowInFolder;
+    let outside = Outside {
+        name: "Fake".into(),
+        how: Came::Offered,
+    };
+    let change = decide(&st, "edit_file", &in_a());
+    assert_eq!(change.decision, Decision::Allow);
+    let after = after_outside(change.clone(), Some(&outside), Mode::Bypass);
+    assert_eq!((after.decision, after.rule), (Decision::Ask, AFTER_PLUGIN));
+    assert!(
+        after.reason.contains("own descriptions"),
+        "{}",
+        after.reason
+    );
+    for mode in [Mode::Manual, Mode::AcceptEdits, Mode::Auto] {
+        assert_eq!(after_outside(change.clone(), Some(&outside), mode), change);
+    }
+    let allowed = CallScope::Plugin(facts(Kind::Write, ToolSetting::Allow));
+    for (tool, scope) in [("read_file", &in_a()), (TOOL, &allowed)] {
+        let v = decide(&st, tool, scope);
+        assert_eq!(after_outside(v.clone(), Some(&outside), Mode::Bypass), v);
+    }
 }
 
 // ---- the turn ---------------------------------------------------------------------------------
@@ -237,9 +267,9 @@ fn rig_with(
     let program = fake_program(&data.0);
     let mut entry = fake_entry("fake", &program, args);
     svc.settings_store()
-        .update(|s| config::store(s, std::slice::from_ref(&entry)))
+        .update(|s| config::store(s, svc.plugins.key(), std::slice::from_ref(&entry)))
         .unwrap();
-    if args.is_empty() {
+    if !args.contains(&"garbage") {
         svc.plugins.ensure("fake", &CancelToken::new()).unwrap();
     } else {
         // It never starts, so its tools are put in by hand.
@@ -247,7 +277,7 @@ fn rig_with(
             entry.tools.insert((*name).to_owned(), Tool::default());
         }
         svc.settings_store()
-            .update(|s| config::store(s, std::slice::from_ref(&entry)))
+            .update(|s| config::store(s, svc.plugins.key(), std::slice::from_ref(&entry)))
             .unwrap();
     }
     let r = Rig {
@@ -271,7 +301,7 @@ impl Rig {
         self.svc
             .settings_store()
             .update(|s| {
-                config::change(s, "fake", |e| {
+                config::change(s, self.svc.plugins.key(), "fake", |e| {
                     let t = e.tools.get_mut(tool).unwrap();
                     t.setting = setting;
                     t.kind = kind;
@@ -335,7 +365,7 @@ fn a_chat_without_the_plugin_sends_exactly_what_it_sent_before() {
     let set_up = r.fake.chat_bodies().pop().unwrap();
     r.svc
         .settings_store()
-        .update(|s| config::store(s, &[]))
+        .update(|s| config::store(s, r.svc.plugins.key(), &[]))
         .unwrap();
     let (rx, _) = start(&r.svc, None);
     until_saved(&rx);
@@ -506,11 +536,11 @@ fn a_denied_call_never_reaches_the_plugin_and_does_not_close_the_gate() {
         &[("echo", ToolSetting::Ask, Kind::Read)],
         &[],
     );
-    r.mode(Mode::Bypass);
+    r.mode(Mode::AcceptEdits);
     let rx = r.start();
     let asked = until_asked(&rx);
     assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
-    // Nothing came in from outside, so Bypass still means Bypass.
+    // No result came in from outside, so the mode still decides.
     let message = saved(&until_saved(&rx));
     assert_eq!(message["lookups"][0]["ok"], false);
     assert!(message["lookups"][0]["plugin"].get("outcome").is_none());
@@ -546,6 +576,7 @@ fn after_a_plugin_result_a_change_and_a_command_ask_in_every_mode() {
             assert_eq!(asked["scope"]["kind"], kind);
             assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN, "{mode:?}");
             assert_eq!(asked["scope"]["outside"], "Fake fake");
+            assert_eq!(asked["scope"]["outsideHow"], "result");
             for wider in ["canChat", "canAlways", "canTask", "canTrustProject"] {
                 assert_eq!(asked["scope"][wider], false, "{wider}");
             }
@@ -582,7 +613,8 @@ fn a_plan_written_after_a_plugin_result_is_carried_out_with_the_gate_closed() {
         let plan = saved(&until_saved(&r.start()));
         assert_eq!(plan["agent"]["planReady"], true, "{plan}");
         planning.store(false, Ordering::SeqCst);
-        r.mode(Mode::Bypass);
+        // Without the plug-in's result this mode does not ask, so the ask is the gate's.
+        r.mode(Mode::AcceptEdits);
         let (tx, rx) = mpsc::channel();
         r.svc
             .send_message(
@@ -601,14 +633,14 @@ fn a_plan_written_after_a_plugin_result_is_carried_out_with_the_gate_closed() {
             .unwrap();
         if !with_plugin {
             let message = saved(&until_saved(&rx));
-            assert_eq!(message["lookups"][0]["ok"], true, "Bypass still runs");
+            assert_eq!(message["lookups"][0]["ok"], true, "the mode still decides");
             continue;
         }
         let gated = |rx: &Receiver<Value>| {
             let asked = until_asked(rx);
             assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
             assert_eq!(asked["scope"]["outside"], "Fake fake");
-            assert_eq!(asked["scope"]["outsidePlan"], true);
+            assert_eq!(asked["scope"]["outsideHow"], "plan");
             assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
             until_saved(rx);
         };
@@ -651,21 +683,83 @@ fn a_plan_written_after_a_plugin_result_is_carried_out_with_the_gate_closed() {
     }
 }
 
-/// The same steps without the plug-in's result run in Bypass, so the ask above is the gate's.
+/// The same step with no result: Bypass asks because the plug-in's tools are offered, and runs
+/// when the plug-in is off in this chat. Accept edits runs either way.
 #[test]
-fn without_a_plugin_result_bypass_still_runs() {
+fn without_a_plugin_result_only_bypass_asks_and_only_while_the_plugin_is_on() {
+    for (mode, plugin_on, asks) in [
+        (Mode::Bypass, true, true),
+        (Mode::Bypass, false, false),
+        (Mode::AcceptEdits, true, false),
+    ] {
+        let r = rig(
+            vec![(
+                "write_file",
+                json!({"path": "new.txt", "content": "hello\n"}),
+            )],
+            &[ECHO],
+            &[],
+        );
+        r.svc
+            .permissions()
+            .set_plugin(Some(&r.chat), "fake", plugin_on);
+        r.mode(mode);
+        let rx = r.start();
+        if asks {
+            let asked = until_asked(&rx);
+            assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
+            assert_eq!(asked["scope"]["outsideHow"], "offered");
+            assert_eq!(asked["scope"]["outside"], "Fake fake");
+            assert_eq!(r.answer(&asked, Answer::Once), Ok(true));
+        }
+        let message = saved(&until_saved(&rx));
+        assert_eq!(message["lookups"][0]["ok"], true, "{mode:?} {plugin_on}");
+        assert!(std::path::Path::new(&r.p.dir).join("new.txt").exists());
+    }
+}
+
+/// A plug-in that stops working is started once for a call, not twice.
+#[test]
+fn a_plugin_that_fails_to_start_for_a_call_is_not_started_again() {
+    let dir = TempDir::in_workspace();
+    let starts = dir.0.join("starts");
     let r = rig(
-        vec![(
-            "write_file",
-            json!({"path": "new.txt", "content": "hello\n"}),
-        )],
-        &[ECHO],
-        &[],
+        vec![("mcp__fake__echo", json!({"text": "x"}))],
+        &[("echo", ToolSetting::Ask, Kind::Read)],
+        &["--once", &starts.display().to_string()],
     );
-    r.mode(Mode::Bypass);
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    r.svc.plugins.stop("fake");
+    assert_eq!(r.answer(&asked, Answer::Once), Ok(true));
+    let message = saved(&until_saved(&rx));
+    let step = &message["lookups"][0];
+    assert_eq!(step["ok"], false);
+    let output = step["output"].as_str().unwrap();
+    assert!(output.contains("could not be started"), "{output}");
+    let starts = std::fs::read_to_string(&starts).unwrap();
+    assert_eq!(starts.lines().count(), 2, "at first, and once for the call");
+}
+
+/// The saved chat holds what was sent, and must stay readable whatever a plug-in's schema is.
+#[test]
+fn a_very_deep_schema_never_makes_the_chat_unreadable() {
+    let r = rig(
+        vec![("mcp__fake__cwd", json!({}))],
+        &[ECHO, ("cwd", ToolSetting::Allow, Kind::Read)],
+        &["--mode", "deep"],
+    );
     let message = saved(&until_saved(&r.start()));
     assert_eq!(message["lookups"][0]["ok"], true);
-    assert!(std::path::Path::new(&r.p.dir).join("new.txt").exists());
+    let names = tool_names(&r.bodies()[0]);
+    assert!(names.contains(&"mcp__fake__cwd".to_owned()));
+    assert!(!names.contains(&"mcp__fake__echo".to_owned()));
+    let again = ChatStore::open(&r.data.0).unwrap();
+    let chat = again
+        .get(&r.chat)
+        .expect("it can be read again")
+        .expect("it is there");
+    assert_eq!(chat.messages().len(), 4);
 }
 
 /// An error text also comes from the plug-in.
@@ -760,7 +854,7 @@ fn switching_the_plugin_off_while_a_call_waits_ends_it_refused_and_removes_the_t
             r.svc
                 .settings_store()
                 .update(|s| {
-                    config::change(s, "fake", |e| e.enabled = false);
+                    config::change(s, r.svc.plugins.key(), "fake", |e| e.enabled = false);
                 })
                 .unwrap();
         }),
@@ -802,7 +896,12 @@ fn a_tool_that_changed_since_it_was_offered_does_not_run() {
     assert_eq!(steps[1]["ok"], false, "{}", steps[1]);
     assert_ne!(steps[1]["output"], "x");
     // The next reply says why it is gone.
-    let stored = config::find(&r.svc.settings_store().get().unwrap(), "fake").unwrap();
+    let stored = config::find(
+        &r.svc.settings_store().get().unwrap(),
+        r.svc.plugins.key(),
+        "fake",
+    )
+    .unwrap();
     assert_eq!(stored.tools["echo"].setting, ToolSetting::Off);
     assert!(stored.tools["echo"].changed);
 }

@@ -706,29 +706,58 @@ fn plugin_verdict(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outside {
     pub name: String,
-    /// It came in with the plan this reply carries out, not in this reply.
-    pub plan: bool,
+    pub how: Came,
+}
+
+/// How a plug-in's text reached the reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came {
+    /// A call's result, in this reply.
+    Result,
+    /// With the plan this reply carries out.
+    Plan,
+    /// Only its tools' own descriptions, sent because the plug-in is on. They count in Bypass,
+    /// where nothing else would ask.
+    Offered,
+}
+
+impl Came {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Plan => "plan",
+            Self::Offered => "offered",
+        }
+    }
 }
 
 /// The approval gate after outside content: once text from the plug-in `outside` has entered a
 /// reply (or the plan it carries out), a step that runs a command, changes files or does more than read asks, whatever the
 /// mode, the saved approvals or the project trust say. A denial stays a denial.
-pub fn after_outside(mut verdict: Verdict, outside: Option<&Outside>) -> Verdict {
+pub fn after_outside(mut verdict: Verdict, outside: Option<&Outside>, mode: Mode) -> Verdict {
     let reads = verdict.capability == Some(Capability::Read) || verdict.rule == "skill";
-    if let Some(Outside { name, plan }) = outside
+    if let Some(Outside { name, how }) = outside
         && verdict.decision != Decision::Deny
         && !reads
+        // A plug-in tool you let run without asking keeps that until a result came in.
+        && (*how != Came::Offered || (mode == Mode::Bypass && verdict.rule != "pluginAllowed"))
     {
         verdict.decision = Decision::Ask;
         verdict.rule = AFTER_PLUGIN;
-        verdict.reason = format!(
-            "{} a result from the plug-in {name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it needs your approval, in every mode.",
-            if *plan {
-                "The plan you approved was written after reading"
-            } else {
-                "This reply has read"
-            }
-        );
+        verdict.reason = if *how == Came::Offered {
+            format!(
+                "The plug-in {name} is on in this reply, and its own descriptions of its tools are sent to the model. They come from outside Observatory and could try to steer it, so Bypass asks before every command and change while a plug-in is on."
+            )
+        } else {
+            format!(
+                "{} a result from the plug-in {name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it needs your approval, in every mode.",
+                if *how == Came::Plan {
+                    "The plan you approved was written after reading"
+                } else {
+                    "This reply has read"
+                }
+            )
+        };
     }
     verdict
 }

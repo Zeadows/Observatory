@@ -201,7 +201,7 @@ mod tests {
         let svc = service(&fake, &dir);
         let entry = plugin::fake_entry("fake", &plugin::fake_program(&dir.0), &[]);
         svc.settings_store()
-            .update(|s| config::store(s, std::slice::from_ref(&entry)))
+            .update(|s| config::store(s, svc.plugins.key(), std::slice::from_ref(&entry)))
             .unwrap();
         let cancel = CancelToken::new();
         let live = svc.plugins.ensure("fake", &cancel).unwrap();

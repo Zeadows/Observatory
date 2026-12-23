@@ -17,7 +17,8 @@ use crate::dev::{
 };
 use crate::events::EventKind;
 use crate::permissions::engine::{
-    CallFacts, Outside, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate, verdict_json,
+    CallFacts, Came, Outside, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate,
+    verdict_json,
 };
 use crate::permissions::model::{Capability, Decision};
 use crate::settings::service::{Setup, model_options};
@@ -1822,10 +1823,12 @@ impl ChatService {
                         &limits,
                         outcome.timed_out,
                     );
-                    if outcome.outside && run.outside.is_none() {
+                    if outcome.outside
+                        && run.outside.as_ref().is_none_or(|o| o.how == Came::Offered)
+                    {
                         run.outside = Some(Outside {
                             name: tool.server_name.clone(),
-                            plan: false,
+                            how: Came::Result,
                         });
                     }
                     if outcome.ran && tool.kind != crate::mcp::config::Kind::Read {
@@ -2826,7 +2829,7 @@ impl ChatService {
             },
         );
         // D20: a plug-in's result in this reply makes every change and plug-in action ask.
-        after_outside(verdict, run.outside.as_ref())
+        after_outside(verdict, run.outside.as_ref(), state.mode)
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
@@ -3065,7 +3068,8 @@ pub(super) struct TurnRun {
     /// D20: why a plug-in is missing from this reply, or which of its tools changed.
     pub(super) plugin_note: Option<String>,
     /// D20: the plug-in whose result this reply read first, or read by the reply whose plan it
-    /// carries out. Set once, never cleared: from then on commands and changes ask.
+    /// carries out: from then on commands and changes ask. Before that, the first plug-in whose
+    /// tools it is offered, which counts in Bypass. Never cleared.
     pub(super) outside: Option<Outside>,
     compaction_note: Option<String>,
     failed_compaction: Option<Value>,

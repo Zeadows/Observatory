@@ -96,6 +96,8 @@ pub struct McpLaunch {
     pub env: std::collections::BTreeMap<String, String>,
     /// Why Observatory can't tell what will run (a package runner, no script), if so.
     pub unverified: Option<&'static str>,
+    /// The stored entry said it was confirmed, but not on this PC by this copy.
+    pub unsealed: bool,
     /// Tools already switched on, and how many of them run without asking.
     pub tools_on: usize,
     pub tools_allowed: usize,
@@ -113,20 +115,20 @@ pub struct McpFile {
 
 impl McpFile {
     fn lines(&self, label: &str) -> String {
-        let mut out = format!(
-            "{label}: {}",
-            command_rule_text(serde_json::json!(self.path))
-        );
+        let mut out = format!("{label}: {}", shown(&self.path));
         if let Some(signer) = &self.signer {
             out.push_str(&format!("\n  It {}.", dialog_text(signer)));
         }
         if let Some(was) = &self.was {
-            out.push_str(&format!("\n  SHA-256 confirmed before: {was}"));
+            out.push_str(&format!(
+                "\n  SHA-256 confirmed before: {}",
+                wrap_dialog_field(was)
+            ));
         }
         out.push_str(&format!(
             "\n  SHA-256{}: {}",
             if self.was.is_some() { " now" } else { "" },
-            self.sha256
+            wrap_dialog_field(&self.sha256)
         ));
         out
     }
@@ -389,7 +391,7 @@ pub const MAX_DIALOG_FIELD: usize = 260;
 pub fn wrap_dialog_field(value: &str) -> String {
     let mut out = String::new();
     for (i, c) in value.chars().enumerate() {
-        if i != 0 && i.is_multiple_of(56) {
+        if i != 0 && i.is_multiple_of(DIALOG_LINE) {
             out.push('\u{200b}');
         }
         out.push(c);
@@ -464,6 +466,56 @@ fn command_rule_text(value: serde_json::Value) -> String {
         }
     }
     out
+}
+
+/// One value in full as a dialog writes it: in quotes, escaped, with places to wrap.
+fn shown(value: &str) -> String {
+    wrap_dialog_field(&command_rule_text(serde_json::json!(value)))
+}
+
+/// How many characters [`shown`] takes, without the wrap marks.
+pub fn shown_chars(value: &str) -> usize {
+    command_rule_text(serde_json::json!(value)).chars().count()
+}
+
+/// The characters [`wrap_dialog_field`] lets stand on one line.
+const DIALOG_LINE: usize = 56;
+/// The most lines a plug-in's paths, arguments and environment may take together. The dialog can't
+/// scroll, so more could push the rest (and the buttons) off a small screen.
+pub const MAX_SHOWN_LINES: usize = 24;
+
+fn env_text(name: &str, value: &str) -> String {
+    format!("{name}={}", shown(value))
+}
+
+/// The lines all of them take in the dialog, escapes counted (the program is named twice).
+pub fn shown_lines(
+    program: &str,
+    script: Option<&str>,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+) -> usize {
+    [Some(program), Some(program), script]
+        .into_iter()
+        .flatten()
+        .chain(args.iter().map(String::as_str))
+        .map(shown_chars)
+        .chain(env.iter().map(|(k, v)| k.len() + 1 + shown_chars(v)))
+        .map(|chars| chars.div_ceil(DIALOG_LINE).max(1))
+        .sum()
+}
+
+/// Every item on its own numbered line, so where one ends is never in doubt.
+fn numbered(label: &str, none: &str, items: impl Iterator<Item = String>) -> String {
+    let lines: Vec<String> = items
+        .enumerate()
+        .map(|(i, item)| format!("\n  {}. {item}", i + 1))
+        .collect();
+    if lines.is_empty() {
+        format!("{label}: {none}")
+    } else {
+        format!("{label}:{}", lines.concat())
+    }
 }
 
 impl RaiseAction {
@@ -648,8 +700,14 @@ impl RaiseAction {
                 }
                 parts.push(format!(
                     "This runs {} as you. It can do anything you can do on this PC.",
-                    command_rule_text(serde_json::json!(launch.program.path))
+                    shown(&launch.program.path)
                 ));
+                if launch.unsealed {
+                    parts.push(
+                        "Its stored settings were not confirmed here: they were copied or changed outside Observatory. Read everything below."
+                            .to_owned(),
+                    );
+                }
                 if let Some(why) = launch.unverified {
                     parts.push(format!("Unverified. {why}"));
                 }
@@ -658,21 +716,16 @@ impl RaiseAction {
                 if let Some(script) = &launch.script {
                     parts.push(script.lines("Script"));
                 }
-                parts.push(format!(
-                    "Arguments: {}",
-                    if launch.args.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        command_rule_text(serde_json::json!(launch.args))
-                    }
+                parts.push(crate::mcp::config::ONLY_THESE_FILES.to_owned());
+                parts.push(numbered(
+                    "Arguments",
+                    "none",
+                    launch.args.iter().map(|a| shown(a)),
                 ));
-                parts.push(format!(
-                    "Environment: {}",
-                    if launch.env.is_empty() {
-                        "nothing added".to_owned()
-                    } else {
-                        command_rule_text(serde_json::json!(launch.env))
-                    }
+                parts.push(numbered(
+                    "Environment",
+                    "nothing added",
+                    launch.env.iter().map(|(k, v)| env_text(k, v)),
                 ));
                 parts.push(if launch.tools_on == 0 {
                     format!("Its tools stay off until you switch them on. {ONLY_IF_YOU}")
@@ -702,15 +755,18 @@ impl RaiseAction {
             } => (
                 "Run this plug-in tool without asking?".to_owned(),
                 format!(
-                    "In chats where you switch this plug-in on, the model may use this tool without asking you first:\n  Plug-in: {}\n  Tool: {}\n  Treated as: {}\n  The plug-in's own words: {}\n  Definition (SHA-256): {fingerprint}\n\nThis window may not show all the plug-in says about the tool. \"Show everything sent to the model\" in Library › Plug-ins does, with the same SHA-256. If the definition changes, the tool is switched off.\n\nThe plug-in runs as you, and Observatory can't limit what its tools do. {ONLY_IF_YOU}",
+                    "In chats where you switch this plug-in on, the model may use this tool without asking you first:\n  Plug-in: {}\n  Tool: {}\n  Treated as: {}\n  The plug-in's own words: {}\n  Definition (SHA-256): {}\n\nThis window may not show all the plug-in says about the tool. \"Show everything sent to the model\" in Library › Plug-ins does, with the same SHA-256. If the definition changes, the tool is switched off.\n\nThe plug-in runs as you, and Observatory can't limit what its tools do. {ONLY_IF_YOU}",
                     dialog_text(name),
-                    command_rule_text(serde_json::json!(tool)),
+                    shown(tool),
                     kind.label(),
                     if description.is_empty() {
                         "(none)".to_owned()
                     } else {
-                        serde_json::json!(dialog_text(description)).to_string()
-                    }
+                        let mut words = description.clone();
+                        crate::mcp::config::cut_text(&mut words, MAX_DIALOG_FIELD - 20);
+                        wrap_dialog_field(&serde_json::json!(dialog_text(&words)).to_string())
+                    },
+                    wrap_dialog_field(fingerprint)
                 ),
                 "Don't ask for this tool".to_owned(),
             ),

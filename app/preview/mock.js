@@ -39,8 +39,8 @@
 //              embedding-only model (hidden from the chat picker)
 //   'pins'     one model is pinned to the top of the model picker
 //   'coding' / 'bypass'  the chat's profile is Coding (Manual or Bypass permissions)
-//   'plugins'  D20: three plug-ins are set up (one running, one unverified and failed, one whose
-//              file changed); without it there are none. 'pluginon' switches the first on for
+//   'plugins'  D20: four plug-ins are set up (one running, one unverified and failed, one whose
+//              file changed, one copied from another PC); without it there are none. 'pluginon' switches the first on for
 //              the chat, 'pluginform' opens the form from the suggestion (route library),
 //              'plugintools' opens the first tool list, 'plugindef' what is sent about its first tool
 //   'askodd' with 'askplugin': arguments with hidden characters and a name like a trusted row
@@ -752,10 +752,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   }
   // D20: the plug-ins (mcp_get and friends; mcp/service.rs `state`).
   const plugTool = (name, setting, kind, description, extra = {}) => ({ name, setting, kind, description, changed: false, saysChanges: false, tokens: 140, tooBig: false, saysNetwork: false, fingerprint: '5be2'.repeat(16), ...extra });
+  const LAUNCHER = 'This program is only a launcher: the code it runs is in another folder, and Observatory doesn’t check that code.';
   const plug = (id, name, path, extra = {}) => ({ id, name, path, sha256: 'a3f1'.repeat(16), script: null, args: [], env: {}, enabled: true, timeoutSecs: 20,
-    unverified: null, changedFile: null, status: { state: 'stopped' }, folder: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\plugins\\${id}`, tools: [], ...extra });
+    unverified: null, unsealed: false, changedFile: null, status: { state: 'stopped' }, folder: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\plugins\\${id}`, tools: [], ...extra });
   let plugServers = !has('plugins') ? [] : [
-    plug('offline-library', 'Offline library', 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', { args: ['D:\\Offline wikis'],
+    plug('offline-library', 'Offline library', 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', { args: ['D:\\Offline wikis'], unverified: LAUNCHER,
       status: { state: 'running', pid: 4242, memoryBytes: 73400320, processes: 1 },
       tools: [plugTool('search', 'allow', 'read', 'Search the articles in your library.'),
         plugTool('get_article', 'ask', 'notSure', 'Read one article as plain text.', { tokens: 210 }),
@@ -768,6 +769,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     plug('weather', 'Weather station', 'C:\\Tools\\weather-mcp.exe', { enabled: false,
       changedFile: { path: 'C:\\Tools\\weather-mcp.exe', was: 'a3f1'.repeat(16), now: '09bc'.repeat(16) },
       tools: [plugTool('now', 'ask', 'network', 'The current reading.')] }),
+    plug('copied', 'Copied here', 'C:\\Tools\\copied-mcp.exe', { enabled: false, unsealed: true, tools: [plugTool('look', 'ask', 'read', 'Look something up.')] }),
   ];
   const plugOn = new Set(has('pluginon') ? ['offline-library'] : []);
   const plugState = (chatId) => ({
@@ -775,9 +777,9 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     maxServers: 20,
     presets: [{ id: 'offline-library', name: 'Offline library', summary: 'Searches and reads .zim files you have downloaded, such as Wikipedia, without going online.',
       project: 'OpenZIM MCP', source: 'https://github.com/cameronrye/openzim-mcp', licence: 'MIT', checked: '2026-12-24',
-      install: 'uv tool install openzim-mcp', program: 'openzim-mcp.exe', folder: 'the folder with your .zim files' }],
+      install: 'uv tool install openzim-mcp', program: 'openzim-mcp.exe', unverified: LAUNCHER, folder: 'the folder with your .zim files' }],
     kinds: [], timeout: { default: 20, min: 5, max: 120 }, maxOffered: 32,
-    chat: { id: chatId, coding: has('coding') || has('dev') || has('ask') || has('bypass'), plan: false },
+    chat: { id: chatId, coding: has('coding') || has('dev') || has('ask') || has('bypass'), plan: false, bypass: has('bypass') },
     confirm: { available: !has('noconfirm'), note: has('noconfirm') ? CONFIRM_PENDING : null },
   });
   function plugCall(cmd, a) {
@@ -786,7 +788,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (cmd === 'mcp_tool_definition') {
       const t = s?.tools.find((x) => x.name === a.tool);
       if (!t) return reject('The plug-in has no tool with that name any more.');
-      return { fingerprint: t.fingerprint, name: `mcp__${s.id}__${t.name}`, description: t.description,
+      return { fingerprint: t.fingerprint, name: `mcp__${s.id}__${t.name}`, description: t.description, cutFrom: null,
         parameters: JSON.stringify({ type: 'object', properties: { query: { type: 'string', description: 'What to look for.\u202e Hidden text.' } }, required: ['query'] }, null, 2) };
     }
     if (cmd === 'mcp_save') {
@@ -944,7 +946,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         : has('askplugin') ? { id: 'lkask0000000001', tool: 'mcp__offline-library__get_article', args: { file: 'wikipedia_en.zim', title: 'Ownership (computer science)', ...(has('askodd') ? { 'What it does': 'Reads', text: 'first line\n  second   line\u202egnp.exe\u200b', count: 5, id: '5' } : {}) },
           status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
           scope: { profile: 'coding', capability: '', folders: [], canAlways: false, canChat: false, canTask: false, kind: 'plugin', rule: 'pluginNotSure', outside: null,
-            plugin: { serverId: 'offline-library', server: 'Offline library', program: 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', unverified: false, tool: 'get_article', kind: 'notSure' } } }
+            plugin: { serverId: 'offline-library', server: 'Offline library', program: 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', unverified: true, tool: 'get_article', kind: 'notSure' } } }
         : { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
           scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\alex\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
       events.push({ type: 'halt-ask', args });

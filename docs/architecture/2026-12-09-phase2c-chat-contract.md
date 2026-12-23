@@ -2017,13 +2017,13 @@ Each resolves the plug-in state below. `chatId` null is the next new chat.
 | `mcp_save` | `chatId`, `plugin`: `{ id?, name, path, script?, args, env, timeoutSecs? }` | New: saved switched off. A change to what runs switches it off, and tools that ran without asking go back to asking |
 | `mcp_action` | `chatId`, `id`, `action`: `enable`, `disable`, `stop`, `check`, `resetTools`, `remove` | `enable` is a raise (native window), then starts it once to list its tools. `remove` also deletes `<data>/plugins/<id>`; the state then has `notice` when that failed |
 | `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure`; `fingerprint?` | `allow` is a raise, also when it was allowed as another kind, and refused for `notSure`. Another kind alone turns `allow` into `ask`. `fingerprint` is the one the page showed: anything but switching off is refused when it is missing or not the stored one |
-| `mcp_tool_definition` | `id`, `tool` | What each request carries about the tool: `{ fingerprint, name, description, parameters }`, `parameters` as JSON text. Starts the plug-in if needed. The texts are raw; the page writes unseen characters as `\u{…}` |
+| `mcp_tool_definition` | `id`, `tool` | What each request carries about the tool: `{ fingerprint, name, description, cutFrom, parameters }`, `parameters` as JSON text, `cutFrom` the description's full length when only its start is sent, or null. Refused for a tool that can't be sent. Starts the plug-in if needed. The texts are raw; the page writes unseen characters as `\u{…}` |
 | `mcp_set_chat` | `chatId`, `id`, `on` | Kept in memory per chat, never in a chat file |
 
-State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered, chat:
-{ id, coding, plan }, confirm: { available, note }, notice? }`. A server: `{ id, name, path,
+State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered,
+chat: { id, coding, plan, bypass }, confirm: { available, note }, notice? }`. A server: `{ id, name, path,
 sha256, script: { path, sha256 } | null, args, env, enabled, timeoutSecs, unverified (why, or
-null), changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
+null), unsealed, changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
 failed, reason?, pid?, memoryBytes?, processes? }, folder, onHere, tools: [{ name, setting, kind,
 description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }`.
 
@@ -2034,18 +2034,38 @@ description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }
 is checked each time it is read; a wrong one is left out and an unknown value counts as the
 strictest. `settings_save` refuses the key. A restore keeps this PC's own entries.
 
+An entry that is enabled or has an `allow` tool carries a `seal`: HMAC-SHA-256 over its id, name,
+files, hashes, arguments, environment, whether it is enabled, and each `allow` with its kind,
+hints and fingerprint. The key is `<data>/plugins.key`, 32 random bytes made when first needed and
+never part of a backup, an export or the log. With a missing or wrong seal the entry reads as
+disabled, every `allow` as `ask`, and `unsealed` is true until I confirm it again. This stops
+copied, restored and hand-edited files from enabling anything. It does not stop a program that
+already runs as me: it can read the key. An older entry I did confirm on this PC keeps a valid
+seal.
+
+The confirmation shows every path, argument and environment entry in full, escaped and each on a
+numbered line. An entry that would need more than 24 lines for them can't be saved.
+
 ### Starting and calling
 
-- Before every start: absolute path on a local disk, no link or junction in it, no shell or batch
-  file, and the hash of the opened file equals the confirmed one. The files stay held until the
-  handshake is done. A different hash disables the plug-in and fills `changedFile`.
+- Before every start: absolute path on a local disk, no link or junction in it, no shell, batch or
+  `#!` file, and the hash of the opened file equals the confirmed one. A different hash disables
+  the plug-in and fills `changedFile`. On Windows the files stay held until the handshake is done,
+  so what was checked is what runs. **Linux doesn't lock an open file:** there a program running as
+  me could swap a file between the check and the start.
+- Only the program and the script are checked, not the libraries or scripts they load. An entry is
+  marked unverified when it is a package runner, an interpreter without a script, a known launcher
+  (`openzim-mcp`) or has an environment entry that loads other code (`config::LOADERS`).
+- Refusing shells (by file name) and secrets (by common names) is a reminder, not a guarantee: a
+  renamed shell and an unusual name pass.
 - The process gets an almost empty environment, its own folder, and its own job, which it is
   in before it runs. JSON-RPC, one message per line, protocol 2025-06-18. Handshake 10 s, a call
   20 s (5 to 120), then `notifications/cancelled` and 2 s, then the whole tree is ended. Messages
-  over 4 MiB end it. Stopped after 10 idle minutes and on exit. Requests from the plug-in are
+  over 4 MiB, a tool list over 8 MiB, a request id over 128 bytes or more than 8 unread answers to
+  its own requests end it. Stopped after 10 idle minutes and on exit. Requests from the plug-in are
   refused.
 - A reply starts the plug-ins of its chat before its first request and fixes its tools then: at
-  most 32, a definition at most 8 KiB, named `mcp__<plug-in>__<tool>`. One that fails is left out
+  most 32, a definition at most 8 KiB and 32 levels deep, named `mcp__<plug-in>__<tool>`. One that fails is left out
   with a note. A tool that was not offered, was switched off or changed since is refused. Calls count
   as lookups. A result is cut to 6,000 characters and sent as untrusted data.
 - Needs the Coding profile; no workspace folder is needed. Never for a model on another
@@ -2060,12 +2080,15 @@ change and plug-in call that isn't a read asks, in every mode. It lasts for that
 replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
 (`approvesPlan`) whose reply ran a plug-in call saves `planAfterPlugin` (the plug-in's name) on the
 approving message, and every reply to that message starts with the gate closed, also when it is
-answered again or edited.
+answered again or edited. In **Bypass** the gate is closed for commands and file changes as soon as
+a plug-in's tools are offered in the reply, because their descriptions are the plug-in's own text;
+a plug-in tool set to `allow` still runs until a result came in. A call that can't start its
+plug-in ends with that error; the plug-in is not started a second time for it.
 
 The ask card's `scope` has `kind: "plugin"` with `plugin: { serverId, server, program, unverified,
 tool, kind, args }`, where `args` is a list of `[name, value as the exact JSON text sent]`. After a
-plug-in's result it has `outside` (the plug-in's name), and `outsidePlan: true` when the result came in with the
-approved plan. Only `once` and `deny`
+plug-in's result it has `outside` (the plug-in's name) and `outsideHow`: `result`, `plan` (it came in
+with the approved plan) or `offered` (only its tools' descriptions, in Bypass). Only `once` and `deny`
 are accepted for a plug-in call.
 
 ### Events and records

@@ -103,6 +103,7 @@ is inside, and a test fails if another module builds these paths. The one except
 | `trash/`, `backups/`, `restore/` | 30-day trash (expired entries removed at start-up), automatic backups, a staged restore (S3), which a dry run checks against the data here first without writing anything |
 | `checkpoints/` | Undo records: a copy of each file before the model changed it (H2); at most 256 MB or 300 replies, not in backups |
 | `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
+| `plugins.key` | the random key that seals confirmed plug-ins (D20), so a copied or edited `settings.json` enables nothing; not in backups, exports or diagnostics |
 | `plugins/<id>/` | each plug-in's own working and temporary folder (D20), deleted when it is removed; not in backups |
 | `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
 | `downloads/` | the one-click Ollama installer while it runs (S8b) |
@@ -161,7 +162,10 @@ Web search is designed, not built: [D18](architecture/2026-12-09-d18-search-desi
 Plug-ins (local MCP servers) are in `app/src-tauri/src/mcp/`:
 [D20](architecture/2026-12-09-d20-mcp-design.md). Only `mcp/launch.rs` starts one, after checking
 its files' hashes, and the permission engine decides each call. A plug-in is not confined: it
-runs with my access. After a plug-in's result, every later command and change in the reply asks.
+runs with my access. After a plug-in's result, every later command and change in the reply asks; in
+Bypass they ask as soon as a plug-in's tools are offered. A stored confirmation counts only with a
+seal made with this PC's `plugins.key`. On Linux a checked file isn't locked, so it could be
+swapped before the start.
 
 ## The provider layer
 

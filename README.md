@@ -137,7 +137,7 @@ see main chat" choice for each computer.
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
-| Plug-ins you added, and each one's own folder | `settings.json`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
+| Plug-ins you added, the key that seals your confirmations, and each one's own folder | `settings.json`, `plugins.key`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |

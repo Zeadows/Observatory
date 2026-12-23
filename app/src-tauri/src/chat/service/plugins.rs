@@ -9,9 +9,9 @@ use super::{ChatService, Sink, ask, js_len};
 use crate::chat::request_record;
 use crate::dev::tools::js_slice;
 use crate::mcp::config::{self, ToolSetting};
-use crate::mcp::manager::{Outcome, Target};
+use crate::mcp::manager::{Called, Outcome, Target};
 use crate::mcp::offer::{self, Offered};
-use crate::permissions::engine::{CallScope, Outside, PluginFacts, Verdict, verdict_json};
+use crate::permissions::engine::{CallScope, Came, Outside, PluginFacts, Verdict, verdict_json};
 use crate::permissions::model::Decision;
 use observatory_chats::{Chat, JsonObject, JsonValue, Settings, new_message_id, now_iso};
 use observatory_ollama::CancelToken;
@@ -67,7 +67,10 @@ fn saved_outside(message: &observatory_chats::Message) -> Option<String> {
 /// The gate a new reply starts with: closed when its question approved such a plan.
 pub(super) fn approved_outside(chat: &Chat) -> Option<Outside> {
     let question = chat.messages().iter().rev().find(|m| m.role() == "user")?;
-    saved_outside(question).map(|name| Outside { name, plan: true })
+    saved_outside(question).map(|name| Outside {
+        name,
+        how: Came::Plan,
+    })
 }
 
 /// The arguments for the ask card: each name with its value as the exact JSON text that is
@@ -109,7 +112,7 @@ impl ChatService {
         if on.is_empty() {
             return Vec::new();
         }
-        config::servers(settings)
+        config::servers(settings, self.plugins.key())
             .into_iter()
             .filter(|s| on.contains(&s.id) && offer::has_tools(s, plan))
             .map(|s| s.id)
@@ -131,7 +134,12 @@ impl ChatService {
             if cancel.is_cancelled() {
                 break;
             }
-            let Some(before) = self.settings.get().ok().and_then(|s| config::find(&s, &id)) else {
+            let Some(before) = self
+                .settings
+                .get()
+                .ok()
+                .and_then(|s| config::find(&s, self.plugins.key(), &id))
+            else {
                 continue;
             };
             sink(json!({"type": "plugin_start", "name": before.name}));
@@ -147,7 +155,12 @@ impl ChatService {
                 }
             };
             // Read again: starting may have found tools that changed.
-            let Some(server) = self.settings.get().ok().and_then(|s| config::find(&s, &id)) else {
+            let Some(server) = self
+                .settings
+                .get()
+                .ok()
+                .and_then(|s| config::find(&s, self.plugins.key(), &id))
+            else {
                 continue;
             };
             let on = |s: &config::Server| {
@@ -183,6 +196,14 @@ impl ChatService {
             sink(json!({"type": "plugin_note", "note": note}));
             run.plugin_note = Some(note);
         }
+        if run.outside.is_none()
+            && let Some(first) = offered.first()
+        {
+            run.outside = Some(Outside {
+                name: first.server_name.clone(),
+                how: Came::Offered,
+            });
+        }
         run.setup.mcp = offered;
         !run.setup.mcp.is_empty()
     }
@@ -196,7 +217,7 @@ impl ChatService {
         tool: &str,
     ) -> CallScope {
         let Some((offered, server)) = run.setup.plugin_tool(tool).and_then(|o| {
-            let server = config::find(settings?, &o.server)?;
+            let server = config::find(settings?, self.plugins.key(), &o.server)?;
             Some((o, server))
         }) else {
             return CallScope::None;
@@ -246,6 +267,7 @@ impl ChatService {
         let decide = || self.decide(run, name, args, true, budget.0, budget.1, false, &[]);
         let mut answer: Option<&'static str> = None;
         let mut started = false;
+        let mut not_started: Option<Called> = None;
         let refused = |verdict: Verdict, text: String| (verdict, Err(text));
         // Decided right before it runs: again after every wait (for you, or for a start).
         let (mut verdict, ready): (Verdict, Result<(), String>) = loop {
@@ -313,8 +335,13 @@ impl ChatService {
                 started = true;
                 lookup.insert("status", "running");
                 sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-                // A failed start is reported by the call itself.
-                let _ = self.plugins.ensure(&offered.server, cancel);
+                if let Err(why) = self.plugins.ensure(&offered.server, cancel)
+                    && !cancel.is_cancelled()
+                {
+                    // It is not started a second time for the same call.
+                    not_started = Some(Called::not_started(&why));
+                    break (verdict, Ok(()));
+                }
                 continue;
             }
             break (verdict, Ok(()));
@@ -329,15 +356,17 @@ impl ChatService {
                     verdict.decision = Decision::Allow;
                     verdict.reason = "you chose Allow (once)".to_owned();
                 }
-                let called = self.plugins.call(
-                    &Target {
-                        server: &offered.server,
-                        tool: &offered.tool,
-                        fingerprint: &offered.fingerprint,
-                    },
-                    args,
-                    cancel,
-                );
+                let called = not_started.unwrap_or_else(|| {
+                    self.plugins.call(
+                        &Target {
+                            server: &offered.server,
+                            tool: &offered.tool,
+                            fingerprint: &offered.fingerprint,
+                        },
+                        args,
+                        cancel,
+                    )
+                });
                 outside = called.outside;
                 about["durationMs"] = json!(u64::try_from(called.took.as_millis()).unwrap_or(0));
                 about["bytes"] = json!(called.bytes);

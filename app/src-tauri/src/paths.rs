@@ -83,6 +83,8 @@ pub struct AppPaths {
     pub checkpoints: PathBuf,
     /// D20: each plug-in's own working folder, by its id.
     pub plugins: PathBuf,
+    /// D20: the key that seals confirmed plug-ins (`mcp/seal.rs`). Never backed up or exported.
+    pub plugins_key: PathBuf,
     /// H5: rebuildable vectors for local workspace retrieval.
     pub workspace_embeddings: PathBuf,
     /// S13: measurements from local model tests, keyed by model digest.
@@ -110,6 +112,7 @@ impl AppPaths {
             downloads: data.join("downloads"),
             checkpoints: data.join("checkpoints"),
             plugins: data.join("plugins"),
+            plugins_key: data.join("plugins.key"),
             workspace_embeddings: data.join("workspace-embeddings"),
             model_tests: data.join("model-tests.json"),
             data,
@@ -166,6 +169,7 @@ mod tests {
             &p.downloads,
             &p.workspace_embeddings,
             &p.plugins,
+            &p.plugins_key,
             &p.model_tests,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());

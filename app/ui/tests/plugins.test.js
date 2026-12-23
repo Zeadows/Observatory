@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   argsFromText, envFromText, envToText, checkPluginForm, chipView, menuNote, menuOption, statusView,
-  toolsLine, toolCounts, commandText, changedFileText, outsideText, pluginResultText, pluginAskRows,
+  toolsLine, toolCounts, commandText, changedFileText, outsideText, unsealedText, pluginResultText, pluginAskRows,
   visible, pluginArgRows, pluginArgsLine,
 } from '../js/chat/pluginfmt.js';
 import { askKind, askTitle, askWhere, askNotes, pausedText } from '../js/chat/askfmt.js';
@@ -54,6 +54,8 @@ test('the chip is hidden with nothing set up and counts only what a reply would 
   assert.equal(chipView(state([on]), true).on, 0);
   assert.match(menuNote(state([on]), true), /another computer/);
   assert.match(menuNote(state([on], { coding: true, plan: true }), false), /Plan mode/);
+  assert.match(menuNote(state([on], { coding: true, bypass: true }), false), /Bypass asks/);
+  assert.doesNotMatch(menuNote(state([on]), false), /Bypass|Plan/);
 });
 
 test('the menu says why a plug-in can’t be switched on, and never blocks switching it off', () => {
@@ -61,6 +63,7 @@ test('the menu says why a plug-in can’t be switched on, and never blocks switc
   assert.match(menuOption(server({ enabled: false })).blocked, /Enable it in Library/);
   assert.match(menuOption(server({ enabled: false, changedFile: { path: 'x' } })).blocked, /file changed/);
   assert.match(menuOption(server({ tools: [tool('a', 'off', 'read')] })).blocked, /tools are off/);
+  assert.match(menuOption(server({ enabled: false, unsealed: true })).blocked, /Confirm it again/);
   assert.equal(menuOption(server({ enabled: false, onHere: true })).blocked, null);
   assert.match(menuOption(server({ unverified: 'because' })).sub, /Unverified/);
 });
@@ -72,6 +75,9 @@ test('the setup page counts tools, says the cost and names every state', () => {
   // "Not sure" never counts as running without asking.
   assert.equal(toolCounts(server({ tools: [tool('a', 'allow', 'notSure')] })).allowed, 0);
   assert.equal(statusView(server({ enabled: false })).text, 'Not enabled');
+  assert.equal(statusView(server({ enabled: false, unsealed: true })).text, 'Switched off: confirm it again');
+  assert.match(unsealedText(server({ unsealed: true })), /enable it to confirm it again/);
+  assert.equal(unsealedText(server()), null);
   assert.equal(statusView(server({ status: { state: 'failed' } })).tone, 'bad');
   assert.match(statusView(server({ status: { state: 'running', memoryBytes: 1048576, processes: 2 } })).text, /^Running · 1\.0 MiB · 2 processes$/);
   assert.equal(commandText(server({ path: 'C:\\My Tools\\a.exe', args: ['-x', 'D:\\wikis'] })), '"C:\\My Tools\\a.exe" -x D:\\wikis');
@@ -133,15 +139,20 @@ test('the setup page sends back the definition it showed and can show all of it'
   const tab = read('js/settings/pluginstab.js');
   assert.match(tab, /fingerprint: shown\?\.fingerprint/);
   assert.match(tab, /Show everything sent to the model/);
+  assert.match(tab, /Only these files are checked, not the libraries or scripts they load\./);
+  assert.match(tab, /sent\.cutFrom/);
   assert.match(tab, /visible\(text, \{ lines: true \}\)/);
   assert.match(read('js/settings/store.js'), /mcp_set_tool', \{[^}]*fingerprint \}/);
 });
 
 test('a step after a plug-in’s result says why it asks, on the card and on the bar', () => {
-  const scope = { kind: 'command', rule: 'afterPlugin', outside: 'Library' };
+  const scope = { kind: 'command', rule: 'afterPlugin', outside: 'Library', outsideHow: 'result' };
   assert.match(outsideText(scope), /read a result from Library.*in every mode/s);
   assert.deepEqual(askNotes({ tool: 'run_command', scope }), ['Asks because this reply read a result from Library']);
-  const plan = { ...scope, outsidePlan: true };
+  const plan = { ...scope, outsideHow: 'plan' };
+  const offered = { ...scope, outsideHow: 'offered' };
+  assert.match(outsideText(offered), /^Library is on in this reply.*so Bypass asks/);
+  assert.deepEqual(askNotes({ tool: 'run_command', scope: offered }), ['Asks because Library is on in this chat']);
   assert.match(outsideText(plan), /^The plan you approved was written after reading a result from Library\./);
   assert.deepEqual(askNotes({ tool: 'run_command', scope: plan }), ['Asks because the approved plan followed a result from Library']);
   assert.equal(outsideText({ kind: 'command', rule: 'askCommand', outside: 'Library' }), null);

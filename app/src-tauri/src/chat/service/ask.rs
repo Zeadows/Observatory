@@ -57,7 +57,7 @@ fn scope_json(scope: &AskScope) -> Value {
         // D20: which plug-in would run it, and the plug-in whose result came before this step.
         "plugin": scope.plugin,
         "outside": scope.outside.as_ref().map(|o| &o.name),
-        "outsidePlan": scope.outside.as_ref().is_some_and(|o| o.plan),
+        "outsideHow": scope.outside.as_ref().map(|o| o.how.id()),
         "changedSince": scope.changed_since.map(crate::permissions::mode::RemoteChange::id),
     })
 }
