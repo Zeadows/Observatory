@@ -16,6 +16,7 @@
 //   chat/turns.js         running a reply, its stream, stop, replies started before a reload
 //   chat/compact.js       S5: summarise older messages, a new chat with a summary, undo
 //   chat/composer.js      the message box, Send/Stop and attaching files
+//   chat/knowledgechip.js S16: which knowledge collections the chat may search
 //   chat/replyactions.js  copy, preview and links inside replies
 //   chat/commands.js      the Ctrl+K palette commands
 //
@@ -41,6 +42,7 @@ import { startEmptyState } from '../chat/emptystate.js';
 import { startTurns } from '../chat/turns.js';
 import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
+import { startKnowledgeChip } from '../chat/knowledgechip.js';
 import { startHistoryNote } from '../chat/historynote.js';
 import { startReplyActions } from '../chat/replyactions.js';
 import { startAskBar } from '../chat/askbar.js';
@@ -199,6 +201,7 @@ export function startChat(tauri, settings) {
     renameBtn.hidden = !state.current?.chat.id;
     ctx.devBar?.setChat(state.current?.chat.id ?? null); // the permission indicator follows the chat
     ctx.side?.sync();
+    ctx.knowledge?.sync(); // S16: so does the Knowledge chip
   }
 
   const handlers = {
@@ -211,6 +214,7 @@ export function startChat(tauri, settings) {
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
+    knowledgeUsed: (chatId, messageId) => api.knowledgeUsed(chatId, messageId),
     // S5: the overflow error's actions and the summary line above summarised messages.
     overflow: (view, id) => ctx.overflowAction(view, id),
     summaryView: (view, a) => ctx.summaryView(view, a),
@@ -412,6 +416,7 @@ export function startChat(tauri, settings) {
     afterForget: () => inputEl.focus(),
   });
 
+  ctx.knowledge = startKnowledgeChip(ctx); // S16, after the permission chip
   Object.assign(ctx, startComposer(ctx));
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
