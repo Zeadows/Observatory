@@ -1526,7 +1526,8 @@ can't take a built-in's name.
   `sidebarSide` (`left`, `right`), `sidebarStart` (`remember`, `open`, `folded`), `statusChip`
   (`right`, `left`), `stripPlace` (`top`, `bottom`), `motion` (`system`, `reduced`).
   Switches (added, default `true`): `chipAttach`, `chipThinking`, `chipContext`, `chipModel`,
-  `chipSideChat`. The permission chip can't be hidden.
+  `chipSideChat`, and `chipKnowledge` (S16; it still shows in a chat where Knowledge is on). The
+  permission chip can't be hidden.
 - `appearance` (added): `{ tokens, themeName, customCss, customCssOn, themes, profiles }`,
   cleaned on every read (a bad part falls back to its default) and merged on save.
   - `tokens`: only the names in `appearance.rs` `TOKENS` (= `js/appearance.js` `TOKEN_SPECS`,
@@ -2000,3 +2001,46 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 While `unsaved` is true, a close of the main window is held back and the main window gets the
 `close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
+
+## Stage S16: knowledge collections (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-knowledge-collections.md`. Errors are plain
+sentences. A collection id has the same form as a chat id.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `knowledge_list` | — | `{ collections: Row[], job: null \| { collection, status: Event } }` | the folder can't be read |
+| `knowledge_get` | `{ id }` | `Detail` | no such collection, damaged, newer version |
+| `knowledge_embedding` | — | `{ state: "ready" \| "off" \| "cloud" \| "missing" \| "unreachable", model, note }` | settings can't be read |
+| `knowledge_create` | `{ name }` | `Detail` | name empty, too long (80) or taken |
+| `knowledge_rename` | `{ id, name }` | `Detail` | as create and get |
+| `knowledge_delete` | `{ id }` | nothing; works for a damaged one | being indexed |
+| `knowledge_delete_all` | — | how many were deleted | a collection is being indexed |
+| `knowledge_add` | `{ id, kind: "file" \| "folder", onEvent }` | `null` (dialog closed) or `{ added, refused: [{ path, reason }], summary: Summary \| null }`. The system dialog runs in Rust; the page never sends a path | another job is running |
+| `knowledge_remove_source` | `{ id, source }` | `Detail` | being indexed, no such source |
+| `knowledge_index` | `{ id, source: string \| null, all, onEvent }` | `Summary`. `all`: every file again; otherwise only new and changed ones | another job is running |
+| `knowledge_check` | `{ id }` | `{ sources: [{ id, new, changed, missing, problem }] }`; reads no file | as get |
+| `knowledge_cancel` | — | whether a job was running | — |
+| `knowledge_pdf_bytes` | `{ id }` | the PDF's bytes (raw response), for the one-time id in a `pdf` event | the id is not waiting |
+| `knowledge_pdf_text` | `{ id, pdf: { text, pages, truncated } \| null, error: string \| null }` | whether the job was still waiting | — |
+| `chat_knowledge_set` | `{ chatId, collections: id[] }` | the saved ids; `[]` turns it off and removes the chat's key. The chat keeps its place in the list | chat not found, read-only, more than 20 |
+| `chat_knowledge_used` | `{ chatId, messageId }` | one word per passage of that reply, in order: `same`, `changed`, `missing`, `removed`, `collectionGone` | no such reply, no record |
+
+- `Row`: `{ id, name, state: "ok" | "newer" | "damaged", reason?, updatedAt, sources, files, indexed,
+  failed, passages, bytes }`; only `id`, `name`, `state`, `reason` and `bytes` when not `ok`.
+- `Detail`: `{ id, name, createdAt, updatedAt, bytes, passages, sources: [{ id, kind, path, addedAt,
+  problem, partial, missing, skipped: [{ path, reason }], skippedTotal, files: [{ id, label, state:
+  "indexed" | "noText" | "failed", reason, bytes, passages, pages, truncated, vectors, indexedAt,
+  disk: "same" | "changed" | "missing" }] }] }`.
+- `Summary`: `{ indexed, unchanged, noText, failed, removed, skipped, cancelled, note }`.
+- `Event`: `{ type: "scanning" }`, `{ type: "file", done, total, label }`, `{ type: "embedding",
+  done, total }`, `{ type: "paused", paused }` (Game mode), `{ type: "pdf", id, label }`.
+
+| Existing | S16 additions |
+|---|---|
+| `chat_send` | `knowledge?: id[]`, a new chat's choice. An existing chat's own choice is used instead. With Knowledge on and a model on another computer, send, edit and regenerate are refused before anything is saved or sent. |
+| `chat_estimate` | `knowledge?: id[]`, as above. `parts.knowledge` (characters, the most the passages may take) only when Knowledge is on. |
+| chat file | `knowledge: id[]`, absent when off. |
+| `message.request` | `knowledge: { collections: [{ id, name }], budget, passages: [{ collectionId, collection, fileId, file, heading, page, place, text, cut, hash, keywordMatch, embeddingMatch }], message?, sentChars?, note? }`, absent when off. `message` is the user-role message as sent, right after the newest question. A round's `tokenBreakdown` has `knowledge` when passages went with it. |
+| settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
+| `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |

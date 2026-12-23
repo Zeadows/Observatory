@@ -5,6 +5,22 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Added
+
+- **Knowledge collections.** Library › Knowledge holds named sets of files and folders on this PC
+  (text, Markdown, code, and PDFs with a text layer). Each file shows whether it is indexed,
+  changed, missing, without text or failed, and why; what was skipped in a folder is listed.
+  "Check for changes" and "Index again" work for one source or all, with progress and Stop.
+- A **Knowledge** button on the message box picks which collections a chat may search. It is off
+  by default and saved per chat. When it is on, passages that match the question go with it, and
+  the reply lists each one, openable to read and marked if its file changed since. "What was
+  sent" shows them exactly as sent. When it is off, nothing about it is sent.
+- Indexing and search stay on this PC. They use the embedding model Coding already uses
+  (`nomic-embed-text` by default), or keywords only without one. Passages are never sent to
+  Ollama on another computer: such a message is refused until Knowledge is turned off.
+- Collections are in backups, restores and Settings › Usage. A collection file that can't be read
+  is moved aside and reported, never replaced by an empty one. Their limits are settings.
+
 ### Changed
 
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
@@ -17,7 +33,7 @@ Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-1
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
 - MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
-- Knowledge collections; a connection to any compatible local server; project memory.
+- A connection to any compatible local server; project memory.
 - Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 

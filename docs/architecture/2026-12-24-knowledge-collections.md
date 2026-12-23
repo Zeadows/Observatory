@@ -65,6 +65,7 @@ a search tool because:
 
 The cost is that a follow-up such as "and the second one?" has little to search for. When the
 newest question has fewer than four useful words, the question before it is added to the search.
+A greeting or a thank-you alone searches nothing.
 
 Ranking is H5's: keyword and vector ranks are fused, so neither score has to be comparable with the
 other. A passage found only by keywords must match at least half of the useful words in the
@@ -75,7 +76,9 @@ reply says so.
 The passages go in their own user message right after the newest question, marked as untrusted
 data, like workspace context. The budget is the smaller of the setting and half of what is
 left of the context window after the chat and a third for the reply. The meter includes them, and
-so does automatic compaction. If the chat was too full, the search runs again after compaction.
+so does automatic compaction. The search runs again after compaction when there is then at least
+twice the room. In a Coding chat the passages come first and the workspace context after them, and
+the workspace budget counts the passages.
 
 **When Knowledge is off the request has no passage, no tool and no extra prompt text.** The chat file
 has no `knowledge` key either.
@@ -85,10 +88,14 @@ has no `knowledge` key either.
 The choice is an additive key in the chat file, `knowledge: [collection ids]`, absent when off. A new
 chat sends its choice with its first message.
 
+The chip can be hidden in Settings › Appearance like the others, but it still shows in a chat where
+Knowledge is on. A deleted collection leaves a chat's choice when that chat is next opened.
+
 ## Models on another computer
 
 This stage refuses. Sending, editing or regenerating with Knowledge on and a model on another
 computer stops before anything is saved, and says to turn Knowledge off or pick a model on this PC.
+The page says so above the message box and holds Send back too.
 Retrieval checks the destination again. A per-address permission like the workspace read grant
 needs its own dialog, storage, revocation while a reply runs, and history rules, because an answer
 built from passages repeats them. An earlier reply that used knowledge is part of the conversation,
@@ -96,7 +103,7 @@ so the existing history choice already asks before it goes to another computer.
 
 ## What the reply shows
 
-The request record has a `knowledge` key: the collections searched, how they were searched, each
+The request record has a `knowledge` key: the collections searched, the room there was, each
 passage (collection, file, heading or page, exact text, hash) and the message exactly as sent. Under
 the reply, "Knowledge used" lists the passages, and each opens to its text. "What was sent" shows
 the message as sent, and the request body is rebuilt with it. When the list is opened, each passage
@@ -109,4 +116,5 @@ used.
 ## Side Chat
 
 Not available there. Side Chat is a throwaway conversation without a chat file, so there is nowhere
-to keep the choice or the record. It says nothing about Knowledge and sends none.
+to keep the choice or the record. It says nothing about Knowledge and sends none. Its "Can see main
+chat" copy holds the main chat's messages, never the passages that went with them.
