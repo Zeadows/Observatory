@@ -21,9 +21,10 @@
 //! not fit with HTTP 400 ([`crate::ErrorKind::ContextOverflow`]) instead of silently dropping
 //! the start of the conversation.
 
+use crate::client::Link;
 use crate::client::OllamaClient;
 use crate::error::{ErrorKind, OllamaError, Result};
-use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, error_from_body};
+use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, OLLAMA, Server, error_from_body};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -32,10 +33,14 @@ use std::time::{Duration, Instant};
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = 10;
 
-struct ReplyBudget(usize);
+pub(crate) struct ReplyBudget(usize);
 
 impl ReplyBudget {
-    fn take(&mut self, bytes: usize) -> Result<()> {
+    pub(crate) fn new() -> Self {
+        Self(MAX_REPLY_BYTES)
+    }
+
+    pub(crate) fn take(&mut self, bytes: usize) -> Result<()> {
         self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
             OllamaError::protocol(format!(
                 "The reply was stopped: it exceeded {} MB of text, reasoning and tool calls.",
@@ -44,6 +49,12 @@ impl ReplyBudget {
         })?;
         Ok(())
     }
+}
+
+pub(crate) fn too_many_tool_calls() -> OllamaError {
+    OllamaError::protocol(format!(
+        "The reply was stopped: it exceeded {MAX_TOOL_CALLS_PER_RESPONSE} tool calls."
+    ))
 }
 
 // Count encoded argument bytes without allocating a second copy of the arguments.
@@ -231,6 +242,10 @@ pub struct TurnStats {
     pub time_to_first_token_ms: Option<u64>,
     /// `output_tokens / eval time`: decode speed, excluding prompt processing and loading.
     pub decode_tokens_per_sec: Option<f64>,
+    /// Prompt tokens the server says it took from its cache (part of `prompt_tokens`). Only a
+    /// compatible server reports it here; left out otherwise, so Ollama's events are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
 }
 
 impl TurnStats {
@@ -257,6 +272,7 @@ impl TurnStats {
             eval_ms: ms("eval_duration"),
             time_to_first_token_ms: None,
             decode_tokens_per_sec,
+            cached_tokens: None,
         }
     }
 }
@@ -447,20 +463,55 @@ pub fn overflow_detail(e: &OllamaError) -> Option<Value> {
     }
 }
 
-/// Splits a byte stream into newline-delimited JSON values, across arbitrary piece boundaries
-/// (including inside a multi-byte UTF-8 character).
-pub(crate) struct LineSplitter {
+/// Splits a byte stream into lines, across arbitrary piece boundaries (including inside a
+/// multi-byte UTF-8 character).
+pub(crate) struct Lines {
     pending: Vec<u8>,
     max: usize,
+    server: &'static Server,
 }
 
-impl LineSplitter {
+impl Lines {
     /// A splitter that refuses any line longer than `max` bytes.
-    pub(crate) fn new(max: usize) -> Self {
+    pub(crate) fn new(max: usize, server: &'static Server) -> Self {
         Self {
             pending: Vec::new(),
             max,
+            server,
         }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        piece: &[u8],
+        mut on_line: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        self.pending.extend_from_slice(piece);
+        while let Some(nl) = self.pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=nl).collect();
+            on_line(&line)?;
+        }
+        if self.pending.len() > self.max {
+            return Err(OllamaError::protocol(format!(
+                "{} sent an over-long stream line",
+                self.server.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// What is left after the last line break.
+    pub(crate) fn rest(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// Splits Ollama's stream into newline-delimited JSON values.
+pub(crate) struct LineSplitter(Lines);
+
+impl LineSplitter {
+    pub(crate) fn new(max: usize) -> Self {
+        Self(Lines::new(max, &OLLAMA))
     }
 
     pub(crate) fn push(
@@ -468,22 +519,11 @@ impl LineSplitter {
         piece: &[u8],
         mut on_line: impl FnMut(Value) -> Result<()>,
     ) -> Result<()> {
-        self.pending.extend_from_slice(piece);
-        while let Some(nl) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=nl).collect();
-            Self::parse(&line, &mut on_line)?;
-        }
-        if self.pending.len() > self.max {
-            return Err(OllamaError::protocol(
-                "Ollama sent an over-long stream line",
-            ));
-        }
-        Ok(())
+        self.0.push(piece, |line| Self::parse(line, &mut on_line))
     }
 
     pub(crate) fn finish(&mut self, mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
-        let rest = std::mem::take(&mut self.pending);
-        Self::parse(&rest, &mut on_line)
+        Self::parse(&self.0.rest(), &mut on_line)
     }
 
     fn parse(line: &[u8], on_line: &mut impl FnMut(Value) -> Result<()>) -> Result<()> {
@@ -498,13 +538,13 @@ impl LineSplitter {
 }
 
 /// The page's notice for a retry: "Ollama is busy, retrying (2 of 3)…".
-fn retry_text(error: &OllamaError, attempt: u32, of: u32) -> String {
+fn retry_text(server: &Server, error: &OllamaError, attempt: u32, of: u32) -> String {
     let why = match error.kind {
-        ErrorKind::NotRunning => "Ollama is not answering yet (it may be starting)",
-        ErrorKind::Timeout => "Ollama did not start answering in time",
-        _ => "Ollama is busy",
+        ErrorKind::NotRunning => "is not answering yet (it may be starting)",
+        ErrorKind::Timeout => "did not start answering in time",
+        _ => "is busy",
     };
-    format!("{why}, retrying ({attempt} of {of})…")
+    format!("{} {why}, retrying ({attempt} of {of})…", server.name)
 }
 
 /// Sleeps for `d` unless cancelled first. Returns false if cancelled.
@@ -527,6 +567,24 @@ struct Dispatch {
     answered: Vec<u32>,
     streamed: bool,
 }
+
+/// One kind of server's streamed turn: where it is sent, and how its answer is read.
+pub(crate) struct Protocol<'a> {
+    pub link: &'a Link,
+    pub path: &'static str,
+    /// An answer with an error status, as its error.
+    pub refusal: fn(u16, &[u8]) -> OllamaError,
+    pub read: ReadStream,
+}
+
+/// Reads an opened stream to its end, reporting events and filling in the stats.
+pub(crate) type ReadStream = fn(
+    Conn,
+    &StreamConfig,
+    Instant,
+    &mut TurnStats,
+    &mut dyn FnMut(ChatEvent),
+) -> Result<FinishReason>;
 
 impl OllamaClient {
     /// Streams one chat turn. Events go to `on_event` on the calling thread, as they arrive.
@@ -554,21 +612,40 @@ impl OllamaClient {
         mut body_for_attempt: impl FnMut() -> Result<Vec<u8>>,
         mut on_event: impl FnMut(ChatEvent),
     ) -> TurnOutcome {
+        Protocol {
+            link: &self.link,
+            path: "/api/chat",
+            refusal: error_from_body,
+            read: read_ndjson,
+        }
+        .run(cancel, config, &mut body_for_attempt, &mut on_event)
+    }
+}
+
+impl Protocol<'_> {
+    /// Runs one turn: `TurnStarted` first, `TurnFinished` exactly once last.
+    pub(crate) fn run(
+        &self,
+        cancel: &CancelToken,
+        config: &StreamConfig,
+        body_for_attempt: &mut dyn FnMut() -> Result<Vec<u8>>,
+        on_event: &mut dyn FnMut(ChatEvent),
+    ) -> TurnOutcome {
         on_event(ChatEvent::TurnStarted);
         let started = Instant::now();
         let mut stats = TurnStats::default();
         let mut retries = Vec::new();
         let mut dispatch = Dispatch::default();
-        let result = self.run_turn(
-            &mut body_for_attempt,
-            cancel,
-            config,
-            started,
-            &mut stats,
-            &mut retries,
-            &mut dispatch,
-            &mut on_event,
-        );
+        let result = self
+            .open(
+                body_for_attempt,
+                cancel,
+                config,
+                &mut retries,
+                &mut dispatch,
+                on_event,
+            )
+            .and_then(|conn| (self.read)(conn, config, started, &mut stats, on_event));
         let (reason, error) = match result {
             Ok(reason) => (reason, None),
             Err(e) if e.kind == ErrorKind::Cancelled => (FinishReason::Cancelled, None),
@@ -610,16 +687,16 @@ impl OllamaClient {
         sent: &mut bool,
         answered: &mut bool,
     ) -> Result<Conn> {
-        let connection = self.connect(
+        let connection = self.link.connect(
             "POST",
-            "/api/chat",
+            self.path,
             Some(body),
             cancel,
             config.first_byte_timeout,
         );
         // Stopped first, refused by the caller's policy, or nothing listening (the
         // connection was refused, or the name could not be found): nothing could have
-        // arrived, so it was not sent. Any other failure may have reached Ollama.
+        // arrived, so it was not sent. Any other failure may have reached the server.
         let nothing_arrived = matches!(
             &connection,
             Err(err) if matches!(
@@ -637,30 +714,28 @@ impl OllamaClient {
         if (200..300).contains(&head.status) {
             return Ok(conn);
         }
-        Err(error_from_body(
+        Err((self.refusal)(
             head.status,
             &conn.read_body(MAX_BODY_BYTES).unwrap_or_default(),
         ))
     }
 
-    #[allow(clippy::too_many_arguments)] // private; its one caller owns every piece
-    fn run_turn(
+    /// Opens the stream, retrying temporary failures (D16).
+    fn open(
         &self,
-        body_for_attempt: &mut impl FnMut() -> Result<Vec<u8>>,
+        body_for_attempt: &mut dyn FnMut() -> Result<Vec<u8>>,
         cancel: &CancelToken,
         config: &StreamConfig,
-        started: Instant,
-        stats: &mut TurnStats,
         retries: &mut Vec<RetryRecord>,
         dispatch: &mut Dispatch,
-        on_event: &mut impl FnMut(ChatEvent),
-    ) -> Result<FinishReason> {
+        on_event: &mut dyn FnMut(ChatEvent),
+    ) -> Result<Conn> {
         let max_attempts = config.retry.max_attempts.clamp(1, MAX_ATTEMPTS);
         let mut attempt = 1;
         let mut timeout_retries = 0;
         // Only this loop retries, and it ends before the first streamed byte is read, so no
         // content or tool call can ever be received twice (D16).
-        let mut conn = loop {
+        loop {
             if cancel.is_cancelled() {
                 return Err(OllamaError::cancelled());
             }
@@ -683,7 +758,7 @@ impl OllamaClient {
             let error = match opened {
                 Ok(conn) => {
                     dispatch.streamed = true;
-                    break conn;
+                    return Ok(conn);
                 }
                 Err(e) => e,
             };
@@ -714,112 +789,116 @@ impl OllamaClient {
                 attempt: attempt + 1,
                 max_attempts: of,
                 wait_ms,
-                message: retry_text(&error, attempt + 1, of),
+                message: retry_text(self.link.server, &error, attempt + 1, of),
             });
             if !wait_unless_cancelled(wait, cancel) {
                 return Err(OllamaError::cancelled());
             }
             attempt += 1;
-        };
-
-        let mut splitter = LineSplitter {
-            pending: Vec::new(),
-            max: config.max_line_bytes,
-        };
-        // A `Cell`, so the read loop below can see the final line arrive while `handle` holds
-        // the closure (security review 2026-12-09: the turn ends at `done: true`).
-        let finished: std::cell::Cell<Option<FinishReason>> = std::cell::Cell::new(None);
-        let mut budget = ReplyBudget(MAX_REPLY_BYTES);
-        let mut tool_calls = 0;
-        let mut handle = |line: Value| -> Result<()> {
-            if finished.get().is_some() {
-                return Ok(()); // nothing is expected after the final line
-            }
-            if let Some(err) = line.get("error") {
-                let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
-                if let Some(overflow) = OllamaError::context_overflow(&message) {
-                    return Err(overflow);
-                }
-                return Err(OllamaError::new(ErrorKind::Http(500), message));
-            }
-            let message = line.get("message").unwrap_or(&Value::Null);
-            let text_of = |key: &str| {
-                message
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned)
-            };
-            let thinking = text_of("thinking");
-            let content = text_of("content");
-            budget.take(
-                thinking.as_ref().map_or(0, String::len) + content.as_ref().map_or(0, String::len),
-            )?;
-            if (thinking.is_some() || content.is_some()) && stats.time_to_first_token_ms.is_none() {
-                stats.time_to_first_token_ms = Some(started.elapsed().as_millis() as u64);
-            }
-            if let Some(text) = thinking {
-                on_event(ChatEvent::ReasoningDelta { text });
-            }
-            if let Some(text) = content {
-                on_event(ChatEvent::TextDelta { text });
-            }
-            for call in message
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                tool_calls += 1;
-                if tool_calls > MAX_TOOL_CALLS_PER_RESPONSE {
-                    return Err(OllamaError::protocol(format!(
-                        "The reply was stopped: it exceeded {MAX_TOOL_CALLS_PER_RESPONSE} tool calls."
-                    )));
-                }
-                let function = call.get("function").unwrap_or(call);
-                if let Some(name) = function.get("name").and_then(Value::as_str) {
-                    let arguments = function.get("arguments").unwrap_or(&Value::Null);
-                    budget.take(name.len())?;
-                    serde_json::to_writer(&mut budget, arguments)
-                        .map_err(|err| OllamaError::protocol(err.to_string()))?;
-                    on_event(ChatEvent::ToolCall {
-                        name: name.to_owned(),
-                        arguments: arguments.clone(),
-                    });
-                }
-            }
-            if line.get("done").and_then(Value::as_bool) == Some(true) {
-                let ttft = stats.time_to_first_token_ms;
-                *stats = TurnStats::from_final(&line);
-                stats.time_to_first_token_ms = ttft;
-                on_event(ChatEvent::Usage {
-                    stats: stats.clone(),
-                });
-                finished.set(Some(match stats.done_reason.as_deref() {
-                    Some("length") => FinishReason::MaxTokens,
-                    _ => FinishReason::Completed,
-                }));
-            }
-            Ok(())
-        };
-
-        let mut first_piece = true;
-        while let Some(piece) = conn.next_body_piece()? {
-            if first_piece {
-                conn.set_idle_limit(config.stall_timeout);
-                first_piece = false;
-            }
-            splitter.push(&piece, &mut handle)?;
-            if finished.get().is_some() {
-                // The final line has arrived: stop reading, whatever the server sends next.
-                break;
-            }
         }
-        if finished.get().is_none() {
-            splitter.finish(&mut handle)?;
-        }
-        finished
-            .get()
-            .ok_or_else(|| OllamaError::protocol("Ollama ended the reply before finishing it"))
     }
+}
+
+/// Reads Ollama's newline-delimited JSON until its final line.
+fn read_ndjson(
+    mut conn: Conn,
+    config: &StreamConfig,
+    started: Instant,
+    stats: &mut TurnStats,
+    on_event: &mut dyn FnMut(ChatEvent),
+) -> Result<FinishReason> {
+    let mut splitter = LineSplitter::new(config.max_line_bytes);
+    // A `Cell`, so the read loop below can see the final line arrive while `handle` holds
+    // the closure (security review 2026-12-09: the turn ends at `done: true`).
+    let finished: std::cell::Cell<Option<FinishReason>> = std::cell::Cell::new(None);
+    let mut budget = ReplyBudget::new();
+    let mut tool_calls = 0;
+    let mut handle = |line: Value| -> Result<()> {
+        if finished.get().is_some() {
+            return Ok(()); // nothing is expected after the final line
+        }
+        if let Some(err) = line.get("error") {
+            let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
+            if let Some(overflow) = OllamaError::context_overflow(&message) {
+                return Err(overflow);
+            }
+            return Err(OllamaError::new(ErrorKind::Http(500), message));
+        }
+        let message = line.get("message").unwrap_or(&Value::Null);
+        let text_of = |key: &str| {
+            message
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        let thinking = text_of("thinking");
+        let content = text_of("content");
+        budget.take(
+            thinking.as_ref().map_or(0, String::len) + content.as_ref().map_or(0, String::len),
+        )?;
+        if (thinking.is_some() || content.is_some()) && stats.time_to_first_token_ms.is_none() {
+            stats.time_to_first_token_ms = Some(started.elapsed().as_millis() as u64);
+        }
+        if let Some(text) = thinking {
+            on_event(ChatEvent::ReasoningDelta { text });
+        }
+        if let Some(text) = content {
+            on_event(ChatEvent::TextDelta { text });
+        }
+        for call in message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            tool_calls += 1;
+            if tool_calls > MAX_TOOL_CALLS_PER_RESPONSE {
+                return Err(too_many_tool_calls());
+            }
+            let function = call.get("function").unwrap_or(call);
+            if let Some(name) = function.get("name").and_then(Value::as_str) {
+                let arguments = function.get("arguments").unwrap_or(&Value::Null);
+                budget.take(name.len())?;
+                serde_json::to_writer(&mut budget, arguments)
+                    .map_err(|err| OllamaError::protocol(err.to_string()))?;
+                on_event(ChatEvent::ToolCall {
+                    name: name.to_owned(),
+                    arguments: arguments.clone(),
+                });
+            }
+        }
+        if line.get("done").and_then(Value::as_bool) == Some(true) {
+            let ttft = stats.time_to_first_token_ms;
+            *stats = TurnStats::from_final(&line);
+            stats.time_to_first_token_ms = ttft;
+            on_event(ChatEvent::Usage {
+                stats: stats.clone(),
+            });
+            finished.set(Some(match stats.done_reason.as_deref() {
+                Some("length") => FinishReason::MaxTokens,
+                _ => FinishReason::Completed,
+            }));
+        }
+        Ok(())
+    };
+
+    let mut first_piece = true;
+    while let Some(piece) = conn.next_body_piece()? {
+        if first_piece {
+            conn.set_idle_limit(config.stall_timeout);
+            first_piece = false;
+        }
+        splitter.push(&piece, &mut handle)?;
+        if finished.get().is_some() {
+            // The final line has arrived: stop reading, whatever the server sends next.
+            break;
+        }
+    }
+    if finished.get().is_none() {
+        splitter.finish(&mut handle)?;
+    }
+    finished
+        .get()
+        .ok_or_else(|| OllamaError::protocol("Ollama ended the reply before finishing it"))
 }

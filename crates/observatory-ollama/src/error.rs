@@ -1,5 +1,6 @@
 //! Errors in plain words, with a kind the caller can act on.
 
+use crate::http::Server;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,10 @@ pub enum ErrorKind {
         needed: Option<u64>,
         available: Option<u64>,
     },
+    /// The server wants an API key, which this version cannot store or send.
+    NeedsKey,
+    /// This kind of server cannot do what was asked (unloading a model, for example).
+    NotSupported,
     /// Any other I/O failure.
     Io,
 }
@@ -49,8 +54,11 @@ impl OllamaError {
         Self::new(ErrorKind::Protocol, message)
     }
 
-    pub(crate) fn timeout() -> Self {
-        Self::new(ErrorKind::Timeout, "Ollama took too long to answer")
+    pub(crate) fn timeout(server: &Server) -> Self {
+        Self::new(
+            ErrorKind::Timeout,
+            format!("{} took too long to answer", server.name),
+        )
     }
 
     pub(crate) fn cancelled() -> Self {
@@ -121,9 +129,9 @@ pub fn grouped(n: u64) -> String {
     out
 }
 
-/// The plain-English text of a context overflow. Nothing was cut: Ollama refused the request.
-pub fn overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
-    let sizes = match (needed, available) {
+/// "It needs about 9,000 tokens and the model has room for 4,096.", as far as it is known.
+fn overflow_sizes(needed: Option<u64>, available: Option<u64>) -> String {
+    match (needed, available) {
         (Some(n), Some(a)) => format!(
             " It needs about {} tokens and the model has room for {}.",
             grouped(n),
@@ -131,7 +139,22 @@ pub fn overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
         ),
         (None, Some(a)) => format!(" The model has room for {} tokens.", grouped(a)),
         _ => String::new(),
-    };
+    }
+}
+
+/// [`overflow_text`] for a compatible server, whose context is set when it starts.
+pub fn server_overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
+    let sizes = overflow_sizes(needed, available);
+    format!(
+        "This chat no longer fits the model's memory.{sizes} Nothing was cut or lost: your server \
+         refused the request instead. Summarise older messages, start a new chat with a summary, \
+         or start the server with a larger context."
+    )
+}
+
+/// The plain-English text of a context overflow. Nothing was cut: Ollama refused the request.
+pub fn overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
+    let sizes = overflow_sizes(needed, available);
     format!(
         "This chat no longer fits the model's memory.{sizes} Nothing was cut or lost: Ollama \
          refused the request instead. Summarise older messages, start a new chat with a \

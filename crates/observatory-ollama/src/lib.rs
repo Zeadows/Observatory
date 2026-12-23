@@ -10,8 +10,9 @@
 //! - [`build_chat_request`]: the request body, with generation options checked against
 //!   [`OPTION_LIMITS`] (unknown or out-of-range values are dropped), `truncate: false` and any
 //!   summaries in place of the messages they cover (S5).
-//! - [`InferenceProvider`] (D21): the minimal provider boundary, with [`OllamaProvider`] its
-//!   only implementation, and [`effective_context`] (S5).
+//! - [`InferenceProvider`] (D21): the minimal provider boundary, with [`OllamaProvider`],
+//!   [`CompatibleProvider`] (a server that speaks the OpenAI chat API, stage 7) and
+//!   [`effective_context`] (S5).
 //!
 //! # Loopback by default
 //! The client refuses any address that is not loopback, and never offers or describes cloud
@@ -23,6 +24,7 @@
 
 mod chat;
 mod client;
+mod compat;
 mod error;
 mod http;
 mod models;
@@ -36,7 +38,8 @@ pub use chat::{
     filter_options, overflow_detail,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient, SelfHostedTransport};
-pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text};
+pub use compat::{COMPATIBLE_DEFAULT_CONTEXT, CompatibleProvider, wire as compatible_wire};
+pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text, server_overflow_text};
 pub use http::CancelToken;
 pub use models::{
     LoadedModel, ModelDetails, ModelShape, ModelSummary, is_cloud_model, parse_parameters,
@@ -47,6 +50,8 @@ pub use provider::{
 };
 pub use pull::{MAX_STATUS_CHARS, PullConfig, PullOutcome, PullProgress, PullTally};
 
+#[cfg(test)]
+mod compat_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
