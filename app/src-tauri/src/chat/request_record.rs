@@ -462,6 +462,9 @@ pub struct RequestRecord {
     pub system_parts: Vec<(String, usize)>,
     pub system_note: Option<String>,
     pub workspace_context: Option<Value>,
+    /// S16: the collections searched, the passages chosen and the message that carried them.
+    /// `None` when knowledge is off, so those records are unchanged.
+    pub knowledge: Option<Value>,
     /// Every message before the reply, described (`messages[i]` is the chat's i-th message).
     pub messages: Vec<Value>,
     /// The compact reference stored instead of `messages` (see the module docs). `None`
@@ -509,6 +512,9 @@ impl RequestRecord {
         }
         if let Some(context) = &self.workspace_context {
             v["workspaceContext"] = context.clone();
+        }
+        if let Some(knowledge) = &self.knowledge {
+            v["knowledge"] = knowledge.clone();
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
@@ -760,6 +766,7 @@ pub fn bounded(mut v: Value) -> Value {
             "gpuEnergy",
             "commands",
             "agent",
+            "knowledge",
         ];
         let mut small = Map::new();
         for k in keep {

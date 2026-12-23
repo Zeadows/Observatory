@@ -176,9 +176,12 @@ impl ChatService {
             skill_tool,
             round,
         )?;
-        if let Some(message) = &run.context_message {
-            crate::chat::request_body::insert_workspace_context(&mut request, extra.len(), message);
-        }
+        crate::chat::request_body::insert_contexts(
+            &mut request,
+            extra.len(),
+            run.knowledge_message.as_deref(),
+            run.context_message.as_deref(),
+        );
         Ok(request)
     }
 }

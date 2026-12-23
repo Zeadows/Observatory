@@ -73,7 +73,7 @@ question (at most two are needed), so an unrelated passage is not sent only beca
 reply says so.
 
 The passages go in their own user message right after the newest question, marked as untrusted
-data, like workspace context. The budget is the smallest of the setting and a quarter of what is
+data, like workspace context. The budget is the smaller of the setting and half of what is
 left of the context window after the chat and a third for the reply. The meter includes them, and
 so does automatic compaction. If the chat was too full, the search runs again after compaction.
 

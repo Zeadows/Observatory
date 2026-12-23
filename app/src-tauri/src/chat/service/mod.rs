@@ -304,6 +304,8 @@ pub struct SendOptions<'a> {
     pub continued_from: Option<&'a str>,
     pub approves_plan: Option<&'a str>,
     pub check_only: bool,
+    /// S16: the collections a new chat may search. An existing chat has its own saved choice.
+    pub knowledge: &'a [String],
 }
 
 /// Everything a turn needs once its chat is ready (user message saved, or reply dropped).
@@ -365,6 +367,8 @@ pub struct ChatService {
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
     workspace_context: Arc<crate::dev::context::Cache>,
+    /// S16: knowledge collections (`<data>/knowledge`).
+    knowledge: Arc<crate::knowledge::KnowledgeService>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -407,6 +411,13 @@ impl ChatService {
         // The client is loopback-only and Ollama declares itself local, so this cannot fail.
         let provider: Arc<dyn InferenceProvider> =
             Arc::new(OllamaProvider::new(client.clone()).expect("Ollama is a local provider"));
+        let game: Arc<crate::game_mode::GameMode> = Arc::default();
+        let knowledge = Arc::new(crate::knowledge::KnowledgeService::new(
+            paths.knowledge.clone(),
+            Arc::clone(&settings),
+            client.clone(),
+            Arc::clone(&game),
+        ));
         Self {
             store: Arc::new(store),
             uploads,
@@ -425,7 +436,8 @@ impl ChatService {
             // No window, no confirmation: every raise is refused until the app gives the
             // service its native confirmer (`with_confirmer`, from main.rs via start-up).
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
-            game: Arc::default(),
+            game,
+            knowledge,
             gpu: std::sync::OnceLock::new(),
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
@@ -633,6 +645,7 @@ impl ChatService {
         picker: Arc<dyn crate::data::picker::FolderPicker>,
         chosen: Arc<crate::data::picker::ChosenFolders>,
     ) -> Self {
+        self.knowledge.set_picker(Arc::clone(&picker));
         self.picker = Some(picker);
         self.chosen = chosen;
         self
@@ -1066,7 +1079,9 @@ impl ChatService {
             continued_from,
             approves_plan,
             check_only,
+            knowledge: new_choice,
         } = options;
+        let new_choice = crate::knowledge::service::check_ids(new_choice)?;
         if approves_plan.is_some_and(|id| !is_valid_message_id(id)) {
             return Err("Invalid message id".to_owned());
         }
@@ -1077,6 +1092,9 @@ impl ChatService {
         // with no lasting id is refused before anything is saved or a file is marked sent.
         switch::usable(setup.destination())?;
         let setup = self.with_profile(setup, chat_id);
+        if chat_id.is_none() {
+            knowledge::check_local(&setup, &new_choice)?;
+        }
         // A /name that isn't a turned-on skill is refused before anything is saved.
         let skills = self.skills_for(&setup, content, chat_id)?;
         // A check for a chat that doesn't exist yet creates nothing: there is no earlier
@@ -1104,6 +1122,9 @@ impl ChatService {
         // given to it (S1a review).
         if let Some(reason) = chat.read_only_reason() {
             return Err(reason);
+        }
+        if chat_id.is_some() {
+            knowledge::check_local(&setup, &knowledge::chosen(&chat))?;
         }
         // Earlier messages for another machine wait for your choice before anything is saved.
         switch::check(&chat, chat.messages(), setup.destination())?;
@@ -1164,6 +1185,9 @@ impl ChatService {
             {
                 problem = Some(e);
                 return false;
+            }
+            if chat_id.is_none() {
+                knowledge::choose(c, &new_choice);
             }
             c.messages_mut().push(saved);
             let users = c.messages().iter().filter(|m| m.role() == "user").count();
@@ -1260,6 +1284,10 @@ impl ChatService {
                 };
                 if c.messages()[index].role() != "user" {
                     problem = Some(ONLY_YOURS.to_owned());
+                    return false;
+                }
+                if let Err(e) = knowledge::check_local(&setup, &knowledge::chosen(c)) {
+                    problem = Some(e);
                     return false;
                 }
                 if let Err(e) = switch::check(c, &c.messages()[..index], setup.destination()) {
@@ -1367,6 +1395,10 @@ impl ChatService {
                     problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
                 };
+                if let Err(e) = knowledge::check_local(&setup, &knowledge::chosen(c)) {
+                    problem = Some(e);
+                    return false;
+                }
                 let replaced = (last.role() == "assistant").then(|| last.id().to_owned());
                 // The reply being replaced is not sent again.
                 let kept = c.messages().len() - usize::from(replaced.is_some());
@@ -1451,6 +1483,8 @@ mod compact;
 mod evidence;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
+/// S16: which knowledge collections a chat may search, and the passages for a question.
+mod knowledge;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
 mod commands;
@@ -1467,6 +1501,9 @@ mod turn;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod knowledge_tests;
 
 #[cfg(test)]
 mod s5_tests;
