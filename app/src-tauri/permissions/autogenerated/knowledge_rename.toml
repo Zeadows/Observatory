@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-rename"
+description = "Enables the knowledge_rename command without any pre-configured scope."
+commands.allow = ["knowledge_rename"]
+
+[[permission]]
+identifier = "deny-knowledge-rename"
+description = "Denies the knowledge_rename command without any pre-configured scope."
+commands.deny = ["knowledge_rename"]

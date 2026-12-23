@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-17 (0.6.0 published). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (S16 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -14,7 +14,27 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
-## Current state (2026-12-17)
+## Current state (2026-12-24)
+
+- **S16 knowledge collections are built** on branch `t3/knowledge-collections`, not merged.
+  Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
+  contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,
+  `search`, `service`, `limits`, `bridge`), `chat/service/knowledge.rs`, and `retrieval.rs`, which
+  holds the embedding and ranking code the workspace context (H5) now shares. Page:
+  `settings/knowledgetab.js`, `chat/knowledgechip.js`, `chat/knowledgeused.js`,
+  `chat/knowledgefmt.js`.
+  - Not verified: the real window, the system file dialog, a real embedding model or chat model,
+    pdf.js on real PDFs in a job, Linux, and a big folder's speed. The similarity floor (0.45) is
+    H5's and has not been tuned on real documents. I looked at the page and the chip only in a
+    headless browser with the mock bridge.
+  - The independent review found 13 problems and all are fixed on the branch, each with a test. The
+    parts worth knowing: `Source.left_out` remembers every file that was looked into and is not a
+    document (`skipped` holds only what the rules left out); the file limit counts documents, one
+    at a time, in `Job::run_all`; rows under an unreadable folder stay (`Listed::unknown`); stored
+    paths pass `policy::check_path_text` before the disk is asked; a backup copies one collection
+    under one lock (`StoreLocks::hold_collections`), so a question waits while a big one is copied.
+  - Left for later: sending passages to another computer after asking, a folder watcher, citations
+    in the reply, Office files and OCR.
 
 - **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First

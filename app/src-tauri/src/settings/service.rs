@@ -312,6 +312,7 @@ pub(crate) fn interface_label(key: &str) -> &'static str {
         "chipContext" => "Context meter chip",
         "chipModel" => "Model chip",
         "chipSideChat" => "Side chat chip",
+        "chipKnowledge" => "Knowledge chip",
         _ => "Show the key hint",
     }
 }
@@ -486,6 +487,10 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         }
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
+        o.insert(
+            crate::knowledge::limits::KEY.into(),
+            crate::knowledge::limits::public(settings),
+        );
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
         for key in [
             crate::chat::context::AUTO_COMPACT_KEY,
@@ -719,6 +724,7 @@ impl SettingsService {
                 "mode",
                 "maxLookups",
                 crate::dev::commands::LIMITS,
+                crate::knowledge::limits::KEY,
                 crate::dev::context::EMBEDDING_KEY,
                 crate::dev::context::EMBEDDING_CPU_KEY,
                 crate::chat::context::AUTO_COMPACT_KEY,
@@ -855,6 +861,12 @@ impl SettingsService {
             changes.push((
                 crate::dev::commands::LIMITS,
                 crate::dev::commands::validate_limits(v)?.into(),
+            ));
+        }
+        if let Some(v) = body.get(crate::knowledge::limits::KEY) {
+            changes.push((
+                crate::knowledge::limits::KEY,
+                crate::knowledge::limits::validate(v)?.into(),
             ));
         }
         if let Some(v) = body.get("maxLookups") {

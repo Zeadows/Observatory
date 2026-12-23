@@ -16,6 +16,7 @@ import { answerWithSeparateCheckLine, finalStatus } from './verifyfmt.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
+import { knowledgeUsed } from './knowledgeused.js';
 import { agentStopText } from './sentfmt.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
@@ -481,6 +482,11 @@ export class ChatView {
       if (warning) el.append(div('agent-unverified', warning));
       el.append(div('agent-summary set-help', [label, ...counts, elapsed].join(' · ')));
     }
+
+    // S16: the passages from my collections that went with this question.
+    const used = knowledgeUsed(msg.request?.knowledge, this.chat.id && msg.id && this.handlers.knowledgeUsed
+      ? () => this.handlers.knowledgeUsed(this.chat.id, msg.id) : null);
+    if (used) el.append(used);
 
     const status = div('msg-status');
     if (msg.notSaved) {

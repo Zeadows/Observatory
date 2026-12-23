@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-knowledge-used"
+description = "Enables the chat_knowledge_used command without any pre-configured scope."
+commands.allow = ["chat_knowledge_used"]
+
+[[permission]]
+identifier = "deny-chat-knowledge-used"
+description = "Denies the chat_knowledge_used command without any pre-configured scope."
+commands.deny = ["chat_knowledge_used"]

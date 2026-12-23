@@ -139,10 +139,12 @@ pub struct Measured {
 }
 
 impl Measured {
+    #[allow(clippy::too_many_arguments)] // one length per part it separates
     pub fn token_breakdown(
         self,
         request: &Value,
         workspace_chars: usize,
+        knowledge_chars: usize,
         skill_system_chars: usize,
         custom_chars: usize,
         per_token: f64,
@@ -156,22 +158,27 @@ impl Measured {
             .map(js_len)
             .sum();
         let workspace = workspace_chars.min(self.history);
-        let skill_history = skill_history_chars.min(self.history - workspace);
+        let knowledge = knowledge_chars.min(self.history - workspace);
+        let skill_history = skill_history_chars.min(self.history - workspace - knowledge);
         let skill_system = skill_system_chars.min(self.system);
         // The owner's own instructions sit in the system message; they are counted by
         // themselves.
         let custom = custom_chars.min(self.system - skill_system);
         let tokens = |chars| (chars as f64 / per_token).ceil() as u64;
-        json!({
+        let mut parts = json!({
             "system": tokens(self.system - skill_system - custom),
             "instructions": tokens(custom),
             "tools": tokens(self.tools),
-            "history": tokens(self.history - workspace - skill_history),
+            "history": tokens(self.history - workspace - knowledge - skill_history),
             "workspace": tokens(workspace),
             "attachments": tokens(self.attachments) + self.images as u64 * IMAGE_TOKENS,
             "skills": tokens(skill_system + skill_history),
             "template": self.messages as u64 * MESSAGE_OVERHEAD_TOKENS,
-        })
+        });
+        if knowledge > 0 {
+            parts["knowledge"] = json!(tokens(knowledge));
+        }
+        parts
     }
 
     pub fn chars(&self) -> usize {

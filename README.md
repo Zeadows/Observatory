@@ -72,7 +72,9 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills. Custom instructions are in Settings › General. **Labs** is
+- **Library** manages skills, and knowledge collections: files and folders on this PC that a chat
+  may search when you turn them on with its Knowledge button. The reply lists the passages used.
+  Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
@@ -166,17 +168,18 @@ see main chat" choice for each computer.
 | Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
+| Knowledge collections: the text of the files you added, cut into passages, with search data | `knowledge/` | Library › Knowledge: remove a file or folder, delete a collection, or delete all. Your own files are not touched |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |
 | Exports | `exports/` | Delete the files by hand |
 | Logs (never message text, prompts or file contents) | `logs/`, or `%TEMP%\Observatory\logs` when that folder can't be used | Rotated at 1 MiB with two older files kept. At start-up an older file not written for 14 days is deleted |
 | Settings | `settings.json` | Change them in Settings. Many have a Reset beside them |
 
-A backup holds chats, attachments, settings, skills and the trash. It leaves out logs, exports,
+A backup holds chats, attachments, settings, skills, knowledge collections and the trash. It leaves out logs, exports,
 Undo records, search vectors and another computer's approval. Restoring on this PC keeps the Undo
 records already here.
 
-Settings › Usage shows how much space chats, uploads and logs take, with Open folder and Copy path
+Settings › Usage shows how much space chats, uploads, collections and logs take, with Open folder and Copy path
 buttons. Its speed divides each request's written tokens by that request's own writing time. A
 request that sent no writing time is left out and named, and older replies that saved only
 totals for several requests make the speed approximate (marked "about" or "~"). The export dialog has an Open folder button too.

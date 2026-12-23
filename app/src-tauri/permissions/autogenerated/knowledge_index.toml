@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-index"
+description = "Enables the knowledge_index command without any pre-configured scope."
+commands.allow = ["knowledge_index"]
+
+[[permission]]
+identifier = "deny-knowledge-index"
+description = "Denies the knowledge_index command without any pre-configured scope."
+commands.deny = ["knowledge_index"]

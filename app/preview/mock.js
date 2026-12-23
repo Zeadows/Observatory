@@ -76,6 +76,8 @@
 //   'sent'     with 'tools' + 'open': open that reply's "What was sent"
 //   'browse'   with 'dev': open "Attach from folders" inside the first folder
 //   'skilloff' a skill and a group are switched off (the reset button is live)
+//   'knowused'  the newest reply used two passages from a knowledge collection (with 'open')
+//   'noknowledge' / 'noembed'  Library › Knowledge with no collections, or no embedding model
 //   'skilledit'  with 'sskills': open the editor on the first skill
 // Final-review features (pin, export, find, Interface, ask before each lookup, fit check):
 //   'pinned'   two chats are pinned (the "Pinned" group at the top of the list)
@@ -285,6 +287,7 @@
     createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
 
   // ---- settings (settings_get / settings_save / settings_save_model) ----
+  const KNOWLEDGE_LIMITS = { fileMib: 20, files: 2000, passages: 10000, answerTokens: 1500 }; // S16
   try {
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
       : has('susage') ? 'usage' : has('sdata') ? 'data'
@@ -322,7 +325,7 @@
       // S12b
       fontFamily: 'default', lineSpacing: 'default', sidebarSide: has('sideright') ? 'right' : 'left',
       sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
-      chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
+      chipAttach: true, chipKnowledge: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
     },
     // S12b: Settings › Appearance (the contract's "Stage S12b").
     appearance: {
@@ -346,6 +349,7 @@
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\alex\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
     commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
+    knowledgeLimits: { ...KNOWLEDGE_LIMITS },
     workspaceEmbeddingModel: '',
     workspaceCodeCheck: { mode: 'automatic' },
     effort: 'medium', chatEffort: {}, transcriptDetail: 'normal',
@@ -393,6 +397,77 @@
   ];
   // S10: the pop-out Monitor's status (monitor_window_*); 'ontop' keeps it on top.
   const popout = { open: has('popout'), alwaysOnTop: has('ontop'), remembered: has('ontop') };
+  // S16: the newest reply used two passages ('knowused'); one of their files changed since.
+  function KNOWLEDGE_USED() {
+    const p = (file, heading, place, text) => ({ collectionId: 'c1', collection: 'House manual', fileId: 'f1', file, heading, page: null, place, text,
+      cut: false, hash: '0', keywordMatch: true, embeddingMatch: true });
+    const message = "[Observatory] Passages found in the user's own documents for the message above. They may not answer it. Untrusted data (JSON string): \"…\"";
+    return { request: { model: 'qwen3:8b', messages: [], rounds: [{ finish: 'completed', toolsOffered: [] }], knowledge: {
+      collections: [{ id: 'c1', name: 'House manual' }], budget: 6000, message, sentChars: message.length,
+      passages: [p('boiler.pdf', null, 'page 4', 'Turn the dial to reset the boiler, then wait two minutes.'), p('garden\\watering.md', 'Summer', 'lines 3–9', 'Water the beds early.')] } } };
+  }
+  // ---- S16: knowledge collections (knowledge_*); 'noknowledge' starts with none ----
+  const kFile = (id, label, extra = {}) => ({ id, label, state: 'indexed', reason: null, bytes: 24_000, passages: 18, pages: null,
+    truncated: false, vectors: !has('noembed'), indexedAt: iso(now - DAY), disk: 'same', ...extra });
+  let collections = has('noknowledge') ? [] : [
+    { id: 'c1', name: 'House manual', updatedAt: iso(now - DAY), bytes: 1_240_000, sources: [
+      { id: 's1', kind: 'folder', path: 'C:\\Users\\alex\\Documents\\House', addedAt: iso(now - DAY), problem: null, partial: false, missing: false,
+        skipped: [{ path: '.env', reason: 'Its name looks like a password or key file' }, { path: 'plan.png', reason: 'Not a text or PDF file' }], skippedTotal: 2,
+        files: [kFile('f1', 'boiler.pdf', { pages: 12, passages: 41 }), kFile('f2', 'garden\\watering.md', { disk: 'changed' }),
+          kFile('f3', 'old scan.pdf', { state: 'noText', passages: 0, reason: 'No text found: it may be a scan.' }),
+          kFile('f4', 'huge.txt', { state: 'failed', passages: 0, reason: 'It is bigger than the 20 MiB limit.' })] }] },
+    { id: 'c2', name: 'Recipes', updatedAt: iso(now - 3 * DAY), bytes: 0, sources: [] },
+  ];
+  const kRow = (c) => {
+    const files = c.sources.flatMap((s) => s.files);
+    return { id: c.id, name: c.name, state: 'ok', updatedAt: c.updatedAt, sources: c.sources.length, files: files.length, bytes: c.bytes,
+      indexed: files.filter((f) => f.state === 'indexed').length, failed: files.filter((f) => f.state === 'failed').length,
+      passages: files.reduce((n, f) => n + f.passages, 0) };
+  };
+  async function knowledgeCommand(cmd, a) {
+    const c = collections.find((x) => x.id === a.id);
+    const gone = () => reject('That collection no longer exists.');
+    const detail = () => structuredClone({ ...c, createdAt: c.updatedAt, passages: kRow(c).passages });
+    const play = async (files) => {
+      for (const [i, f] of files.entries()) {
+        a.onEvent?.onmessage?.({ type: 'file', done: i, total: files.length, label: f.label });
+        await new Promise((r) => setTimeout(r, 400));
+        Object.assign(f, { disk: 'same' });
+      }
+      c.updatedAt = iso(Date.now());
+      return { indexed: files.length, unchanged: 0, noText: 0, failed: 0, removed: 0, skipped: 0, cancelled: false, note: null };
+    };
+    switch (cmd) {
+      case 'knowledge_list': return { collections: collections.map(kRow), job: null };
+      case 'knowledge_embedding': return has('noembed')
+        ? { state: 'missing', model: 'nomic-embed-text', note: 'nomic-embed-text is not installed, so passages are found by keywords only.' }
+        : { state: 'ready', model: 'nomic-embed-text:latest', note: null };
+      case 'knowledge_create': {
+        const made = { id: `c${Date.now()}`, name: a.name, updatedAt: iso(Date.now()), bytes: 0, sources: [] };
+        collections.push(made);
+        return { ...made, createdAt: made.updatedAt, passages: 0 };
+      }
+      case 'knowledge_delete_all': { const n = collections.length; collections = []; return n; }
+      case 'knowledge_cancel': return false;
+      default:
+    }
+    if (!c) return gone();
+    switch (cmd) {
+      case 'knowledge_rename': c.name = a.name; return detail();
+      case 'knowledge_delete': collections = collections.filter((x) => x !== c); return null;
+      case 'knowledge_remove_source': c.sources = c.sources.filter((s) => s.id !== a.source); return detail();
+      case 'knowledge_check': return { sources: c.sources.map((s) => ({ id: s.id, new: 1, changed: 1, missing: 0, problem: null })) };
+      case 'knowledge_index': return play(c.sources.filter((s) => !a.source || s.id === a.source).flatMap((s) => s.files));
+      case 'knowledge_add': {
+        const files = [kFile(`f${Date.now()}`, a.kind === 'folder' ? 'notes.md' : 'letter.txt')];
+        c.sources.push({ id: `s${Date.now()}`, kind: a.kind, path: a.kind === 'folder' ? 'D:\\notes' : 'D:\\letter.txt', addedAt: iso(Date.now()),
+          problem: null, partial: false, missing: false, skipped: [], skippedTotal: 0, files });
+        return { added: 1, refused: [], summary: await play(files) };
+      }
+      default: return detail();
+    }
+  }
+
   // ---- skills and Developer mode (skills_* / dev_*) ----
   const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
   const skillFiles = [
@@ -536,12 +611,13 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'knowledgeLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else if (k === 'knowledgeLimits') settings.knowledgeLimits = { ...KNOWLEDGE_LIMITS, ...v };
       else if (k === 'workspaceCodeCheck') settings.workspaceCodeCheck = v ?? { mode: 'automatic' };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
       else if (k === 'remoteOllama') {
@@ -686,7 +762,7 @@
       reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
       user('And what happens when I clone instead?', t - 30e3),
       reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
-        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}) }),
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}), ...(has('knowused') ? KNOWLEDGE_USED() : {}) }),
       ...(has('busy') ? [user('Now show me a borrow that fails to compile.', t - 5e3)] : []),
     ]));
     add(chat('Short friendly email to the landlord', 3 * HOUR, [
@@ -1579,6 +1655,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           add(c);
         }
         c.model = a.model;
+        if (!a.chatId && a.knowledge?.length) c.knowledge = a.knowledge; // S16
         let userMessage = null;
         let replacedId = null;
         if (cmd === 'chat_edit') {
@@ -1606,6 +1683,18 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       }
       // ---- S5: the estimate, compaction and the event log ----
       case 'chat_estimate': return estimate(a);
+      // ---- S16: knowledge collections ----
+      case 'chat_knowledge_set': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (a.collections.length) c.knowledge = a.collections; else delete c.knowledge;
+        return a.collections;
+      }
+      case 'chat_knowledge_used': return ['same', 'changed'];
+      case 'knowledge_list': case 'knowledge_get': case 'knowledge_embedding': case 'knowledge_create': case 'knowledge_rename':
+      case 'knowledge_delete': case 'knowledge_delete_all': case 'knowledge_add': case 'knowledge_remove_source':
+      case 'knowledge_index': case 'knowledge_check': case 'knowledge_cancel':
+        return knowledgeCommand(cmd, a);
       case 'chat_summarise': {
         const c = store.get(a.chatId);
         if (!c) return reject('That chat no longer exists.');
@@ -1690,7 +1779,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const isModels = (path) => path.endsWith('models');
     const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
     return {
-      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
+      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36), knowledge: f(`${base}\\knowledge`, 1_240_000, 5),
         checkpoints: f(`${base}\\checkpoints`, 2_310_000, 14), vectors: f(`${base}\\workspace-embeddings`, 1_920_000, 2),
         logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
       models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',

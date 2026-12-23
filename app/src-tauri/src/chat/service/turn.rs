@@ -339,7 +339,9 @@ impl ChatService {
             request: Value::Null,
             summaries: spans,
             estimated_tokens: None,
+            knowledge_message: None,
             context_message: None,
+            context_sources: Vec::new(),
             context_note: None,
             compaction_note: None,
             failed_compaction: None,
@@ -396,7 +398,7 @@ impl ChatService {
             return;
         }
         let budget =
-            workspace_context::budget(setup.agent.level, setup.context_limit, run.base_chars);
+            workspace_context::budget(setup.agent.level, setup.context_limit, run.prompt_chars());
         let query = run
             .history
             .iter()
@@ -434,6 +436,7 @@ impl ChatService {
             prompt.record["sentChars"] = json!(js_len(&message));
             prompt.record["message"] = json!(message);
             run.context_message = Some(message);
+            run.context_sources = prompt.sources;
         }
         run.record.workspace_context = Some(prompt.record);
         run.context_note = prompt.chat_note;
@@ -587,6 +590,7 @@ impl ChatService {
             run.record.system_note = skills.trimmed().map(str::to_owned);
             run.skills = skills;
         }
+        self.refresh_knowledge(run, chat, cancel);
         if !run.workspace_folders.is_empty()
             && run.context_message.is_none()
             && run
@@ -816,6 +820,7 @@ impl ChatService {
                 }
             }
             if round_no == 0 {
+                self.add_knowledge(&mut run, &chat, &cancel);
                 self.add_workspace_context(&mut run, &cancel);
                 if cancel.is_cancelled() {
                     stopped = true;
@@ -823,11 +828,14 @@ impl ChatService {
                     break;
                 }
             }
-            if round_no == 0
-                && let Some(message) = &run.context_message
-            {
-                // The first request was built before the context existed (no tool messages yet).
-                request_body::insert_workspace_context(&mut current, 0, message);
+            if round_no == 0 {
+                // The first request was built before these existed (no tool messages yet).
+                request_body::insert_contexts(
+                    &mut current,
+                    0,
+                    run.knowledge_message.as_deref(),
+                    run.context_message.as_deref(),
+                );
             }
             context_removed |= self.remove_revoked_context(&mut run, &mut current);
             if round_no == 0 {
@@ -972,6 +980,7 @@ impl ChatService {
                     context::measure(&current, attachment_chars, 0).token_breakdown(
                         &current,
                         run.context_message.as_deref().map_or(0, js_len),
+                        run.knowledge_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -1062,6 +1071,7 @@ impl ChatService {
                     context::measure(&current, attachment_chars, 0).token_breakdown(
                         &current,
                         0,
+                        run.knowledge_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -1731,7 +1741,7 @@ impl ChatService {
                     continue;
                 }
                 if name == commands::NAME && offered.contains(name) {
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut outcome = self.command_call(
                         &run,
                         (args, original),
@@ -1779,7 +1789,7 @@ impl ChatService {
                 }
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut whole_path = None;
                     let outcome = self.change_call(
                         &run,
@@ -2369,6 +2379,7 @@ impl ChatService {
             };
             *record = json!({"budget": record["budget"], "note": note});
         }
+        Self::settle_knowledge(&mut run);
         let watt_hours = energy.finish();
         let rate = crate::settings::service::energy_cost(&run.setup.settings);
         run.record.energy = Some(json!({
@@ -2928,9 +2939,14 @@ pub(super) struct TurnRun {
     pub(super) summaries: Vec<SummarySpan>,
     /// S5: the pre-send estimate of the first request, in tokens.
     pub(super) estimated_tokens: Option<u64>,
+    /// S16: the message with the passages found in the chat's collections, right after the
+    /// newest user message (None when knowledge is off or nothing was found).
+    pub(super) knowledge_message: Option<String>,
     /// H5: the workspace context message sent after the newest user message (None when
     /// there is none, or after a read grant was revoked mid-reply).
     pub(super) context_message: Option<String>,
+    /// The excerpts in it: each file and its text.
+    context_sources: Vec<(String, String)>,
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
@@ -2942,8 +2958,31 @@ pub(super) struct TurnRun {
 }
 
 impl TurnRun {
+    /// The texts sent with the question that are not the user's own words, each with what it
+    /// is from: knowledge passages, then workspace excerpts.
+    fn sent_texts(&self) -> Vec<(String, String)> {
+        let text = |p: &Value, key: &str| p[key].as_str().unwrap_or_default().to_owned();
+        let mut out: Vec<(String, String)> = self
+            .record
+            .knowledge
+            .iter()
+            .flat_map(|k| k["passages"].as_array().into_iter().flatten())
+            .map(|p| {
+                let from = format!("{} › {}", text(p, "collection"), text(p, "file"));
+                (from, text(p, "text"))
+            })
+            .collect();
+        if self.context_message.is_some() {
+            out.extend(self.context_sources.iter().cloned());
+        }
+        out
+    }
+
     fn prompt_chars(&self) -> usize {
-        self.base_chars + self.context_message.as_deref().map_or(0, js_len)
+        [&self.knowledge_message, &self.context_message]
+            .into_iter()
+            .flatten()
+            .fold(self.base_chars, |sum, message| sum + js_len(message))
     }
 }
 

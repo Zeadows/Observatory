@@ -385,10 +385,13 @@ export function startTurns(ctx) {
     const chatId = view.chat.id;
     // A new chat started from a summary says which chat it continues, for its title.
     const continued = !chatId && view.chat.continuedFrom ? { continuedFrom: view.chat.continuedFrom } : {};
+    // S16: a new chat's collections go with its first message; afterwards the chat has them.
+    const ids = chatId ? [] : ctx.knowledge?.ids() ?? [];
+    const knowledge = ids.length ? { knowledge: ids } : {};
     runTurn(view, {
       pendingId,
       history: { chatId, model },
-      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), approvesPlan, ...continued }, onEv),
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), approvesPlan, ...continued, ...knowledge }, onEv),
       undo: () => {
         onRefused?.();
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);

@@ -207,7 +207,7 @@ test('an empty chat still exports', () => {
 
 test('interface settings fill defaults and ignore odd values', () => {
   const s12b = { fontFamily: 'default', lineSpacing: 'default', sidebarSide: 'left', sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
-    chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true };
+    chipAttach: true, chipKnowledge: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true };
   const on = { monitorStrip: false, showLabs: true, renderMaths: true, colourCode: true, chatWidth: 'comfortable', ...s12b }; // S10, S11, S12a, S12b
   assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed', ...on });
   assert.deepEqual(
