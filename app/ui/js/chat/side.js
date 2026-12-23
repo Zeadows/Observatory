@@ -39,9 +39,10 @@ function recall(key) {
  * Starts the panel. `api` is chat/api.js's; `mainChatId()` the chat on
  * screen (null for a new one); `isVisible()` whether the
  * Chat page is on screen; `onCopy(text, button)`, `onLink(link)` and `onPreview(code)` are the
- * Chat page's own. Returns { sync(), toggle(), setOpen(bool), catchUp(), isOpen() }.
+ * Chat page's own; `onOpen()` runs before the panel opens (S15: another panel makes room).
+ * Returns { sync(), toggle(), setOpen(bool), catchUp(), isOpen() }.
  */
-export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPreview }) {
+export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPreview, onOpen = null }) {
   const page = $('.page[data-page="chat"]'); // .content carries data-page too
   const panel = $('#side-panel');
   const toggleBtn = $('#side-toggle');
@@ -373,6 +374,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
 
   function setOpen(open) {
     if (panel.hidden === !open) return;
+    if (open) onOpen?.();
     panel.hidden = !open;
     page.classList.toggle('side-open', open);
     toggleBtn.classList.toggle('is-on', open);

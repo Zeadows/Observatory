@@ -7,9 +7,11 @@
 //! - **Windowed messages**: a chat of [`LONG_TURNS`] turns. It opens at its end with most
 //!   messages as placeholders; "Find in this chat" counts a word that only the first message
 //!   has, and going to it draws that message.
-//! - **Versions**: in that chat, Regenerate keeps the old reply ("2 / 2"), "‹" shows it again
+//! - **Versions**: in that chat, "Try again" keeps the old reply ("2 / 2"), "‹" shows it again
 //!   ("1 / 2"), and editing an earlier question keeps the old one and what followed. The chat
 //!   file must then hold the shown conversation in `messages` and the rest in `branches`.
+//! - **Branches** (S15): the panel's tree lists those branches; choosing a reply of the old
+//!   question's branch shows it, and choosing the edited question goes back to it.
 
 use super::selftest::MODEL;
 use crate::telemetry::bridge::PageReport;
@@ -106,6 +108,7 @@ pub fn verify(report: &PageReport, store: &ChatStore, problems: &mut Vec<String>
         problems.push(format!("the history steps failed: {error}"));
     }
     verify_page(page, problems);
+    verify_branches(page, problems);
     verify_long_chat(store, problems);
 }
 
@@ -180,6 +183,26 @@ fn verify_page(page: &Value, problems: &mut Vec<String>) {
     }
 }
 
+/// S15: the branch tree. Its rows: the 78 turns before the edit, the old question up to the last
+/// one, that one's two replies, and the edited question.
+fn verify_branches(page: &Value, problems: &mut Vec<String>) {
+    let branches = &page["branches"];
+    for (key, expected) in [
+        ("rows", json!(5)),
+        ("oneTabStop", json!(true)),
+        ("shown", json!(LONG_TURNS * 2)),
+        ("back", json!("2 / 2")),
+        ("closed", json!(true)),
+    ] {
+        if branches[key] != expected {
+            problems.push(format!(
+                "branches: {key} was {}, not {expected}",
+                branches[key]
+            ));
+        }
+    }
+}
+
 fn verify_long_chat(store: &ChatStore, problems: &mut Vec<String>) {
     let Some(summary) = store
         .list()
@@ -192,7 +215,7 @@ fn verify_long_chat(store: &ChatStore, problems: &mut Vec<String>) {
     let Ok(Some(chat)) = store.get(&summary.id) else {
         return problems.push("the long chat could not be read back".to_owned());
     };
-    // Regenerate, switch back, then edit question 79: shown are 78 turns, the edited question
+    // Try again, switch back, then edit question 79: shown are 78 turns, the edited question
     // and its reply; kept are the regenerated reply and the old turns 79 and 80.
     let shown = chat.messages();
     if shown.len() != LONG_TURNS * 2 - 2 {

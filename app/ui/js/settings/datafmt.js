@@ -140,7 +140,7 @@ export function modelRows(m) {
       : durationText(m.elapsed_ms)]);
   }
   rows.push(['Average speed', speedText(m)]);
-  if (m.hidden) rows.push(['Earlier versions', `${plural(m.hidden, 'reply', 'replies')} not shown in the chat (kept by Regenerate or an edit), counted too`]);
+  if (m.hidden) rows.push(['Earlier versions', `${plural(m.hidden, 'reply', 'replies')} not shown in the chat (kept by Try again or an edit), counted too`]);
   if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not). Their tokens are counted; their times aren’t saved, so the times leave them out`]);
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);
   const unknown = unmeasuredReplies(m);

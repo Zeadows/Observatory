@@ -25,6 +25,9 @@
 //   'search'   type "rust" into the chat search
 //   'steps'    a Coding reply with text between its steps, waiting for an edit ('stepscmd': for
 //              `cargo check`; 'stepsdone': finished after that check was denied)
+//   'branches' with 'open' (and 'tools' for files): the newest chat has other versions; opens
+//              the branch tree
+//   'replay'   with 'open' and 'tools': opens Replay on the last agent reply
 //   'rename'   open the rename dialog for the newest chat
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
@@ -994,6 +997,59 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (!c.branches.length) delete c.branches;
     return null;
   }
+  // ---- S15: the branch tree, showing any branch, files from another branch, replay --------------
+  const everyMessage = (c) => [...c.messages, ...(c.branches ?? []).map((b) => b.message)];
+  function branchRowsOf(c, full) {
+    const kids = new Map();
+    const add = (parent, m) => kids.set(parent, [...(kids.get(parent) ?? []), m]);
+    c.messages.forEach((m, i) => add(c.messages[i - 1]?.id ?? null, m));
+    for (const b of c.branches ?? []) add(b.parent, b.message);
+    for (const list of kids.values()) list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+    const shown = new Set(c.messages.map((m) => m.id));
+    const rows = [];
+    const walk = (list, parent, depth) => list.forEach((first, k) => {
+      const run = [first];
+      let next = kids.get(first.id) ?? [];
+      while (next.length === 1 && shown.has(next[0].id) === shown.has(first.id)) {
+        run.push(next[0]);
+        next = kids.get(next[0].id) ?? [];
+      }
+      const at = rows.length;
+      const text = (first.content ?? '').replace(/\s+/g, ' ').trim();
+      rows.push({ id: first.id, parent, depth, index: k + 1, count: list.length, shown: shown.has(first.id), role: first.role,
+        text: text.length > 80 ? `${text.slice(0, 80)}…` : text, at: first.createdAt, messages: run.length,
+        changes: run.flatMap((m) => m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).length,
+        ...(full ? { content: structuredClone(run) } : {}) });
+      walk(next, at, depth + 1);
+    });
+    walk(kids.get(null) ?? [], null, 0);
+    return rows;
+  }
+  function showBranch(c, id) {
+    const up = [];
+    let at = id;
+    while (at && !c.messages.some((m) => m.id === at)) {
+      const entry = (c.branches ?? []).find((b) => b.message.id === at);
+      if (!entry) return 'That version is no longer in this chat';
+      up.unshift(at);
+      at = entry.parent;
+    }
+    for (const step of up) if (!c.messages.some((m) => m.id === step)) switchVersion(c, step);
+    return null;
+  }
+  function branchFilesOf(c) {
+    const hidden = (c.branches ?? []).map((b) => ({ parent: b.parent, m: b.message }));
+    const replies = hidden.map(({ parent, m }) => ({
+      messageId: m.id, question: everyMessage(c).find((q) => q.id === parent)?.content?.slice(0, 80) ?? null, at: m.createdAt,
+      files: (m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).map((l) => ({ path: l.change.path, to: l.change.to ?? null, kind: l.change.kind })),
+      canUndo: true, reason: null,
+    })).filter((r) => r.files.length);
+    if (replies.length && has('branchkept')) {
+      replies[0].canUndo = false;
+      replies[0].reason = `${replies[0].files[0].path} was changed later in another version of this chat, so undoing this would lose that work. Undo that reply's changes first.`;
+    }
+    return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length };
+  }
   function chatReply(c, busy = false, asking = null) {
     const chat = c ? structuredClone(c) : null;
     if (chat) delete chat.branches;
@@ -1262,7 +1318,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'chat_undo': {
         // H2: marks the reply's changes undone (the real core puts the files back first).
         const c = store.get(a.chatId);
-        const m = c?.messages.find((x) => x.id === a.messageId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
         if (!m) return reject('That reply is gone.');
         const undone = [];
         for (const l of m.lookups ?? []) {
@@ -1551,6 +1607,28 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (problem) return reject(problem);
         return chatReply(c);
       }
+      case 'chat_branch_show': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (running.has(c.id)) return reject('A reply is already being written in this chat');
+        const problem = showBranch(c, a.messageId);
+        return problem ? reject(problem) : chatReply(c);
+      }
+      case 'chat_branches': {
+        const c = store.get(a.chatId);
+        return c ? { rows: branchRowsOf(c, a.full) } : reject('That chat no longer exists.');
+      }
+      case 'chat_branch_files': {
+        const c = store.get(a.chatId);
+        return c ? branchFilesOf(c) : reject('That chat no longer exists.');
+      }
+      case 'chat_replay': {
+        const c = store.get(a.chatId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
+        if (!m) return reject('That reply is no longer in this chat');
+        const changed = (m.lookups ?? []).some((l) => l.change?.applied);
+        return { message: structuredClone(m), undo: { state: changed ? 'ok' : 'none', steps: [] } };
+      }
       // Review step 1: the preview's chats never move between computers; the choice is accepted.
       // `saved` shows nothing unless the preview flag `historysaved` is on; `forget` then clears it.
       case 'chat_history_choice': {
@@ -1590,9 +1668,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           forkAt(c, i);
         }
         if (cmd === 'chat_regenerate') {
-          if (c.messages.at(-1)?.role === 'assistant') {
-            replacedId = c.messages.at(-1).id;
-            forkAt(c, c.messages.length - 1);
+          const at = a.messageId ? c.messages.findIndex((m) => m.id === a.messageId) : c.messages.length - 1;
+          if (at < 0) return reject('That reply is no longer in this chat');
+          if (c.messages[at]?.role === 'assistant') {
+            replacedId = c.messages[at].id;
+            forkAt(c, at);
           }
         } else {
           userMessage = user(a.content, Date.now());
@@ -1891,7 +1971,26 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const first = () => document.querySelector('.chat-item .chat-open');
     // The list may wait for the sample files ('files'): click once it is there.
     const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
+    if (has('open') && (has('branches') || has('branchfiles'))) {
+      // An edited question, and a second answer to the first one, beside the newest chat's own.
+      const c = [...store.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0];
+      const original = c.messages.slice();
+      const at = (n) => iso(Date.now() - 6e4 + n * 1000);
+      const reply = (content, n) => ({ id: msgId(), role: 'assistant', content, model: c.model, createdAt: at(n), stopped: false, error: null });
+      forkAt(c, 1);
+      c.messages.push(reply('Another way to say it: think of ownership as a library book with one borrower.', 1));
+      showBranch(c, original.at(-1).id);
+      forkAt(c, original.length - 2);
+      c.messages.push({ id: msgId(), role: 'user', content: 'Can you show me the same thing with a struct instead?', createdAt: at(2) },
+        reply('Yes. A struct owns its fields, so moving the struct moves them too.', 3));
+    }
     if (has('open')) later(40, () => openFirst());
+    if (has('open') && has('branches')) later(260, () => document.querySelector('#chat-branches').click());
+    if (has('open') && has('branchfiles')) later(320, () => { const d = document.querySelector('.files-notice-list'); if (d) d.open = true; });
+    if (has('open') && has('replay')) {
+      later(260, () => [...document.querySelectorAll('.msg-replay')].at(-1)?.click());
+      later(500, () => { for (let i = 0; i < 4; i++) document.querySelector('[aria-label="Step forward"]')?.click(); });
+    }
     if (has('open') && has('over')) later(160, () => { const i = document.querySelector('#chat-input'); i.value = 'And how do lifetimes fit in?';
       i.dispatchEvent(new Event('input', { bubbles: true })); });
     if (has('open') && has('summarise')) {
