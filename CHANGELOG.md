@@ -5,6 +5,26 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Added
+
+- **Linux: programs that Coding runs are held to the workspace by the system.** With Landlock
+  (Linux 5.13 or newer) a command and everything it starts can change files only in the
+  workspace folders, a temporary folder of its own, Observatory's cache folder and shared
+  memory. The network is refused by the kernel, as before, but a failure to turn that on now
+  stops the command instead of passing unnoticed. Reading isn't limited. Windows is unchanged:
+  nothing in the system limits a command there. Checked for Linux by the compiler only so far;
+  the tests have not run on a Linux kernel yet.
+- **Each command says what limited it.** Its details have one plain line ("The system kept its
+  changes inside the project folder", or "Not limited by the system" and why) and, folded away,
+  the folders, the network, what could still get through and the mechanism.
+
+### Fixed
+
+- **Linux: read-only Git runs with Observatory's restricted arguments.** Plan and Auto run a few
+  Git commands without asking, with settings that turn off hooks, helpers and your own Git
+  configuration. On Linux those settings were prepared but not passed on, so plain Git ran.
+- Linux: a command no longer shares the terminal Observatory was started from.
+
 ### Changed
 
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web

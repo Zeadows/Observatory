@@ -1653,17 +1653,37 @@ can be undone. Branch `h2-edits`.
 ### Execution and limits
 
 - Windows starts the process suspended, assigns it to a kill-on-close Job Object, then resumes
-  it. Linux starts a process group and kills that group. Observatory cleans up on exit, timeout
+  it. Linux starts the program in a session of its own (so it has no terminal) and kills that
+  session's process group. Observatory cleans up on exit, timeout
   or Stop, and reaps the immediate child. Deliberately detached Linux descendants can leave the
   group. Stop ends the command and the current reply.
 - The child starts with an empty environment populated from a fixed list of toolchain, path,
   locale, home and temp variables, offline Cargo, and proxies pointing at an unused loopback
   address. The record stores the actual names supplied. Programs can look up configuration
   files on their own and can ignore proxy settings.
-- Windows commands can reach the network. Linux attempts a fresh network namespace, and on
-  little-endian x86-64 and ARM64 attempts to deny direct network sockets and io_uring with
-  seccomp. The child may reach the network through local services or where these restrictions
-  are unavailable. No elevation, system firewall changes or new packages are required.
+- **What the system limits** (`dev/commands/sandbox.rs`, 2026-12-24). Windows: nothing; a command
+  can change other files and reach the network. Linux: Landlock refuses every change outside the
+  workspace folders and Observatory's `sandbox` folder, and seccomp (x86-64 and ARM64) refuses
+  every socket but a Unix one, and io_uring. There is no approval that opens the network. A kernel
+  without Landlock runs the command without that limit; a kernel that has it but can't apply it
+  runs nothing (`status: "failed"`, `launched: false`). Read-only Git may change nothing.
+  Details: `docs/architecture/2026-12-24-linux-command-sandbox.md`.
+- **`command.sandbox`** is in the record of every command that started. One that was refused or
+  failed to start has none, and neither do records from before; the page then shows nothing.
+
+  | Field | Value |
+  |---|---|
+  | `writesLimited` | whether the system held the command's changes to folders |
+  | `writable` | the workspace folders it could change; `[]` with `writesLimited: true` means none |
+  | `ownFolders` | Observatory's folders for its temporary files and caches, and `/dev/shm` |
+  | `skipped` | `[{ folder, reason }]`: workspace folders left out (gone, or now a link) |
+  | `readsLimited` | always `false` for now |
+  | `network` | `"kernel"` (refused by the system) or `"settings"` (only proxies and offline settings, which a program can ignore) |
+  | `gaps` | what this Landlock level can't stop: `"emptyFiles"` (below ABI 3), `"devices"` (5), `"processes"` (6), `"services"` (9) |
+  | `alsoBlocked` | side effects: `"localServers"`, `"moves"` (ABI 1) |
+  | `redirected` | names of the settings pointed at `ownFolders` |
+  | `mechanism` | for example `"Landlock ABI 4 + seccomp"`, `"seccomp"` or `null` |
+  | `reason` | one sentence when `writesLimited` is `false`, else `null` |
 - `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
   `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and
   `perReply` to 5 (maximum 8). The command budget is separate from reads and edits. Capture
@@ -1674,7 +1694,7 @@ can be undone. Branch `h2-edits`.
 - Commands use the existing `lookup` stream with `scope.kind: "command"` for approval, then
   `running` and `done` or `refused`. Command steps have a `command` object with the program,
   executable, arguments, project, working folder, environment names, status, duration, exit
-  code, output streams and truncation. The reply groups these steps in a collapsed row.
+  code, output streams, truncation and what the system limited (`sandbox`). The reply groups these steps in a collapsed row.
 - Each command's permission decision and result preview are in the request round, and
   `request.commands` keeps the full capped output for commands in the reply budget. What was
   sent opens the command details. The model receives the exit code and up to 2,400 UTF-16

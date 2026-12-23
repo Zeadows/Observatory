@@ -103,6 +103,7 @@ is inside, and a test fails if another module builds these paths. The one except
 | `trash/`, `backups/`, `restore/` | 30-day trash (expired entries removed at start-up), automatic backups, a staged restore (S3), which a dry run checks against the data here first without writing anything |
 | `checkpoints/` | Undo records: a copy of each file before the model changed it (H2); at most 256 MB or 300 replies, not in backups |
 | `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
+| `sandbox/` | Linux: temporary files (`t/`, one folder per command) and caches (`c/`) of the commands the model runs; the only folder here they may write in. Not in backups |
 | `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
 | `downloads/` | the one-click Ollama installer while it runs (S8b) |
 

@@ -153,4 +153,5 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
   app window, not with a native dialog like Bypass. It matters only if the window's own scripts
   were compromised; the review found no route from model text to that. Arbitrary project code
   (tests, builds) still runs with the account's access, so OS-level sandboxing is the real
-  answer later.
+  answer. Linux has it for changes and the network
+  (`docs/architecture/2026-12-24-linux-command-sandbox.md`); Windows doesn't yet.
