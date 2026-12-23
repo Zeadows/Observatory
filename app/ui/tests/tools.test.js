@@ -12,7 +12,8 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf, roundDeliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
+import { sandboxFacts, sandboxLine } from '../js/chat/sandboxfmt.js';
+import { commandStep, commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -45,6 +46,75 @@ test('command facts show ordinary Windows paths', () => {
   assert.equal(facts['Executable target'], undefined);
   assert.equal(commandPath('\\\\?\\UNC\\server\\share'), '\\\\server\\share');
   assert.equal(commandPath('/usr/bin/cargo'), '/usr/bin/cargo');
+});
+
+const LIMITED = {
+  writesLimited: true, writable: ['/home/me/app'], ownFolders: ['/data/sandbox/t/1'], skipped: [], gaps: ['services'],
+  alsoBlocked: ['localServers'], redirected: ['TMPDIR'], readsLimited: false, network: 'kernel',
+  mechanism: 'Landlock ABI 6 + seccomp', reason: null,
+};
+const OPEN = {
+  writesLimited: false, writable: [], ownFolders: [], skipped: [], gaps: [], alsoBlocked: [], redirected: [], readsLimited: false,
+  network: 'settings', mechanism: null, reason: 'Windows has no safe way yet that also keeps common tools working.',
+};
+
+test('a command says in plain words what the system limited', () => {
+  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder.');
+  assert.equal(sandboxLine({ ...LIMITED, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders.');
+  assert.equal(sandboxLine({ ...LIMITED, writable: [] }), 'The system stopped it from changing any files.');
+  assert.match(sandboxLine({ ...LIMITED, gaps: ['emptyFiles', 'services'] }), /kept most of its changes/);
+  assert.equal(sandboxLine(OPEN), 'Not limited by the system: Windows has no safe way yet that also keeps common tools working.');
+  // The main line never needs the mechanism's name; the details have it.
+  assert.doesNotMatch(sandboxLine(LIMITED), /Landlock|seccomp|ABI/);
+  assert.deepEqual(sandboxFacts(LIMITED).at(-1), ['How', ['Landlock ABI 6 + seccomp'], false]);
+});
+
+test('the details never claim a limit that was not there', () => {
+  const facts = (sandbox) => Object.fromEntries(sandboxFacts(sandbox).map(([label, lines]) => [label, lines.join('; ')]));
+  const open = facts(OPEN);
+  assert.equal(open['Could change files in'], 'Any folder your account can');
+  assert.equal(open['Could read'], 'Any file your account can');
+  assert.match(open.Network, /^Not blocked by the system/);
+  assert.equal(open.How, 'Nothing in the system limited it');
+  assert.equal(open['Could still'], undefined);
+  const limited = facts(LIMITED);
+  assert.equal(limited['Could change files in'], '/home/me/app');
+  assert.equal(limited['Could read'], 'Any file your account can');
+  assert.equal(limited.Network, 'Blocked by the system');
+  assert.match(limited['Also blocked'], /Servers on this PC/);
+  assert.match(limited['Could still'], /Docker/);
+  assert.match(limited['Could still'], /permissions and dates/);
+  const skipped = facts({ ...LIMITED, skipped: [{ folder: '/gone', reason: 'It is not a folder.' }, null] });
+  assert.equal(skipped['Folders left out'], '/gone: It is not a folder.');
+});
+
+test('a record from before, or a damaged one, claims nothing', () => {
+  for (const sandbox of [undefined, null, 'yes', {}, { writesLimited: 'yes' }]) {
+    assert.equal(sandboxLine(sandbox), null);
+    assert.deepEqual(sandboxFacts(sandbox), []);
+  }
+  assert.equal(sandboxFacts({ writesLimited: false }).find(([label]) => label === 'Network')[1][0], 'Not recorded');
+});
+
+test('command details show the line, with the rest folded away', () => {
+  class Node {
+    constructor(tag) { this.tag = tag; this.children = []; }
+    append(...items) { this.children.push(...items); }
+    setAttribute() {}
+    all(tag) { return this.children.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.all(tag)]); }
+  }
+  const before = globalThis.document;
+  globalThis.document = { createElement: (tag) => new Node(tag) };
+  try {
+    const command = { program: 'cargo', args: ['test'], launched: true, exitCode: 0 };
+    const [note] = commandStep({ ...command, sandbox: LIMITED }).all('details');
+    assert.equal(note.children[0].textContent, 'The system kept its changes inside the project folder.');
+    assert.ok(!note.open);
+    assert.ok(note.all('dd').some((dd) => dd.textContent === '/home/me/app' && dd.className === 'mono'));
+    assert.equal(commandStep(command).all('details').length, 0);
+  } finally {
+    globalThis.document = before;
+  }
 });
 
 test('skill chips say how a skill came and whether it loaded', () => {

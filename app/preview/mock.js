@@ -805,7 +805,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         scope: { profile: 'coding', capability: 'write', folders: [root], canAlways: false, canChat: false, canTask: true, kind: 'change', rule: 'askOnce' } };
     const answered = (allow) => {
       if (useCommand) {
-        const command = { ...args, status: allow ? 'exited' : 'refused', launched: allow, ...(allow ? { exitCode: 0, durationMs: 4200, stderr: 'Finished', stdout: '' } : {}) };
+        const command = { ...args, status: allow ? 'exited' : 'refused', launched: allow, ...(allow ? { exitCode: 0, durationMs: 4200, stderr: 'Finished', stdout: '',
+          sandbox: { writesLimited: false, writable: [], ownFolders: [], skipped: [], gaps: [], alsoBlocked: [], redirected: [], readsLimited: false, network: 'settings', mechanism: null, reason: 'Windows has no safe way yet that also keeps common tools working.' } } : {}) };
         return { id: asking.id, tool: 'run_command', args, status: 'done', ok: allow, command, summary: allow ? 'Exited successfully' : 'Not run',
           output: allow ? 'exit code 0' : 'Refused: you chose Deny', permission };
       }

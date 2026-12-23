@@ -1,6 +1,7 @@
 import { el } from '../dom.js';
+import { sandboxFacts, sandboxLine } from './sandboxfmt.js';
 
-export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can access other files with your account’s permissions. Programs can use the network on Windows. Linux attempts to restrict network access, but some connections may still work.';
+export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can read any file your account can. On Windows they can also change other files and use the network. On Linux the system keeps their changes inside your workspace folders and blocks the network where it can. Each command’s details say what was limited.';
 
 /**
  * Review step 4: the ask for a trusted project that a model on another computer changed
@@ -76,6 +77,21 @@ export function commandFacts(command) {
   return rows;
 }
 
+/** What the system limited: one plain line, with the rest behind it. Null for older records. */
+function sandboxNote(sandbox) {
+  const line = sandboxLine(sandbox);
+  if (!line) return null;
+  const note = el('details', 'command-limits');
+  note.append(el('summary', null, line));
+  const facts = el('dl', 'ask-args');
+  for (const [label, lines, path] of sandboxFacts(sandbox)) {
+    facts.append(el('dt', null, label));
+    for (const text of lines) facts.append(el('dd', path ? 'mono' : null, text));
+  }
+  note.append(facts);
+  return note;
+}
+
 export function commandStep(command, summary, stepRecord = {}) {
   const step = el('details', 'command-step');
   step.append(el('summary', null, `${commandLine(command)} · ${summary || command?.status || 'Command'}`));
@@ -86,6 +102,8 @@ export function commandStep(command, summary, stepRecord = {}) {
   if (stepRecord.permission?.reason) facts.append(el('dt', null, 'Permission'), el('dd', null, stepRecord.permission.reason));
   if (stepRecord.suggestedBy) facts.append(el('dt', null, 'Suggested by text in'), el('dd', null, stepRecord.suggestedBy));
   step.append(facts);
+  const limits = sandboxNote(command?.sandbox);
+  if (limits) step.append(limits);
   if (command?.error) step.append(el('p', 'set-help', command.error));
   if (command?.truncated) step.append(el('p', 'set-help', 'Output reached the capture limit. The end is shown.'));
   if (command?.stdout || command?.stderr) {

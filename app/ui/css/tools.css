@@ -379,6 +379,10 @@
 .command-step > :not(summary) {
   margin-inline: var(--space-2, 8px);
 }
+.command-limits { margin-block: var(--s2); }
+.command-limits > summary { cursor: pointer; font-size: var(--t-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.command-limits > dl { margin: var(--s1) 0 0 var(--s3); }
+.command-limits dd { grid-column: 2; }
 .command-output {
   max-height: 18rem;
   overflow: auto;
