@@ -1559,12 +1559,18 @@ fn undo_step(
 /// Undoes step `step` of a task, or (`None`) every step not undone yet, newest first. Every
 /// step is checked before anything changes; for the whole task, nothing is undone unless every
 /// step can be. `folders` are the workspace folders now: a step outside them is refused.
-pub fn undo(
+///
+/// `kept_for` (S15) names the reason a step has to stay because another branch of the chat built
+/// on it; it is asked before the checks on the disk, which all still apply. With `dry_run`
+/// nothing changes and `undone` lists the steps that could be undone.
+pub fn undo_beside(
     store: &CheckpointStore,
     folders: &[String],
     chat: &str,
     task: &str,
     step: Option<u32>,
+    kept_for: &dyn Fn(&Step) -> Option<String>,
+    dry_run: bool,
 ) -> Result<UndoReport, String> {
     let Some(t) = store.task(task)? else {
         return Err(
@@ -1618,11 +1624,17 @@ pub fn undo(
     let mut report = UndoReport::default();
     let mut state = HashMap::new();
     for s in &targets {
-        if let Err(e) = check_step(folders, store, task, s, &mut state) {
+        if let Some(reason) = kept_for(s) {
+            report.refused.push((s.step, reason));
+        } else if let Err(e) = check_step(folders, store, task, s, &mut state) {
             report.refused.push((s.step, e));
         }
     }
     if !report.refused.is_empty() {
+        return Ok(report);
+    }
+    if dry_run {
+        report.undone = targets.iter().map(|s| s.step).collect();
         return Ok(report);
     }
     for s in &targets {
@@ -1636,6 +1648,32 @@ pub fn undo(
     }
     store.mark_undone(task, &report.undone)?;
     Ok(report)
+}
+
+/// [`undo_beside`] with no other branch.
+#[cfg(test)]
+pub fn undo(
+    store: &CheckpointStore,
+    folders: &[String],
+    chat: &str,
+    task: &str,
+    step: Option<u32>,
+) -> Result<UndoReport, String> {
+    undo_beside(store, folders, chat, task, step, &|_| None, false)
+}
+
+/// Whether two paths are the same, or one is a folder around the other (S15). Compared as
+/// text, the way the permission rules compare paths.
+pub fn paths_overlap(a: &str, b: &str) -> bool {
+    let parts = |p: &str| -> Vec<String> {
+        crate::dev::policy::fold_case(p)
+            .split(|c| c == '/' || (cfg!(windows) && c == '\\'))
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    a.iter().zip(&b).all(|(x, y)| x == y)
 }
 
 /// The arguments as kept with the reply: long text (a whole file's content) is cut, since the

@@ -70,6 +70,9 @@ pub struct Round {
     pub token_breakdown: Option<Value>,
     pub(super) retired: Vec<super::context::Retirement>,
     pub context_full: bool,
+    /// S15 (replay): how long the reply's text and thinking were when this request ended, in
+    /// JavaScript string units. `None` when the reply had only one request and no tool calls.
+    pub ended_at: Option<(usize, usize)>,
 }
 
 impl Round {
@@ -138,6 +141,10 @@ impl Round {
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
+        }
+        if let Some((text, thinking)) = self.ended_at {
+            v["textTo"] = json!(text);
+            v["thinkingTo"] = json!(thinking);
         }
         if let Some((delivery, answered)) = self.delivery {
             v["delivery"] = json!(delivery.id());

@@ -296,12 +296,15 @@ pub async fn chat_edit(
     .await
 }
 
+/// Answers a question again. `message_id` (S15) is the reply to replace, anywhere in the
+/// conversation shown; without it, the last one.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // one argument per field the page sends
 pub async fn chat_regenerate(
     state: State<'_, ChatState>,
     chat_id: String,
     model: String,
+    message_id: Option<String>,
     resend_files: Option<String>,
     keep_files: Option<bool>,
     resend_address: Option<String>,
@@ -315,7 +318,13 @@ pub async fn chat_regenerate(
             address: resend_address,
             files: resend_names,
         };
-        s.regenerate_resending(&chat_id, &model, &resend, sink(on_event))
+        s.try_again(
+            &chat_id,
+            message_id.as_deref(),
+            &model,
+            &resend,
+            sink(on_event),
+        )
     })
     .await
 }
@@ -350,6 +359,57 @@ pub async fn chat_version_switch(
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_version_switch", TASK, move |s| {
         s.switch_version(&chat_id, &message_id)
+    })
+    .await
+}
+
+/// S15: the chat's branch tree; with `full`, each row's messages too (the Markdown export).
+#[tauri::command]
+pub async fn chat_branches(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    full: Option<bool>,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branches", TASK, move |s| {
+        s.branches(&chat_id, full.unwrap_or(false))
+    })
+    .await
+}
+
+/// S15: shows the branch a message is in; answers as `chat_version_switch` does.
+#[tauri::command]
+pub async fn chat_branch_show(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branch_show", TASK, move |s| {
+        s.show_branch(&chat_id, &message_id)
+    })
+    .await
+}
+
+/// S15: files on disk that a branch not shown changed. Changes nothing.
+#[tauri::command]
+pub async fn chat_branch_files(
+    state: State<'_, ChatState>,
+    chat_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branch_files", TASK, move |s| {
+        s.branch_files(&chat_id)
+    })
+    .await
+}
+
+/// S15: one saved reply with its Undo records, for the replay timeline. Changes nothing.
+#[tauri::command]
+pub async fn chat_replay(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_replay", TASK, move |s| {
+        s.replay(&chat_id, &message_id)
     })
     .await
 }

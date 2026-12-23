@@ -8,7 +8,7 @@ use super::*;
 use crate::test_support::{
     FakeOllama, TempDir, chunk_line, done_line_for, end_chunks, json_reply, show_reply, stream_head,
 };
-use observatory_chats::{BRANCHES, local_v1, new_chat_id, new_message_id};
+use observatory_chats::{AssistantReply, BRANCHES, local_v1, new_chat_id, new_message_id};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -636,4 +636,123 @@ fn damaged_versions_are_set_aside_with_a_notice_and_editing_still_works() {
     let (other, _) = send(&svc, None, "Another");
     let other = other["chat"]["id"].as_str().unwrap().to_owned();
     assert!(svc.get(&other).unwrap().get("versionsNotice").is_none());
+}
+
+// ---- S15: Try again on any reply, and showing any branch --------------------------------------
+
+#[test]
+fn try_again_on_an_earlier_reply_keeps_everything_after_it_as_a_branch() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let (start, _) = send(&svc, None, "First question");
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    send(&svc, Some(&id), "Second question");
+    let before = stored(&svc, &id);
+    let first_reply = before.messages()[1].id().to_owned();
+    let (sink, rx) = channel();
+    let start = svc
+        .try_again(
+            &id,
+            Some(&first_reply),
+            "qwen3:8b",
+            &switch::Resend::default(),
+            sink,
+        )
+        .unwrap();
+    until_saved(&rx);
+    assert_eq!(start["replacedId"], json!(first_reply));
+    let chat = stored(&svc, &id);
+    assert_eq!(contents(&chat), ["First question", "Reply 3"]);
+    assert_eq!(
+        chat.branch_count(),
+        3,
+        "the old reply and the turn after it"
+    );
+    // Only the conversation shown is sent: the first question, nothing of the other branch.
+    let bodies = fake.chat_bodies();
+    let sent = bodies.last().unwrap()["messages"].to_string();
+    assert!(sent.contains("First question"));
+    for other in ["Second question", "Reply 1", "Reply 2"] {
+        assert!(!sent.contains(other), "{other} was sent: {sent}");
+    }
+    // The tree reaches the end of the other branch in one step, and nothing was lost.
+    let last = before.messages()[3].id().to_owned();
+    svc.show_branch(&id, &last).unwrap();
+    assert_eq!(contents(&stored(&svc, &id)), contents(&before));
+    // A question, a hidden reply or an unknown one can't be answered again.
+    for wrong in [
+        before.messages()[0].id().to_owned(),
+        ids_of(&chat)[1].clone(),
+        new_message_id(),
+    ] {
+        let refused = svc.try_again(
+            &id,
+            Some(&wrong),
+            "qwen3:8b",
+            &switch::Resend::default(),
+            Box::new(|_| {}),
+        );
+        assert_eq!(refused.unwrap_err(), REPLY_GONE);
+    }
+    assert_eq!(contents(&stored(&svc, &id)), contents(&before));
+}
+
+#[test]
+fn the_tree_names_each_branch_and_the_export_gets_its_messages() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let long = format!("A question {}", "that goes on ".repeat(20));
+    let (start, _) = send(&svc, None, &long);
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    let one = svc.branches(&id, false).unwrap();
+    assert_eq!(one["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(one["rows"][0]["messages"], 2);
+    let text = one["rows"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("A question that") && text.ends_with('…'));
+    assert!(text.chars().count() <= 81, "{text}");
+    regenerate(&svc, &id);
+    let rows = svc.branches(&id, false).unwrap()["rows"].clone();
+    let row = |i: usize, key: &str| rows[i][key].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(row(1, "text"), "Reply 1");
+    assert_eq!((row(1, "index"), row(1, "count")), (json!(1), json!(2)));
+    assert_eq!(
+        (row(1, "shown"), row(2, "shown")),
+        (json!(false), json!(true))
+    );
+    assert_eq!((row(2, "parent"), row(2, "depth")), (json!(0), json!(1)));
+    assert!(rows[1].get("content").is_none());
+    let full = svc.branches(&id, true).unwrap();
+    assert_eq!(full["rows"][1]["content"][0]["content"], "Reply 1");
+}
+
+/// A chat file as Observatory wrote it before this stage (S1a) opens, saves and branches
+/// without losing a byte of what it held.
+#[test]
+fn a_chat_from_an_older_build_branches_and_switches_back_losslessly() {
+    let fixture = include_str!("../fixtures/pre_s1a_chat.json");
+    let original = Chat::parse(fixture).unwrap();
+    assert!(original.get(BRANCHES).is_none());
+    assert!(original.versions().is_empty());
+    let text = original.to_json_string();
+    let mut chat = original.clone();
+    let last = chat.messages().last().unwrap().id().to_owned();
+    let at = chat.messages().len() - 1;
+    chat.fork_at(at).unwrap();
+    chat.messages_mut().push(Message::assistant(AssistantReply {
+        id: new_message_id(),
+        content: "Another answer".to_owned(),
+        created_at: observatory_chats::now_iso(),
+        ..AssistantReply::default()
+    }));
+    // Saved and read again with the version in it, then shown again.
+    let mut back = Chat::parse(&chat.to_json_string()).unwrap();
+    back.show_message(&last).unwrap();
+    assert_eq!(back.messages(), original.messages());
+    assert_eq!(back.branch_count(), 1);
+    // Without the added version it is the same file.
+    back.remove(BRANCHES);
+    assert_eq!(back.to_json_string(), text);
 }

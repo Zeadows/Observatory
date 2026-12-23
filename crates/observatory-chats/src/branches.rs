@@ -308,7 +308,7 @@ impl Chat {
 
     /// Every message's parent (`None` for a first message), shown or not. A message that is
     /// shown keeps its place in the conversation if a damaged file also lists it as hidden.
-    fn parents(&self) -> HashMap<String, Option<String>> {
+    pub fn parents(&self) -> HashMap<String, Option<String>> {
         let mut out = HashMap::new();
         if let Some(JsonValue::Array(list)) = self.get(BRANCHES) {
             for (parent, id) in list.iter().filter_map(entry_parts) {
