@@ -6,17 +6,18 @@
 //! - **Showing a branch** ([`ChatService::show_branch`], [`ChatService::switch_version`]) never
 //!   touches a file, and is refused while a reply is being written in the chat.
 //! - **Leaving a branch** ends what was allowed in the conversation: "Allow for this chat" and
-//!   Bypass. A branch whose last reply ran in a stricter mode gets that mode back; nothing here
-//!   ever makes a mode wider.
+//!   Bypass. A branch gets back the stricter mode or profile its last reply ran with (one written
+//!   without workspace tools is Chat Only again); nothing here ever makes either wider.
 //! - **Undo** ([`OtherChange`]): a change stays while a later change of another branch line
 //!   builds on the same path.
 //! - **Replay** ([`ChatService::replay`]) only reads: the saved reply and its Undo records.
 
 use super::{ChatService, NOT_FOUND, REPLY_GONE, check_chat_id, message_json, store_error};
-use crate::dev::checkpoints::Step;
+use crate::dev::checkpoints::{Step, Task};
 use crate::dev::edits;
 use crate::dev::tools::js_slice;
 use crate::permissions::mode::Mode;
+use crate::permissions::model::{Capability, ProfileId};
 use observatory_chats::{Chat, JsonValue, Message, is_valid_message_id};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -122,6 +123,58 @@ impl OtherChange {
     }
 }
 
+/// A reply that changed files, with its Undo record as read (`Ok(None)`: gone).
+struct RecordedReply {
+    id: String,
+    at: String,
+    changes: Vec<SavedChange>,
+    record: Result<Option<Task>, String>,
+}
+
+/// What a chat's replies changed, in every branch ([`ChatService::recorded`]). The messages and the
+/// Undo records are read once, however many replies are then asked about.
+pub(super) struct Recorded {
+    parents: HashMap<String, Option<String>>,
+    hidden: Vec<Message>,
+    replies: Vec<RecordedReply>,
+}
+
+impl Recorded {
+    /// The changes still on disk that replies *outside* the line of `message_id` made. Empty for
+    /// a reply the chat doesn't have (nothing says which branch it was in; the checks on the disk
+    /// still apply).
+    pub(super) fn other_changes(&self, message_id: &str) -> Vec<OtherChange> {
+        if self.replies.is_empty() || !self.parents.contains_key(message_id) {
+            return Vec::new();
+        }
+        let line = Chat::line_in(&self.parents, message_id);
+        let mut out = Vec::new();
+        for r in self.replies.iter().filter(|r| !line.contains(&r.id)) {
+            match &r.record {
+                Ok(Some(task)) => {
+                    out.extend(
+                        task.steps
+                            .iter()
+                            .filter(|s| !s.undone)
+                            .map(|s| OtherChange {
+                                at: s.at.clone(),
+                                paths: std::iter::once(&s.path).chain(&s.to).cloned().collect(),
+                                gone: false,
+                            }),
+                    );
+                }
+                // Without its record, what the saved reply says it changed still counts.
+                _ => out.extend(r.changes.iter().filter(|c| !c.undone).map(|c| OtherChange {
+                    at: r.at.clone(),
+                    paths: std::iter::once(&c.path).chain(&c.to).cloned().collect(),
+                    gone: true,
+                })),
+            }
+        }
+        out
+    }
+}
+
 impl ChatService {
     /// S6a: shows another version of a message (`message_id`, one of the ids in `versions`). The
     /// conversation shown from that point is kept as a version; nothing is deleted, and the
@@ -182,8 +235,9 @@ impl ChatService {
     }
 
     /// The conversation shown in `chat` just changed to another branch: ends "Allow for this chat"
-    /// and Bypass, and with `restore` (an existing branch is shown again) goes back to the mode
-    /// its last reply ran in when that one is stricter. Returns what ended, for the page.
+    /// and Bypass, and with `restore` (an existing branch is shown again) goes back to what its
+    /// last reply ran with ([`last_access`]) where that is stricter. Returns what ended, for the
+    /// page.
     /// Call it with the chat claimed, before anything runs in the new branch.
     pub(super) fn leave_branch(&self, chat: &Chat, restore: bool) -> Option<String> {
         let (approvals, bypass) = self.permissions.leave_branch(chat.id());
@@ -197,22 +251,38 @@ impl ChatService {
         if bypass {
             parts.push("Bypass permissions ended with the other version.".to_owned());
         }
-        if restore && let Some(mode) = last_mode(chat) {
+        if restore {
+            let (mode, tools) = last_access(chat);
             let mut lowered = false;
+            let mut chat_only = false;
             let saved = self.settings.update(|s| {
+                if !tools {
+                    let (profile, _) = self.permissions.profile_for(Some(chat.id()), s);
+                    chat_only = profile.grants_capability(Capability::Read)
+                        && self
+                            .permissions
+                            .lower_profile(Some(chat.id()), ProfileId::ChatOnly, s)
+                            .is_ok();
+                }
                 if mode.is_stricter_than(Mode::for_chat(s, chat.id())) {
                     mode.save_chat(s, chat.id());
                     lowered = true;
                 }
             });
+            if chat_only {
+                parts.push(
+                    "This version's last reply had no workspace tools, so the chat is Chat Only again."
+                        .to_owned(),
+                );
+            }
             if saved.is_err() {
                 parts.push(format!(
-                    "This version last ran in {} mode, but that could not be saved. Check the permission mode before you send.",
+                    "The permission mode should be {} in this version, but that could not be saved. Check the mode and what the model may use before you send.",
                     mode.label()
                 ));
             } else if lowered {
                 parts.push(format!(
-                    "The permission mode is {} again, as it was in this version.",
+                    "The permission mode is {} again, to match this version.",
                     mode.label()
                 ));
             }
@@ -274,50 +344,38 @@ impl ChatService {
         Ok(json!({ "rows": rows }))
     }
 
-    /// S15: the changes still on disk that replies *outside* the line of `message_id` made. Empty
-    /// for a reply the chat doesn't have (nothing says which branch it was in; the checks on the
-    /// disk still apply).
-    pub(super) fn other_changes(&self, chat: &Chat, message_id: &str) -> Vec<OtherChange> {
+    /// The chat's changes with their Undo records, each record read once.
+    pub(super) fn recorded(&self, chat: &Chat) -> Recorded {
         let hidden = chat.branch_messages();
-        let all = || chat.messages().iter().chain(&hidden);
-        if hidden.is_empty() || !all().any(|m| m.id() == message_id) {
-            return Vec::new();
+        let replies = if hidden.is_empty() {
+            Vec::new() // one line: nothing is outside it
+        } else {
+            chat.messages()
+                .iter()
+                .chain(&hidden)
+                .filter_map(|m| {
+                    let changes = saved_changes(m);
+                    (!changes.is_empty()).then(|| RecordedReply {
+                        id: m.id().to_owned(),
+                        at: m.created_at().to_owned(),
+                        changes,
+                        record: self.checkpoints.task(m.id()),
+                    })
+                })
+                .collect()
+        };
+        Recorded {
+            parents: chat.parents(),
+            hidden,
+            replies,
         }
-        let line = chat.same_line(message_id);
-        let mut out = Vec::new();
-        for m in all().filter(|m| !line.contains(m.id())) {
-            let changes = saved_changes(m);
-            if changes.is_empty() {
-                continue;
-            }
-            match self.checkpoints.task(m.id()) {
-                Ok(Some(task)) => out.extend(task.steps.into_iter().filter(|s| !s.undone).map(
-                    |s| OtherChange {
-                        at: s.at,
-                        paths: std::iter::once(s.path).chain(s.to).collect(),
-                        gone: false,
-                    },
-                )),
-                // Without its record, what the saved reply says it changed still counts.
-                _ => out.extend(
-                    changes
-                        .into_iter()
-                        .filter(|c| !c.undone)
-                        .map(|c| OtherChange {
-                            at: m.created_at().to_owned(),
-                            paths: std::iter::once(c.path).chain(c.to).collect(),
-                            gone: true,
-                        }),
-                ),
-            }
-        }
-        out
     }
 
     /// S15: what on disk may come from a branch that is not shown: `{ replies: [{ messageId,
-    /// question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands }`, the
-    /// newest reply first. `canUndo` is worked out without changing anything; `reason` says why
-    /// not. `commands` counts commands those branches ran, whose changes no Undo record covers.
+    /// question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands,
+    /// commandReplies }`, the newest reply first. `canUndo` is worked out without changing anything; `reason` says why
+    /// not. `commands` counts commands those branches ran, whose changes no Undo record covers, and
+    /// `commandReplies` are the replies that ran them.
     pub fn branch_files(&self, chat_id: &str) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         let chat = self
@@ -325,64 +383,81 @@ impl ChatService {
             .get(chat_id)
             .map_err(store_error)?
             .ok_or_else(|| NOT_FOUND.to_owned())?;
-        let hidden = chat.branch_messages();
-        let parents = chat.parents();
+        let recorded = self.recorded(&chat);
         let settings = self.settings.get().ok();
         let folders = self
             .permissions
             .state_for(Some(chat_id), settings.as_ref())
             .workspace;
+        let by_id: HashMap<&str, &RecordedReply> = recorded
+            .replies
+            .iter()
+            .map(|r| (r.id.as_str(), r))
+            .collect();
         let mut commands = 0;
-        let mut found: Vec<(&Message, Vec<Value>)> = Vec::new();
-        for m in &hidden {
-            commands += commands_run(m);
-            let changes = saved_changes(m);
-            if changes.is_empty() {
-                continue;
+        let mut command_replies: Vec<&str> = Vec::new();
+        let mut found: Vec<(&Message, &RecordedReply, Vec<Value>)> = Vec::new();
+        for m in &recorded.hidden {
+            let ran = commands_run(m);
+            if ran > 0 {
+                commands += ran;
+                command_replies.push(m.id());
             }
-            let files: Vec<Value> = match self.checkpoints.task(m.id()) {
+            let Some(reply) = by_id.get(m.id()).copied() else {
+                continue;
+            };
+            let files: Vec<Value> = match &reply.record {
                 Ok(Some(task)) => task
                     .steps
                     .iter()
                     .filter(|s| !s.undone)
                     .map(|s| json!({ "path": s.path, "to": s.to, "kind": s.kind.id() }))
                     .collect(),
-                _ => changes
+                _ => reply
+                    .changes
                     .iter()
                     .filter(|c| !c.undone)
                     .map(|c| json!({ "path": c.path, "to": c.to, "kind": c.kind }))
                     .collect(),
             };
             if !files.is_empty() {
-                found.push((m, files));
+                found.push((m, reply, files));
             }
         }
         found.sort_by(|a, b| b.0.created_at().cmp(a.0.created_at()));
         let more = found.len().saturating_sub(MAX_LISTED);
         found.truncate(MAX_LISTED);
+        let messages: HashMap<&str, &Message> = recorded
+            .hidden
+            .iter()
+            .chain(chat.messages())
+            .map(|m| (m.id(), m))
+            .collect();
         let replies: Vec<Value> = found
             .into_iter()
-            .map(|(m, files)| {
-                let others = self.other_changes(&chat, m.id());
-                let tried = edits::undo_beside(
-                    &self.checkpoints,
-                    &folders,
-                    chat_id,
-                    m.id(),
-                    None,
-                    &|s| others.iter().find_map(|o| o.keeps(s)),
-                    true,
-                );
+            .map(|(m, reply, files)| {
+                let others = recorded.other_changes(m.id());
+                let tried = reply.record.as_ref().map_err(Clone::clone).and_then(|t| {
+                    edits::undo_record(
+                        &self.checkpoints,
+                        &folders,
+                        chat_id,
+                        m.id(),
+                        t.as_ref(),
+                        None,
+                        &|s| others.iter().find_map(|o| o.keeps(s)),
+                        true,
+                    )
+                });
                 let reason = match tried {
                     Ok(report) => report.refused.into_iter().next().map(|(_, why)| why),
                     Err(e) => Some(e),
                 };
-                let question = parents
+                let question = recorded
+                    .parents
                     .get(m.id())
-                    .cloned()
-                    .flatten()
-                    .and_then(|id| chat.messages().iter().chain(&hidden).find(|q| q.id() == id))
-                    .map(preview);
+                    .and_then(|parent| messages.get(parent.as_deref()?))
+                    .map(|q| preview(q));
                 json!({
                     "messageId": m.id(),
                     "question": question,
@@ -393,7 +468,12 @@ impl ChatService {
                 })
             })
             .collect();
-        Ok(json!({ "replies": replies, "more": more, "commands": commands }))
+        Ok(json!({
+            "replies": replies,
+            "more": more,
+            "commands": commands,
+            "commandReplies": command_replies,
+        }))
     }
 
     /// S15: what replay needs of one reply, shown or not: `{ message, undo: { state, steps,
@@ -434,17 +514,24 @@ impl ChatService {
     }
 }
 
-/// The permission mode the last reply shown ran in, when it was an agent reply.
-fn last_mode(chat: &Chat) -> Option<Mode> {
-    chat.messages()
+/// What the last reply shown ran with: its permission mode, and whether it had workspace tools.
+/// Only that reply counts: an older one says nothing about how the conversation went on. A reply
+/// that doesn't name its mode counts as Manual. With no reply there is nothing to go back to
+/// but Manual, and no sign that the tools were off.
+fn last_access(chat: &Chat) -> (Mode, bool) {
+    let last = chat
+        .messages()
         .iter()
         .rev()
-        .find_map(|m| {
-            m.get("agent")?
-                .as_object()?
-                .get("mode")?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .and_then(|id| Mode::parse(&id))
+        .find(|m| m.role() == "assistant");
+    let Some(reply) = last else {
+        return (Mode::Manual, true);
+    };
+    let agent = reply.get("agent").and_then(JsonValue::as_object);
+    let mode = agent
+        .and_then(|a| a.get("mode")?.as_str().and_then(Mode::parse))
+        .unwrap_or(Mode::Manual);
+    let tools =
+        agent.is_some() || reply.get("mode").and_then(JsonValue::as_str) == Some("developer");
+    (mode, tools)
 }

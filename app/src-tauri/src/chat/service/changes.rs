@@ -481,7 +481,7 @@ impl ChatService {
             .permissions
             .state_for(Some(chat_id), settings.as_ref())
             .workspace;
-        let others = self.other_changes(&chat, message_id);
+        let others = self.recorded(&chat).other_changes(message_id);
         let report = edits::undo_beside(
             &self.checkpoints,
             &folders,

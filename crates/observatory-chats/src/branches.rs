@@ -327,7 +327,11 @@ impl Chat {
     /// every message that follows it in any branch. A message outside this set belongs to
     /// another branch (S15: the undo rule). Just the id itself when it isn't in the chat.
     pub fn same_line(&self, message_id: &str) -> HashSet<String> {
-        let parents = self.parents();
+        Self::line_in(&self.parents(), message_id)
+    }
+
+    /// [`Self::same_line`] with [`Self::parents`] already read, for asking about many messages.
+    pub fn line_in(parents: &HashMap<String, Option<String>>, message_id: &str) -> HashSet<String> {
         let mut line = HashSet::from([message_id.to_owned()]);
         let mut at = parents.get(message_id).cloned().flatten();
         while let Some(id) = at {
@@ -337,7 +341,7 @@ impl Chat {
             }
         }
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (id, parent) in &parents {
+        for (id, parent) in parents {
             if let Some(p) = parent {
                 children.entry(p).or_default().push(id);
             }

@@ -395,6 +395,9 @@ pub struct CheckpointStore {
     max_bytes: u64,
     max_tasks: usize,
     lock: Mutex<()>,
+    /// How many records [`Self::task`] has read (tests).
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 fn io_text(what: &str, e: &std::io::Error) -> String {
@@ -408,6 +411,8 @@ impl CheckpointStore {
             max_bytes: MAX_STORE_BYTES,
             max_tasks: MAX_TASKS,
             lock: Mutex::new(()),
+            #[cfg(test)]
+            reads: Default::default(),
         }
     }
 
@@ -417,6 +422,11 @@ impl CheckpointStore {
         self.max_bytes = max_bytes;
         self.max_tasks = max_tasks;
         self
+    }
+
+    #[cfg(test)]
+    pub fn records_read(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The store's folder (`<data>/checkpoints`).
@@ -440,6 +450,9 @@ impl CheckpointStore {
     /// The task, or `None` when nothing was recorded for it.
     pub fn task(&self, task: &str) -> Result<Option<Task>, String> {
         let _g = self.guard();
+        #[cfg(test)]
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.read_task(task)
     }
 

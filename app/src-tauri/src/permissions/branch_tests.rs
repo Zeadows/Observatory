@@ -140,7 +140,10 @@ fn switching_never_changes_a_file_and_the_hidden_changes_can_be_undone() {
     let (chat, q, first) = w.send(None, json!([edit_call("README.md", "4217", "1111")]));
     // One branch: nothing comes from another one.
     let none = w.svc.branch_files(&chat).unwrap();
-    assert_eq!(none, json!({ "replies": [], "more": 0, "commands": 0 }));
+    assert_eq!(
+        none,
+        json!({ "replies": [], "more": 0, "commands": 0, "commandReplies": [] })
+    );
     // The edited question changes another file. Both changes are on disk.
     let (_, second) = w.edit(&chat, &q, json!([edit_call("src/a.txt", "alpha", "omega")]));
     assert!(w.read("README.md").contains("1111"));
@@ -473,4 +476,105 @@ fn replay_gives_the_steps_in_order_with_where_each_request_ended() {
         "gone"
     );
     assert!(w.svc.replay(&chat, &q).is_err(), "a question has no replay");
+}
+
+/// Switching to a version whose last reply had no workspace tools takes them away again.
+#[test]
+fn a_chat_only_version_gets_neither_the_tools_nor_the_mode_of_the_other_one() {
+    use crate::permissions::model::ProfileId;
+    let w = World::new();
+    let engine = w.svc.permissions();
+    let settings = || w.svc.settings_store().get().unwrap();
+    let profile = |chat: &str| engine.profile_for(Some(chat), &settings()).0;
+    let widen = |chat: &str| {
+        engine.apply_raised_profile(Some(chat), ProfileId::Coding);
+        w.svc
+            .settings_store()
+            .update(|s| Mode::Auto.save_chat(s, chat))
+            .unwrap();
+    };
+    let (chat, _, agent) = w.send(None, json!([]));
+    assert_eq!(agent["agent"]["mode"], "accept-edits");
+    // The same line goes on in Chat Only: an older agent reply does not speak for it.
+    engine
+        .lower_profile(Some(&chat), ProfileId::ChatOnly, &settings())
+        .unwrap();
+    let (_, q2, plain) = w.send(Some(&chat), json!([]));
+    assert!(plain.get("agent").is_none(), "{plain}");
+    widen(&chat);
+    let (_, wide) = w.edit(&chat, &q2, json!([]));
+    assert_eq!(wide["agent"]["mode"], "auto");
+
+    let shown = w.svc.show_branch(&chat, id(&plain)).unwrap();
+    assert_eq!(profile(&chat), ProfileId::ChatOnly);
+    assert_eq!(engine.mode_for(Some(&chat), &settings()), Mode::Manual);
+    let note = shown["permissionsNote"].as_str().expect("a note");
+    assert!(note.contains("Chat Only"), "{note}");
+    // Going back to the version that had them never gives them back.
+    let back = w.svc.show_branch(&chat, id(&wide)).unwrap();
+    assert_eq!(profile(&chat), ProfileId::ChatOnly);
+    assert_eq!(engine.mode_for(Some(&chat), &settings()), Mode::Manual);
+    assert!(back.get("permissionsNote").is_none(), "{back}");
+    // A stricter mode than Manual stays.
+    w.svc
+        .settings_store()
+        .update(|s| Mode::Plan.save_chat(s, &chat))
+        .unwrap();
+    w.svc.show_branch(&chat, id(&plain)).unwrap();
+    assert_eq!(engine.mode_for(Some(&chat), &settings()), Mode::Plan);
+    // Try again and Edit continue what is shown, so they keep the profile it has.
+    widen(&chat);
+    w.edit(&chat, &q2, json!([]));
+    assert_eq!(profile(&chat), ProfileId::Coding);
+}
+
+#[test]
+fn the_files_check_reads_each_undo_record_once() {
+    let w = World::new();
+    let (chat, q, _) = w.send(None, json!([edit_call("README.md", "4217", "1000")]));
+    let mut at = q;
+    for n in 1..5 {
+        let (old, new) = (format!("{}", 999 + n), format!("{}", 1000 + n));
+        w.edit(&chat, &at, json!([edit_call("README.md", &old, &new)]));
+        at = q_now(&w, &chat);
+    }
+    let (store, _) = w.svc.recovery_stores();
+    let before = store.records_read();
+    let files = w.svc.branch_files(&chat).unwrap();
+    assert_eq!(files["replies"].as_array().unwrap().len(), 4);
+    assert!(
+        files["replies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["canUndo"] == false),
+        "{files}"
+    );
+    assert_eq!(store.records_read() - before, 5, "one read for each record");
+}
+
+#[test]
+fn commands_of_another_version_are_named_by_their_reply() {
+    let w = World::new();
+    let (chat, q, first) = w.send(None, json!([]));
+    w.svc
+        .store()
+        .update(&chat, |c| {
+            c.messages_mut()[1].set(
+                "lookups",
+                JsonValue::from(
+                    json!([{"id": "l", "tool": "run_command", "command": {"launched": true}}]),
+                ),
+            );
+            true
+        })
+        .unwrap();
+    assert_eq!(
+        w.svc.branch_files(&chat).unwrap()["commandReplies"],
+        json!([])
+    );
+    w.edit(&chat, &q, json!([]));
+    let files = w.svc.branch_files(&chat).unwrap();
+    assert_eq!(files["commands"], 1);
+    assert_eq!(files["commandReplies"], json!([first["id"]]));
 }

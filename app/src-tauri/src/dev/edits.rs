@@ -17,7 +17,7 @@
 //! Nothing here decides whether a call may run: the permission engine does, before [`apply`].
 
 use crate::chat::service::js_len;
-use crate::dev::checkpoints::{CheckpointStore, Step, StepKind, hash};
+use crate::dev::checkpoints::{CheckpointStore, Step, StepKind, Task, hash};
 use crate::dev::diff::{self, Diff};
 use crate::dev::fsops;
 use crate::dev::policy::{
@@ -1572,7 +1572,32 @@ pub fn undo_beside(
     kept_for: &dyn Fn(&Step) -> Option<String>,
     dry_run: bool,
 ) -> Result<UndoReport, String> {
-    let Some(t) = store.task(task)? else {
+    let t = store.task(task)?;
+    undo_record(
+        store,
+        folders,
+        chat,
+        task,
+        t.as_ref(),
+        step,
+        kept_for,
+        dry_run,
+    )
+}
+
+/// [`undo_beside`] with the reply's record (`t`) already read.
+#[allow(clippy::too_many_arguments)]
+pub fn undo_record(
+    store: &CheckpointStore,
+    folders: &[String],
+    chat: &str,
+    task: &str,
+    t: Option<&Task>,
+    step: Option<u32>,
+    kept_for: &dyn Fn(&Step) -> Option<String>,
+    dry_run: bool,
+) -> Result<UndoReport, String> {
+    let Some(t) = t else {
         return Err(
             "There is nothing to undo for this reply (its checkpoints are gone).".to_owned(),
         );
