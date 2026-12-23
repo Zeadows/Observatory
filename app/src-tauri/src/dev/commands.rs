@@ -2,6 +2,7 @@
 mod git_read;
 mod process;
 mod safety;
+pub mod sandbox;
 #[cfg(test)]
 mod tests;
 
@@ -310,6 +311,9 @@ pub struct Plan {
     target: PathBuf,
     pub args: Vec<String>,
     pub place: Allowed,
+    /// The workspace folders the command may change where the system can hold it to them
+    /// (`sandbox.rs`). Always read with `place.root`, which it starts in.
+    folders: Vec<PathBuf>,
     env: Vec<(&'static str, OsString)>,
 }
 
@@ -359,10 +363,18 @@ impl Plan {
             target,
             args: args_list,
             place,
+            folders: folders.iter().map(PathBuf::from).collect(),
             env,
         };
         safety::validate(&plan)?;
         Ok(plan)
+    }
+
+    /// The same command, held to the workspace as it is now: a folder that left while the
+    /// command waited for an answer is no longer one it may change.
+    pub fn within(mut self, folders: &[String]) -> Self {
+        self.folders = folders.iter().map(PathBuf::from).collect();
+        self
     }
 
     pub fn requires_approval(&self) -> bool {

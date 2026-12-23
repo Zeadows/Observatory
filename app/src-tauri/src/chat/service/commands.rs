@@ -299,7 +299,9 @@ impl ChatService {
                 .get()
                 .ok()
                 .map(|s| crate::permissions::mode::change_generation(&s));
-            verdict = decide(Some(&plan)).0;
+            let (fresh, workspace_now) = decide(Some(&plan));
+            verdict = fresh;
+            let plan = plan.within(&workspace_now);
             if answer == Some("once") && decided_at != answered_at {
                 answer = Some("revoked");
                 verdict.decision = Decision::Deny;
