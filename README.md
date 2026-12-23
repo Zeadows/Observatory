@@ -2,9 +2,37 @@
 
 **Your local AI, fully in view.**
 
-Observatory is a local-first AI workstation for Windows and Linux. It chats with the models in your own
-[Ollama](https://ollama.com) and shows what your PC is doing while they run. GPU telemetry is
-read-only.
+Observatory is a desktop app for running AI models on your own PC, for Windows and Linux. It
+chats and codes with the models in your own [Ollama](https://ollama.com), shows what your
+graphics card is doing while they work, and shows you exactly what was sent to the model and
+why. It is free, open source, and has no accounts and no cloud services.
+
+**What is different about it**
+
+- **It knows your PC.** It reads your graphics card and memory, tells you which models fit, and
+  suggests settings for them. A quick test measures each model's real speed on your machine.
+- **Nothing is hidden.** "What was sent" rebuilds the request behind every reply. Reply details
+  show speed and an estimate of the energy used.
+- **A coding agent you stay in charge of.** It asks before it changes files or runs programs,
+  five permission modes set how much it may do, and every file change can be undone.
+- **It gets out of the way of your games.** Game mode pauses agent work and frees graphics
+  memory when a game starts, then carries on afterwards.
+
+**This is a preview.** I built it for my own PC and a few friends are testing it. Expect rough
+edges, and please report what you find in Issues.
+
+## Get it
+
+1. Install [Ollama](https://ollama.com) (Observatory's setup can do this for you on Windows).
+2. Download the latest installer (Windows `.exe`) or package (Linux `.deb`) from
+   [Releases](https://github.com/Zeadows/Observatory-releases/releases/latest).
+3. Run it. The first start walks you through picking a model that fits your PC.
+
+The Windows installer isn't code-signed yet, so Windows may show "Windows protected your PC".
+Choose **More info**, then **Run anyway**. Each release lists SHA-256 checksums if you want to
+check the file first. There is no Mac build.
+
+## What leaves this PC
 
 By default chat goes only to Ollama on this PC (`127.0.0.1`). Observatory reaches anything else
 only in these cases:
