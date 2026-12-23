@@ -197,8 +197,9 @@ export class LiveReply {
     const changed = asks.map((l) => l.id).join() !== this.asks.map((l) => l.id).join();
     this.asks = asks;
     if (changed) this.onAsks?.();
-    setHidden(this.compaction, !turn.compactionNote);
-    setText(this.compaction, turn.compactionNote ?? '');
+    const notes = [turn.compactionNote, turn.pluginNote].filter(Boolean).join(' ');
+    setHidden(this.compaction, !notes);
+    setText(this.compaction, notes);
     const note = turn.compacting && !stopping ? 'Compacting older messages…' : liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
     const runningCommand = turn.lookups?.some((step) => step.tool === 'run_command' && step.status === 'running');
@@ -454,6 +455,8 @@ export class ChatView {
     // the workspace too large to map in full). The core sends it at most once per chat.
     if (typeof msg.compactionNote === 'string' && msg.compactionNote) el.append(div('set-help msg-context-note', msg.compactionNote));
     if (typeof msg.contextNote === 'string' && msg.contextNote) el.append(div('set-help msg-context-note', msg.contextNote));
+    // D20: a plug-in that did not start, or tools of it that changed.
+    if (typeof msg.pluginNote === 'string' && msg.pluginNote) el.append(div('set-help msg-context-note', msg.pluginNote));
     const agent = msg.agent;
     this.#replyFlow(el, msg);
     if (agent?.planReady && this.handlers.approvePlan) {

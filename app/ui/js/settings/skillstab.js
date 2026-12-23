@@ -7,7 +7,7 @@
 // the skill list is rebuilt only when the set of skills or groups changes.
 
 import { el, setText, setHidden } from '../dom.js';
-import { button, card, row, toggle, note, showNote, resetButton } from './ui.js';
+import { button, card, row, toggle, note, showNote, resetButton, formDialog, field, input, textarea } from './ui.js';
 import {
   groupSkills, skillsNotes, switchesChanged, auditLine, checkSkillForm, skillCountText, coreCountText,
   formatTokens, MAX_SKILL_CHARS, MAX_CORE_CHARS,
@@ -25,58 +25,6 @@ function textView(title, subtitle, text) {
   body.append(pre);
   dlg.showModal();
   close.focus();
-}
-
-/** A form dialog: fields above, a size line, an error line and Cancel / Save. */
-function formDialog(title, sub) {
-  const dlg = el('dialog', 'dialog form-dialog');
-  const form = el('form', 'dialog-box');
-  form.method = 'dialog';
-  form.noValidate = true;
-  form.append(el('h2', null, title));
-  if (sub) form.append(el('p', 'dialog-message', sub));
-  const fields = el('div', 'form-fields');
-  const count = el('p', 'set-help num form-count');
-  const error = el('p', 'set-note set-note-error');
-  error.hidden = true;
-  error.setAttribute('role', 'alert');
-  const actions = el('div', 'dialog-actions');
-  const cancel = button('Cancel');
-  const ok = el('button', 'btn btn-primary', 'Save');
-  ok.type = 'submit';
-  actions.append(cancel, ok);
-  form.append(fields, count, error, actions);
-  dlg.append(form);
-  cancel.addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => dlg.remove());
-  document.body.append(dlg);
-  return { dlg, form, fields, count, error, ok };
-}
-
-function field(parent, label, control, help) {
-  const f = el('label', 'dialog-field');
-  f.append(el('span', null, label), control);
-  if (help) f.append(el('span', 'set-help', help));
-  parent.append(f);
-  return control;
-}
-
-function input(value, maxLength) {
-  const i = document.createElement('input');
-  i.type = 'text';
-  i.value = value ?? '';
-  i.maxLength = maxLength;
-  i.spellcheck = false;
-  return i;
-}
-
-function textarea(value, maxLength, rows) {
-  const t = el('textarea', 'set-textarea mono');
-  t.value = value ?? '';
-  t.maxLength = maxLength;
-  t.rows = rows;
-  t.spellcheck = true;
-  return t;
 }
 
 /**

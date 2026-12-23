@@ -4,6 +4,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { card, row, toggle } from '../settings/ui.js';
 import { resetLine } from '../settings/resetrow.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
+import { buildPluginsTab } from '../settings/pluginstab.js';
 
 export function startLibrary(settings) {
   const page = $('.page[data-page="library"]');
@@ -12,14 +13,23 @@ export function startLibrary(settings) {
   heading.tabIndex = -1;
   page.append(heading);
   const skills = buildSkillsTab(page, settings);
+  const pluginsHeading = el('h2', 'set-card-title', 'Plug-ins');
+  pluginsHeading.id = 'library-plugins-title';
+  page.append(pluginsHeading);
+  const plugins = buildPluginsTab(page, settings);
   card(page, 'Knowledge', 'Coming later. Keep reference material here to use in your chats.');
   card(page, 'Characters', 'Coming later. Give a chat its own instructions and model preferences.');
   settings.onChange(skills.sync);
   return {
-    setActive(on) { if (on) skills.refresh(); },
+    setActive(on) {
+      if (on) skills.refresh();
+      plugins.setActive(on);
+    },
     actions: [
       { id: 'library:skills', label: 'Library: Skills', route: 'library', run: skills.focusSwitch },
       { id: 'library:skill-add', label: 'Library: Add a skill', route: 'library', run: skills.addSkill },
+      { id: 'library:plugins', label: 'Library: Plug-ins', route: 'library', run: plugins.focusFirst },
+      { id: 'library:plugin-add', label: 'Library: Add a plug-in', route: 'library', run: plugins.add },
     ],
   };
 }
