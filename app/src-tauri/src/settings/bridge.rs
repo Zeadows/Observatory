@@ -67,6 +67,21 @@ pub async fn remote_ollama_save(
     .await
 }
 
+/// Stage 7: the same for a server that speaks the OpenAI chat API.
+#[tauri::command]
+pub async fn compatible_server_save(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    config: Value,
+) -> Result<Value, String> {
+    off_main(state.service(), "compatible_server_save", TASK, move |s| {
+        use crate::permissions::confirm::{Confirmer, NativeConfirmer};
+        let confirmer = NativeConfirmer::new(app);
+        s.save_compatible_server(&config, |prompt| confirmer.confirm(prompt))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn settings_save_model(
     state: State<'_, SettingsState>,

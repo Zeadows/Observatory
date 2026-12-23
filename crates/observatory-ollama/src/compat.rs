@@ -39,6 +39,8 @@ pub struct CompatibleProvider {
     link: Link,
     /// The context used when the server does not say (the "Context length" setting).
     fallback_context: u64,
+    /// Overall timeout for one-shot calls.
+    timeout: Duration,
 }
 
 /// What llama-server's `/props` says about one model.
@@ -59,6 +61,7 @@ impl CompatibleProvider {
         let provider = Self {
             link: Link::loopback(&COMPATIBLE, addr)?,
             fallback_context,
+            timeout: CALL_TIMEOUT,
         };
         checked(&provider)?;
         Ok(provider)
@@ -76,13 +79,25 @@ impl CompatibleProvider {
                 transport: Some(Arc::new(transport)),
             },
             fallback_context,
+            timeout: CALL_TIMEOUT,
         }
+    }
+
+    pub fn with_fallback_context(mut self, context: u64) -> Self {
+        self.fallback_context = context;
+        self
+    }
+
+    /// Changes the timeout of one-shot calls (never of a reply).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn get(&self, path: &str, cancel: &CancelToken) -> Result<Value> {
         let (status, body) = self
             .link
-            .exchange("GET", path, None, CALL_TIMEOUT, cancel)?;
+            .exchange("GET", path, None, self.timeout, cancel)?;
         if !(200..300).contains(&status) {
             return Err(refusal(status, &body));
         }
@@ -317,7 +332,12 @@ impl InferenceProvider for CompatibleProvider {
     }
 
     /// The server's own context, else the setting. `num_ctx` is Ollama's and never counts.
-    fn context_limits(&self, details: &ModelDetails, _: &Map<String, Value>) -> ContextLimits {
+    fn context_limits_cancellable(
+        &self,
+        details: &ModelDetails,
+        _: &Map<String, Value>,
+        _: &CancelToken,
+    ) -> ContextLimits {
         let (effective, source) = match details.configured_context {
             Some(n) => (n, ContextSource::Server),
             None => (self.fallback_context, ContextSource::Setting),

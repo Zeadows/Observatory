@@ -152,11 +152,19 @@ pub trait InferenceProvider: std::fmt::Debug + Send + Sync {
         details: &ModelDetails,
         options: &Map<String, Value>,
     ) -> ContextLimits {
+        self.context_limits_cancellable(details, options, &CancelToken::new())
+    }
+    fn context_limits_cancellable(
+        &self,
+        details: &ModelDetails,
+        options: &Map<String, Value>,
+        cancel: &CancelToken,
+    ) -> ContextLimits {
         let first = effective_context(options, details, None);
         if first.source != ContextSource::Default {
             return first;
         }
-        let loaded = self.loaded_models().ok();
+        let loaded = self.loaded_models_cancellable(cancel).ok();
         effective_context(options, details, loaded.as_deref())
     }
     /// The neutral body for one turn.

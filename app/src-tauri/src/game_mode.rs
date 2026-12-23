@@ -2,6 +2,7 @@
 use observatory_chats::{JsonValue, Settings, SettingsStore};
 use observatory_ollama::{CancelToken, OllamaClient};
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, mpsc};
 use std::time::Duration;
 
@@ -99,12 +100,13 @@ fn file_name(image: &str) -> &str {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 /// Observatory itself, Ollama (whose model runs in `llama-server.exe`, so its own replies
-/// are the heaviest graphics use most PCs see) and Windows' own programs.
+/// are the heaviest graphics use most PCs see), other model servers and Windows' own programs.
 fn never_a_game(image: &str) -> bool {
     let path = image.to_ascii_lowercase().replace('/', "\\");
     let name = file_name(&path);
     name.starts_with("ollama")
         || name.starts_with("llama-")
+        || name.starts_with("koboldcpp")
         || path.contains("\\ollama\\")
         || name == "observatory-app.exe"
         || name == "observatory.exe"
@@ -183,6 +185,10 @@ pub struct Report {
     pub status: Status,
     /// What started the current episode, or the last one this session.
     pub trigger: Option<Trigger>,
+    /// A compatible server runs on this PC. Observatory can't unload its model, so
+    /// `unloaded` then means Ollama's models only, and the page says so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub server_kept: bool,
 }
 
 pub fn enabled(settings: &Settings, key: &str) -> bool {
@@ -215,16 +221,58 @@ struct Activity {
     status: Status,
     episode: u64,
     trigger: Option<Trigger>,
+    server_kept: bool,
 }
 
 #[derive(Default)]
 pub struct GameMode {
     activity: Mutex<Activity>,
     inference: RwLock<()>,
+    /// Replies now being written by a compatible server on this PC (see [`Self::serving`]).
+    serving: AtomicUsize,
     stop: Mutex<Option<mpsc::Sender<()>>>,
 }
 
+/// While this lives, a compatible server on this PC is writing a reply.
+pub struct Serving<'a>(&'a AtomicUsize);
+
+impl Drop for Serving<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl GameMode {
+    /// Held while a compatible server on this PC writes a reply. Its program can have any name
+    /// (often just `python.exe`), so its own heavy graphics use would look like a game and
+    /// pause the very replies causing it.
+    pub fn serving(&self) -> Serving<'_> {
+        self.serving.fetch_add(1, Ordering::SeqCst);
+        Serving(&self.serving)
+    }
+
+    /// Whether `trigger` may be that server's own work. A full-screen game always counts.
+    fn may_be_own_server(&self, trigger: &Trigger) -> bool {
+        trigger.reason == Reason::Graphics
+            && !self.status().active()
+            && self.serving.load(Ordering::SeqCst) > 0
+    }
+
+    /// Whether a compatible server on this PC keeps its model loaded through Game mode.
+    pub fn server_kept(&self) -> bool {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .server_kept
+    }
+
+    fn set_server_kept(&self, kept: bool) {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .server_kept = kept;
+    }
+
     pub fn status(&self) -> Status {
         self.activity
             .lock()
@@ -258,6 +306,7 @@ impl GameMode {
             let report = Report {
                 status: next,
                 trigger: activity.trigger.clone(),
+                server_kept: activity.server_kept,
             };
             drop(activity);
             emit(report);
@@ -359,8 +408,11 @@ impl GameMode {
                 loop {
                     let prefs = settings.get().unwrap_or_default();
                     let previous = game.status();
+                    game.set_server_kept(crate::remote_ollama::server_on_this_pc(&prefs));
                     let reading = if enabled(&prefs, ENABLED) {
-                        detector.read()
+                        detector
+                            .read()
+                            .map(|seen| seen.filter(|trigger| !game.may_be_own_server(trigger)))
                     } else {
                         None
                     };
@@ -620,6 +672,29 @@ mod tests {
         );
         assert_eq!(seen.borrow()[1].trigger, Some(trigger.clone()));
         assert_eq!(mode.trigger(), Some(trigger));
+    }
+
+    #[test]
+    fn a_server_of_ones_own_is_reported_as_kept_and_its_work_is_not_a_game() {
+        let mode = GameMode::default();
+        mode.set_server_kept(true);
+        let report = std::cell::RefCell::new(None);
+        mode.update(Status::Active, &|r| *report.borrow_mut() = Some(r));
+        let report = serde_json::to_value(report.borrow().as_ref().unwrap()).unwrap();
+        assert_eq!(report["server_kept"], true);
+        mode.update(Status::Ready, &|_| {});
+
+        let busy = game().unwrap();
+        assert!(!mode.may_be_own_server(&busy), "no reply is being written");
+        let serving = mode.serving();
+        assert!(mode.may_be_own_server(&busy));
+        assert!(!mode.may_be_own_server(&Trigger {
+            reason: Reason::FullScreen,
+            ..busy.clone()
+        }));
+        drop(serving);
+        assert!(!mode.may_be_own_server(&busy));
+        assert!(never_a_game(r"C:\Tools\koboldcpp-nocuda.exe"));
     }
 
     #[test]

@@ -344,19 +344,24 @@ impl ChatService {
             ),
         );
         let mut text = String::new();
-        let outcome = setup.destination().client().stream_chat_attempts(
+        let provider = setup.destination().provider();
+        let _serving = setup
+            .destination()
+            .is_server_here()
+            .then(|| self.game.serving());
+        let outcome = provider.chat_stream_attempts(
             cancel,
             &self.config,
-            || {
+            &mut || {
                 if !allowed() {
                     return Err(observatory_ollama::OllamaError::new(
                         observatory_ollama::ErrorKind::RequestRefused,
-                        "The Ollama connection or this chat's history choice changed, so nothing more was sent.",
+                        "The connection or this chat's history choice changed, so nothing more was sent.",
                     ));
                 }
-                Ok(serde_json::to_vec(&request).expect("JSON values always serialise"))
+                Ok(provider.wire_bytes(&request))
             },
-            |event| {
+            &mut |event| {
                 if let ChatEvent::TextDelta { text: t } = event {
                     text.push_str(&t);
                 }
@@ -442,7 +447,7 @@ impl ChatService {
         let guard = self.claim(chat_id)?;
         let (setup, limits) = self.resolve_model_cancellable(model, &guard.cancel)?;
         if setup.destination().remote {
-            return Err("Compact now requires Ollama on this computer.".into());
+            return Err("Compact now requires a model on this computer.".into());
         }
         let chat = self
             .store
@@ -477,7 +482,7 @@ impl ChatService {
         }
         if setup.destination().remote {
             return Err(
-                "Compact now and automatic compaction require Ollama on this computer.".into(),
+                "Compact now and automatic compaction require a model on this computer.".into(),
             );
         }
         // Local only (checked above): each attempt still needs local models turned on.

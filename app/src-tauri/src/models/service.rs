@@ -171,6 +171,15 @@ pub struct ModelLibrary {
     replies_running: ReplyCheck,
 }
 
+/// The models of the connections besides this PC's Ollama, as rows of the Models page.
+#[derive(Default)]
+struct Connected {
+    rows: Vec<Value>,
+    reachable: bool,
+    remote_error: Option<String>,
+    server_error: Option<String>,
+}
+
 impl ModelLibrary {
     pub fn new(client: OllamaClient, test_file: PathBuf) -> Self {
         Self {
@@ -470,49 +479,80 @@ impl ModelLibrary {
         PathBuf::from(bad)
     }
 
-    pub fn installed(&self) -> Result<Value, String> {
-        let config = self
-            .settings
-            .as_ref()
-            .and_then(|store| store.get().ok())
-            .and_then(|settings| crate::remote_ollama::Config::read(&settings));
-        let remote = self
-            .settings
-            .as_ref()
-            .zip(config.as_ref())
-            .map(|(store, config)| crate::remote_ollama::remote_catalog(store, config));
-        let other_reachable = remote.as_ref().is_some_and(Result::is_ok);
-        let mut remote_error = None;
-        let mut other = Vec::new();
-        match remote {
-            Some(Ok(models)) => other.extend(models.into_iter().map(|model| {
-                json!({
-                    "name": model.id, "displayName": model.info.name,
-                    "machine": model.machine, "remote": true, "sizeBytes": model.info.size,
-                    "quantization": model.info.quantization,
+    /// The other connections' models, asked at the same time.
+    fn connected(&self, settings: Option<&observatory_chats::Settings>) -> Connected {
+        use crate::remote_ollama::{Config, Kind, remote_catalog};
+        let mut out = Connected::default();
+        let Some((store, settings)) = self.settings.as_ref().zip(settings) else {
+            return out;
+        };
+        let listed = std::thread::scope(|scope| {
+            let asked = Kind::ALL.map(|kind| {
+                Config::of(kind, settings)
+                    .map(|config| scope.spawn(move || remote_catalog(store, &config)))
+            });
+            asked.map(|handle| {
+                handle.map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("Could not list models.".into()))
                 })
-            })),
-            Some(Err(err)) => remote_error = Some(err),
-            None => {}
+            })
+        });
+        for (kind, listed) in Kind::ALL.into_iter().zip(listed) {
+            match listed {
+                Some(Ok(models)) => {
+                    out.reachable = true;
+                    out.rows.extend(models.iter().map(|model| {
+                        json!({
+                            "name": model.id, "displayName": model.display_name(),
+                            "machine": model.machine, "remote": model.remote,
+                            "server": model.server, "sizeBytes": model.info.size,
+                            "quantization": model.info.quantization,
+                        })
+                    }));
+                }
+                Some(Err(err)) => match kind {
+                    Kind::Ollama => out.remote_error = Some(err),
+                    Kind::Compatible => out.server_error = Some(err),
+                },
+                None => {}
+            }
         }
+        out
+    }
+
+    pub fn installed(&self) -> Result<Value, String> {
+        let settings = self.settings.as_ref().and_then(|store| store.get().ok());
+        let config = settings
+            .as_ref()
+            .and_then(crate::remote_ollama::Config::read);
+        let connected = self.connected(settings.as_ref());
+        // Without this PC's own models: `local_error` says why, when there is a reason to give.
+        let without_local = |connected: Connected, local_error: Option<String>| {
+            let mut v = json!({
+                "reachable": connected.reachable, "models": connected.rows,
+                "remoteError": connected.remote_error, "serverError": connected.server_error,
+                "fit": self.fit_snapshot(None),
+            });
+            if let Some(error) = local_error {
+                v["localError"] = json!(error);
+            }
+            v
+        };
         if config.as_ref().is_some_and(|c| !c.includes_local()) {
-            return Ok(
-                json!({"reachable": other_reachable, "models": other, "remoteError": remote_error, "fit": self.fit_snapshot(None)}),
-            );
+            return Ok(without_local(connected, None));
         }
         let models = match self.models() {
             Ok(models) => models,
             Err(e) if e.kind == ErrorKind::NotRunning => {
-                return Ok(
-                    json!({"reachable": other_reachable, "models": other, "remoteError": remote_error, "fit": self.fit_snapshot(None)}),
-                );
+                return Ok(without_local(connected, None));
             }
-            Err(e) if config.is_some() => {
-                return Ok(json!({
-                    "reachable": other_reachable, "models": other, "remoteError": remote_error,
-                    "localError": e.message,
-                    "fit": self.fit_snapshot(None),
-                }));
+            Err(e)
+                if settings
+                    .as_ref()
+                    .is_some_and(crate::remote_ollama::any_connection) =>
+            {
+                return Ok(without_local(connected, Some(e.message)));
             }
             Err(e) => return Err(e.message),
         };
@@ -533,7 +573,7 @@ impl ModelLibrary {
                 })
             })
             .collect();
-        rows.extend(other);
+        rows.extend(connected.rows);
         let snapshot = self
             .fit
             .as_ref()
@@ -567,7 +607,8 @@ impl ModelLibrary {
         Ok(json!({
             "reachable": true,
             "models": rows,
-            "remoteError": remote_error,
+            "remoteError": connected.remote_error,
+            "serverError": connected.server_error,
             "testError": tests.err().map(StoreError::message),
             "fit": snapshot,
         }))
@@ -602,6 +643,7 @@ impl ModelLibrary {
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
+        crate::remote_ollama::server_refusal(name, "This model can't be deleted from here.")?;
         check_model_name(name)?;
         // Held to the end: a download of this model can't start until the delete is done.
         let _claim = self.claims.claim(name, ClaimKind::Delete)?;
@@ -763,6 +805,7 @@ impl ModelLibrary {
     ) -> Result<(Option<String>, TestResult), String> {
         let deadline = Instant::now() + TEST_TIME;
         let client = self.client.clone().with_timeout(Duration::from_secs(4));
+        crate::remote_ollama::server_refusal(name, "This model can't be tested from here.")?;
         check_model_name(name)?;
         if cancel.is_cancelled() {
             return Err("Model test cancelled.".into());

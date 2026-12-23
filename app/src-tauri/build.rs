@@ -49,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "settings_get",
     "settings_save",
     "remote_ollama_save",
+    "compatible_server_save",
     "settings_save_model",
     "models_details",
     "models_loaded",

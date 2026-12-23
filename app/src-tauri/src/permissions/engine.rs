@@ -339,7 +339,7 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         return verdict(
             Decision::Deny,
             "remoteWorkspace",
-            "This Ollama address has no approval for this workspace action.".into(),
+            "This model's computer has no approval for this workspace action.".into(),
             Some(cap),
         );
     }

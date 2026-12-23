@@ -48,8 +48,8 @@ use observatory_chats::{
     is_valid_chat_id, is_valid_message_id,
 };
 use observatory_ollama::{
-    CancelToken, ContextLimits, ContextSource, InferenceProvider, ModelDetails, OllamaClient,
-    OllamaProvider, StreamConfig, effective_context,
+    CancelToken, ContextLimits, InferenceProvider, ModelDetails, OllamaClient, OllamaProvider,
+    StreamConfig,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -166,6 +166,9 @@ pub struct ModelInfo {
     /// Whether the model runs on the other computer; `machine` is then its address, which is
     /// what a summary is bound to (H8).
     pub remote: bool,
+    /// Whether it belongs to a compatible server, on this PC or another computer (stage 7).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
     pub size_bytes: Option<u64>,
     pub family: Option<String>,
     pub parameter_size: Option<String>,
@@ -176,7 +179,8 @@ impl ModelInfo {
     /// A model from the list with the other computer in use, as the page gets it.
     pub fn listed(model: remote_ollama::ListedModel) -> Self {
         Self {
-            display_name: model.remote.then_some(model.info.name),
+            display_name: model.display_name().map(str::to_owned),
+            server: model.server,
             machine: Some(model.machine),
             remote: model.remote,
             name: model.id,
@@ -196,6 +200,9 @@ pub struct ModelsReply {
     pub models: Vec<ModelInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_error: Option<String>,
+    /// Why the compatible server's models are missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_error: Option<String>,
     pub error: Option<String>,
 }
 
@@ -253,20 +260,18 @@ impl RunningTurns {
     }
 }
 
-/// The effective context of a request: the `num_ctx` sent, else the model's own, else what is
-/// loaded (asked of Ollama only then), else Ollama's default.
+/// The effective context of a request. Ollama: the `num_ctx` sent, else the model's own, else
+/// what is loaded (asked of Ollama only then), else Ollama's default. A compatible server: what
+/// it reports, else the "Context length" setting.
 fn context_limits(
     destination: &remote_ollama::Destination,
     options: &serde_json::Map<String, Value>,
     wire_details: &ModelDetails,
     cancel: &CancelToken,
 ) -> ContextLimits {
-    let limits = effective_context(options, wire_details, None);
-    if limits.source != ContextSource::Default {
-        return limits;
-    }
-    let loaded = destination.client().loaded_models_cancellable(cancel).ok();
-    effective_context(options, wire_details, loaded.as_deref())
+    destination
+        .provider()
+        .context_limits_cancellable(wire_details, options, cancel)
 }
 
 /// A panic elsewhere never leaves the running-turn map half changed, so carry on.
@@ -688,7 +693,7 @@ impl ChatService {
     /// Installed local models. Never an error: when Ollama is off, `reachable` is false.
     pub fn models(&self) -> ModelsReply {
         if let Ok(settings) = self.settings.get()
-            && remote_ollama::Config::read(&settings).is_some()
+            && remote_ollama::any_connection(&settings)
         {
             let catalog = remote_ollama::catalog(&self.settings, &settings, &self.client);
             return ModelsReply {
@@ -697,6 +702,7 @@ impl ChatService {
                 models: catalog.models.into_iter().map(ModelInfo::listed).collect(),
                 error: catalog.error,
                 remote_error: catalog.remote_error,
+                server_error: catalog.server_error,
             };
         }
         let version = match self.provider.health() {
@@ -707,6 +713,7 @@ impl ChatService {
                     version: None,
                     models: Vec::new(),
                     remote_error: None,
+                    server_error: None,
                     error: Some(e.message),
                 };
             }
@@ -724,6 +731,7 @@ impl ChatService {
                     name: m.name,
                     machine: Some("This computer".to_owned()),
                     remote: false,
+                    server: false,
                     display_name: None,
                     size_bytes: m.size,
                     family: m.family,
@@ -733,6 +741,7 @@ impl ChatService {
                 .collect(),
             error,
             remote_error: None,
+            server_error: None,
         }
     }
 
@@ -980,7 +989,7 @@ impl ChatService {
             cancel,
         )?;
         let mut details = destination
-            .client()
+            .provider()
             .model_details_cancellable(remote_ollama::model_name(&model), cancel)
             .map_err(|e| e.message)?;
         let wire_details = details.clone();

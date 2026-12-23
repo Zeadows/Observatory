@@ -43,6 +43,9 @@ pub struct SampleDto {
     pub game_mode: crate::game_mode::Status,
     /// The program that started Game mode (this session's last one).
     pub game_trigger: Option<crate::game_mode::Trigger>,
+    /// A compatible server on this PC keeps its model loaded through Game mode.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub game_server_kept: bool,
 }
 
 /// GPU status and the first GPU's latest reading. Readings are `None` unless `state` is
@@ -107,6 +110,7 @@ impl SampleDto {
             gpu: GpuDto::new(s, gpu),
             game_mode: game.status(),
             game_trigger: game.trigger(),
+            game_server_kept: game.server_kept(),
         }
     }
 }
