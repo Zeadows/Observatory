@@ -56,7 +56,7 @@ export function typedConfirmDialog({ title, message, phrase, confirmLabel }) {
 /** Adds the card to the Data panel. `api.chatsDeleteAll(confirm)`. Returns { run, focus }. */
 export function buildChatData(panel, api) {
   const box = card(panel, 'Delete all chats',
-    'Moves every chat, with the files sent in it, into the trash, where it is kept for 30 days before it is deleted for good. Settings, skills and folders are kept.');
+    'Moves every chat, with the files sent in it, into the trash, where it is kept for 30 days before it is deleted for good. Settings, skills, folders and knowledge collections are kept.');
   const r = row(box, 'Delete all chats', 'You will be asked to type DELETE ALL.');
   const btn = button('Delete all chats…', 'btn btn-danger');
   r.control.append(btn);

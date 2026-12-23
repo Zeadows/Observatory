@@ -168,6 +168,38 @@ export function settingsApi(tauri) {
       ch.onmessage = onEvent;
       return invoke('models_pull', { name, expectedBytes: expectedBytes ?? null, requireDiskCheck, onProgress: ch });
     },
+    // ---- S16: knowledge collections (the contract's "Stage S16" section) ----
+    /** { collections: [{ id, name, state, reason, files, passages, bytes, … }], job }. */
+    knowledgeList: () => invoke('knowledge_list'),
+    /** One collection with its sources and each file's state now. */
+    knowledgeGet: (id) => invoke('knowledge_get', { id }),
+    /** { state: 'ready' | 'off' | 'cloud' | 'missing' | 'unreachable', model, note }. */
+    knowledgeEmbedding: () => invoke('knowledge_embedding'),
+    knowledgeCreate: (name) => invoke('knowledge_create', { name }),
+    knowledgeRename: (id, name) => invoke('knowledge_rename', { id, name }),
+    knowledgeDelete: (id) => invoke('knowledge_delete', { id }),
+    /** Resolves how many were deleted. */
+    knowledgeDeleteAll: () => invoke('knowledge_delete_all'),
+    /** Opens the system dialog (in Rust) for 'file' or 'folder', then indexes. Null: cancelled. */
+    knowledgeAdd: (id, kind, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('knowledge_add', { id, kind, onEvent: ch });
+    },
+    knowledgeRemoveSource: (id, source) => invoke('knowledge_remove_source', { id, source }),
+    /** Indexes one source, or every one (null): `all` files again, or only what changed. */
+    knowledgeIndex: (id, source, all, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('knowledge_index', { id, source: source ?? null, all, onEvent: ch });
+    },
+    /** { sources: [{ id, new, changed, missing, problem }] }; reads no file. */
+    knowledgeCheck: (id) => invoke('knowledge_check', { id }),
+    /** Resolves whether a job was running. */
+    knowledgeCancel: () => invoke('knowledge_cancel'),
+    /** The bytes (ArrayBuffer) of the PDF a job asked about, by its one-time id. */
+    knowledgePdfBytes: (id) => invoke('knowledge_pdf_bytes', { id }),
+    knowledgePdfText: (id, pdf, error) => invoke('knowledge_pdf_text', { id, pdf, error }),
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),
     // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----
