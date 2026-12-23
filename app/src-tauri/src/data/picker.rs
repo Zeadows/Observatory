@@ -26,6 +26,9 @@ pub enum Purpose {
     Backup,
     Restore,
     Export,
+    /// S16: files or a folder for a knowledge collection. They are only read, and checked by
+    /// the workspace lookups' own rules (`knowledge::index::new_source`), not `check_chosen`.
+    Knowledge,
 }
 
 impl Purpose {
@@ -34,6 +37,7 @@ impl Purpose {
             Self::Backup => "Choose where to save the backup",
             Self::Restore => "Choose the backup folder to restore (Observatory-backup-…)",
             Self::Export => "Choose where to save the export",
+            Self::Knowledge => "Choose a folder to add",
         }
     }
 }
@@ -52,6 +56,11 @@ pub trait FolderPicker: Send + Sync {
         _start: Option<&Path>,
     ) -> Option<PathBuf> {
         None
+    }
+
+    /// S16: asks for one or more files of any kind. Empty when cancelled.
+    fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
+        Vec::new()
     }
 }
 
@@ -99,6 +108,21 @@ impl<R: tauri::Runtime> FolderPicker for NativePicker<R> {
         }
         dialog.blocking_pick_file()?.into_path().ok()
     }
+
+    fn pick_files(&self, title: &str) -> Vec<PathBuf> {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = self.app.dialog().file().set_title(title);
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect()
+    }
 }
 
 /// A picker that is always cancelled (tests, and where no window can show a dialog).
@@ -138,6 +162,12 @@ impl FolderPicker for FixedPicker {
         _start: Option<&Path>,
     ) -> Option<PathBuf> {
         self.pick(Purpose::Restore, "", None)
+    }
+
+    fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
+        self.pick(Purpose::Knowledge, "", None)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -246,12 +276,13 @@ pub fn check_chosen(
         let allowed = match purpose {
             Purpose::Export => inside(exports),
             Purpose::Restore => inside(backups) && !same(&real, backups),
-            Purpose::Backup => false,
+            Purpose::Backup | Purpose::Knowledge => false,
         };
         if !allowed {
             return Err(match purpose {
                 Purpose::Backup => "That folder is inside Observatory's own data folder. Choose a folder elsewhere, ideally on another drive.",
                 Purpose::Restore => "That folder is inside Observatory's own data folder. Choose a backup folder (Observatory-backup-…) or one of the automatic backups.",
+                Purpose::Knowledge => "That folder is inside Observatory's own data folder. Choose a folder elsewhere.",
                 Purpose::Export => "That folder is inside Observatory's own data folder. Choose the exports folder or a folder elsewhere.",
             }
             .to_owned());

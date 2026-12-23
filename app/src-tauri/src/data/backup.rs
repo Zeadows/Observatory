@@ -67,6 +67,9 @@ pub struct Counts {
     pub uploads: u64,
     pub skills: u64,
     pub trash: u64,
+    /// S16: knowledge collections (older backups don't have the number).
+    #[serde(default)]
+    pub knowledge: u64,
     pub files: u64,
     pub bytes: u64,
 }
@@ -351,6 +354,9 @@ fn fill(
                     }
                     Store::Skills if f.rel.ends_with("SKILL.md") => counts.skills += 1,
                     Store::Trash if f.rel.ends_with("/entry.json") => counts.trash += 1,
+                    Store::Knowledge if f.rel.ends_with("/collection.json") => {
+                        counts.knowledge += 1;
+                    }
                     _ => {}
                 }
                 entries.push(entry);
@@ -426,6 +432,7 @@ fn size_cap(store: Store, rel: &str) -> u64 {
         Store::Uploads | Store::Trash => observatory_chats::MAX_UPLOAD_BYTES as u64 + 1024 * 1024,
         Store::Settings | Store::Manifest => 16 * 1024 * 1024,
         Store::Skills => 64 * 1024 * 1024,
+        Store::Knowledge => crate::knowledge::store::MAX_FILE_BYTES,
         Store::Chats => observatory_chats::MAX_CHAT_FILE_BYTES,
     }
 }

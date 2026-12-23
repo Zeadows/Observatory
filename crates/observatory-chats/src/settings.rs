@@ -605,7 +605,7 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 12] = [
 /// blocks in replies.
 /// S12b: which chips the message box shows (`chip…`, all on by default). The permission chip is
 /// not one of them: it always shows, so Developer mode can never be hidden.
-pub const INTERFACE_SWITCHES: [(&str, bool); 13] = [
+pub const INTERFACE_SWITCHES: [(&str, bool); 14] = [
     ("composerHint", true),
     ("monitorStrip", false),
     ("showLabs", true),
@@ -619,6 +619,7 @@ pub const INTERFACE_SWITCHES: [(&str, bool); 13] = [
     ("chipContext", true),
     ("chipModel", true),
     ("chipSideChat", true),
+    ("chipKnowledge", true),
 ];
 /// S12b: Observatory's own top-level key: the custom theme (token overrides), custom CSS, and
 /// the saved themes and profiles. Stored as the app's settings service checked it; the service

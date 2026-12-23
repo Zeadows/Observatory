@@ -9,10 +9,17 @@ use std::fs;
 use std::path::Path;
 
 fn stores(paths: &AppPaths) -> Stores {
+    let settings = Arc::new(SettingsStore::open(&paths.data).unwrap());
     Stores {
+        knowledge: Arc::new(crate::knowledge::KnowledgeService::new(
+            paths.knowledge.clone(),
+            Arc::clone(&settings),
+            observatory_ollama::OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap(),
+            Arc::default(),
+        )),
         chats: Arc::new(ChatStore::open(&paths.data).unwrap()),
         uploads: Arc::new(UploadStore::new(&paths.data)),
-        settings: Arc::new(SettingsStore::open(&paths.data).unwrap()),
+        settings,
         skills: Arc::new(SkillStore::new(paths.skills.clone())),
         audit: Arc::new(SkillAudit::new(paths)),
         trash: Arc::new(Trash::new(paths.trash.clone())),
