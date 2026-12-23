@@ -369,6 +369,15 @@ fn secrets_hidden_files_and_binaries_are_left_out_and_listed() {
     case.write("notes.md", "Dogs bark.");
     case.write(".env", "TOKEN=SECRET");
     case.write("passwords.txt", "SECRET");
+    // Hidden: by its attribute on Windows, by its name elsewhere.
+    let hidden = case.write(".draft.md", "SECRET");
+    if cfg!(windows) {
+        let set = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(&hidden)
+            .status();
+        assert!(set.unwrap().success());
+    }
     case.write("keys/server.pem", "SECRET");
     case.write("id_rsa", "SECRET");
     case.write("picture.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
@@ -389,6 +398,7 @@ fn secrets_hidden_files_and_binaries_are_left_out_and_listed() {
     for name in [
         ".env",
         "passwords.txt",
+        ".draft.md",
         "keys/server.pem",
         "id_rsa",
         "picture.png",
