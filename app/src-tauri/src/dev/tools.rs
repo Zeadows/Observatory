@@ -195,6 +195,11 @@ struct Entry {
 /// The entries of the folder `dir`, sorted by name, listed from the folder's own handle.
 /// `dir` must open as exactly itself (no link on the way, see [`open_exact`]).
 fn read_entries(dir: &Path) -> Result<Vec<Entry>, ToolError> {
+    read_entries_up_to(dir, usize::MAX)
+}
+
+/// [`read_entries`], reading not much more than `most` of them.
+fn read_entries_up_to(dir: &Path, most: usize) -> Result<Vec<Entry>, ToolError> {
     let opened = open_exact(dir)?;
     if !opened.dir {
         return Err(refused(format!(
@@ -202,7 +207,7 @@ fn read_entries(dir: &Path) -> Result<Vec<Entry>, ToolError> {
             dir.display()
         )));
     }
-    let mut out: Vec<Entry> = win_fs::list_dir(&opened)?
+    let mut out: Vec<Entry> = win_fs::list_dir_up_to(&opened, most)?
         .into_iter()
         .map(|info| Entry {
             full: dir.join(&info.name),
@@ -234,6 +239,8 @@ struct Walk {
     max_time: Duration,
     /// S16: what was left out and why, when the caller shows it (a knowledge folder).
     skipped: Option<Vec<(PathBuf, &'static str)>>,
+    /// S16: folders that could not be read, so nothing is known about what is in them.
+    unreadable: Vec<PathBuf>,
 }
 
 impl Walk {
@@ -249,6 +256,7 @@ impl Walk {
             max_entries: WALK_MAX_FILES,
             max_time: WALK_MAX_TIME,
             skipped: None,
+            unreadable: Vec::new(),
         }
     }
 
@@ -269,9 +277,20 @@ impl Iterator for Walk {
         loop {
             let Some(e) = self.pending.pop_front() else {
                 let dir = self.queue.pop_front()?;
-                match read_entries(&dir) {
+                // S16: one more than may still be looked at, so the walk stops at its limit
+                // without reading a huge folder to its end first.
+                let most = if self.skipped.is_some() {
+                    (self.max_entries + 1).saturating_sub(self.seen)
+                } else {
+                    usize::MAX
+                };
+                match read_entries_up_to(&dir, most) {
                     Ok(entries) => self.pending.extend(entries),
-                    Err(_) => self.skip(dir, "The folder could not be read"),
+                    Err(_) if self.skipped.is_some() => {
+                        self.unreadable.push(dir.clone());
+                        self.skip(dir, "The folder could not be read");
+                    }
+                    Err(_) => {}
                 }
                 continue;
             };
@@ -343,6 +362,8 @@ pub(super) fn context_files(
 pub(crate) struct FolderFiles {
     pub files: Vec<PathBuf>,
     pub skipped: Vec<(PathBuf, &'static str)>,
+    /// Folders that could not be read (also in `skipped`): what is in them is not known.
+    pub unreadable: Vec<PathBuf>,
     /// The walk stopped at a limit (or was cancelled) before it saw everything.
     pub partial: bool,
 }
@@ -354,7 +375,6 @@ pub(crate) fn folder_files(
     root: &Path,
     max_entries: usize,
     max_time: Duration,
-    max_files: usize,
     cancel: &CancelToken,
 ) -> FolderFiles {
     let mut walk = Walk::new(root.to_path_buf(), cancel);
@@ -366,8 +386,8 @@ pub(crate) fn folder_files(
     let mut partial = false;
     for entry in walk.by_ref() {
         match entry {
-            Walked::File { full, .. } if files.len() < max_files => files.push(full),
-            Walked::File { .. } | Walked::Stop => {
+            Walked::File { full, .. } => files.push(full),
+            Walked::Stop => {
                 partial = true;
                 break;
             }
@@ -376,6 +396,7 @@ pub(crate) fn folder_files(
     FolderFiles {
         files,
         skipped: walk.skipped.unwrap_or_default(),
+        unreadable: walk.unreadable,
         partial,
     }
 }

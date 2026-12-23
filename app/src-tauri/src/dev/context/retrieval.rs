@@ -5,8 +5,8 @@ use super::{Cache, MAX_WORKSPACES, Source, repository_map};
 use crate::chat::service::js_len;
 use crate::dev::tools::js_slice;
 use crate::retrieval::{
-    SEMANTIC_MIN, Unusable, check_setting, cosine, document_input, fused_scores, hash,
-    model_identity, pick_model, query_input, word_weight, words,
+    SEMANTIC_MIN, Unusable, check_setting, cosine, document_input, document_words, drop_filler,
+    fused_scores, hash, model_identity, pick_model, query_input, word_weight, words,
 };
 use observatory_chats::write_atomic;
 use observatory_ollama::{CancelToken, ModelSummary, OllamaClient};
@@ -39,7 +39,7 @@ pub(super) fn chunks(path: &str, text: &str) -> Vec<Chunk> {
         let text = std::mem::take(buf);
         if !text.trim().is_empty() {
             let key = hash(format!("{path}\0{line}\0{text}").as_bytes());
-            let terms = words(&text);
+            let terms = document_words(&text);
             chunks.push(Chunk {
                 key,
                 line,
@@ -95,6 +95,7 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
     ] {
         terms.remove(stop);
     }
+    drop_filler(&mut terms);
     let mut document_frequency = BTreeMap::<&str, usize>::new();
     for (file, _) in files {
         for chunk in &file.chunks {
@@ -106,7 +107,7 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
     let weight = |term: &str| word_weight(document_frequency.get(term).copied().unwrap_or(0));
     let mut matches = Vec::new();
     for &(file, workspace) in files {
-        let path = words(&file.label);
+        let path = document_words(&file.label);
         let path_weight = terms
             .intersection(&path)
             .map(|t| weight(t) * 2)
@@ -429,6 +430,8 @@ fn add_semantic(
 pub(crate) struct Prompt {
     pub map: String,
     pub excerpts: String,
+    /// Each excerpt's file and text, to say where a step's suggestion came from.
+    pub sources: Vec<(String, String)>,
     pub record: Value,
     /// A plain one-line note for the chat itself, at most once per chat for each reason:
     /// embedding search is unavailable, or the folder is too large to map completely.
@@ -462,6 +465,7 @@ pub(crate) fn workspace_prompt(
     let empty = |note: &str| Prompt {
         map: String::new(),
         excerpts: String::new(),
+        sources: Vec::new(),
         record: json!({"note": note, "budget": allowance}),
         chat_note: None,
     };
@@ -550,6 +554,7 @@ pub(crate) fn workspace_prompt(
     rank(&mut matches);
     let mut excerpts = String::new();
     let mut selected = Vec::new();
+    let mut sources = Vec::new();
     let mut per_file = BTreeMap::new();
     for m in matches {
         let count = per_file.entry(&m.file.path).or_insert(0);
@@ -578,6 +583,7 @@ pub(crate) fn workspace_prompt(
         excerpts.push_str(text);
         excerpts.push_str("\n\n");
         *count += 1;
+        sources.push((path.to_string(), text.to_owned()));
         selected.push(json!({"path": path, "firstLine": m.chunk.line, "lastLine": last_line.min(m.chunk.last_line),
             "chars": js_len(text), "keywordMatch": m.keyword > 0, "embeddingMatch": m.semantic.is_some_and(|s| s >= SEMANTIC_MIN)}));
     }
@@ -586,6 +592,7 @@ pub(crate) fn workspace_prompt(
             "mapChars": js_len(&map), "excerptChars": js_len(&excerpts), "excerpts": selected}),
         map,
         excerpts,
+        sources,
         chat_note,
     }
 }
@@ -643,6 +650,13 @@ mod tests {
         cache.invalidate(&[file.to_str().unwrap()]);
         assert!(prompt("apple").excerpts.is_empty());
         assert!(prompt("grape").excerpts.contains("route_grape"));
+        // A script without spaces: the words inside a sentence are found too (S16 review).
+        fs::write(&file, "// 灯台の手すりを塗り直す\npub fn paint() {}").unwrap();
+        cache.invalidate(&[file.to_str().unwrap()]);
+        let paint = prompt("手すりはどこで塗りますか");
+        assert!(paint.excerpts.contains("fn paint"), "{}", paint.excerpts);
+        assert_eq!(paint.sources[0].0, "router.rs");
+        assert!(prompt("明日の天気はどうですか").excerpts.is_empty());
     }
 
     #[test]

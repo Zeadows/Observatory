@@ -4,9 +4,11 @@
 use super::index::Embedding;
 use super::passages::Passage;
 use super::store::{Collection, Document};
-use crate::chat::service::js_len;
 use crate::dev::tools::js_slice;
-use crate::retrieval::{SEMANTIC_MIN, cosine, fused_scores, hash, query_input, word_weight, words};
+use crate::retrieval::{
+    SEMANTIC_MIN, cosine, cost, drop_filler, each_word, fit, fused_scores, hash, query_input,
+    word_weight, words,
+};
 use observatory_ollama::{CancelToken, OllamaClient};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -51,6 +53,7 @@ pub fn useful_words(text: &str) -> HashSet<String> {
     for stop in STOP_WORDS {
         found.remove(*stop);
     }
+    drop_filler(&mut found);
     found
 }
 
@@ -86,11 +89,15 @@ impl Hit<'_> {
     }
 }
 
-/// The text a keyword search looks at, split without copying it.
-fn tokens(lower: &str) -> impl Iterator<Item = &str> {
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 2)
+/// Which of the `wanted` words a text in lower case has, without copying it.
+fn matching<'w>(lower: &str, wanted: &'w HashSet<String>) -> HashSet<&'w str> {
+    let mut found = HashSet::new();
+    each_word(lower, true, |word| {
+        if let Some(word) = wanted.get(word) {
+            found.insert(word.as_str());
+        }
+    });
+    found
 }
 
 /// Every passage with its keyword score. A passage counts only when it (with its file's name
@@ -102,13 +109,9 @@ fn keyword_hits<'a>(files: &'a [Searchable], query: &str) -> Vec<Hit<'a>> {
     let mut found: Vec<(Hit<'a>, HashSet<&str>, HashSet<&str>)> = Vec::new();
     for file in files {
         let label = file.collection.files[file.row].label.to_lowercase();
-        let in_label: HashSet<&str> = tokens(&label)
-            .filter_map(|w| wanted.get(w).map(String::as_str))
-            .collect();
+        let in_label = matching(&label, &wanted);
         for (index, lower) in file.document.lower.iter().enumerate() {
-            let in_text: HashSet<&str> = tokens(lower)
-                .filter_map(|w| wanted.get(w).map(String::as_str))
-                .collect();
+            let in_text = matching(lower, &wanted);
             for word in &in_text {
                 *frequency.entry(word).or_default() += 1;
             }
@@ -201,11 +204,17 @@ pub fn text_hash(text: &str) -> String {
     hash(text.as_bytes())
 }
 
+/// How much may be sent: this many characters, at this many characters for a token.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    pub chars: usize,
+    pub per_token: f64,
+}
+
 /// What to search with and how much may be sent.
 pub struct Ask<'a> {
     pub query: &'a str,
-    /// The most characters of passages.
-    pub room: usize,
+    pub room: Room,
     pub embedding: &'a Embedding,
     pub cpu_only: bool,
 }
@@ -251,7 +260,10 @@ pub fn find(
         .collect();
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
 
-    let mut left = ask.room;
+    let Room {
+        chars: mut left,
+        per_token,
+    } = ask.room;
     let mut per_file: HashMap<(&str, usize), usize> = HashMap::new();
     let mut sent = HashSet::new();
     let mut passages = Vec::new();
@@ -262,11 +274,12 @@ pub fn find(
             .or_default();
         let passage = hit.passage();
         // The heading line of each passage costs room too.
-        let around = js_len(&row.label)
-            + js_len(&hit.file.collection.name)
-            + passage.heading.as_deref().map_or(0, js_len)
+        let size = |text: &str| cost(text, per_token);
+        let around = size(&row.label)
+            + size(&hit.file.collection.name)
+            + passage.heading.as_deref().map_or(0, size)
             + 40;
-        let chars = js_len(&passage.text);
+        let chars = size(&passage.text);
         let fits = chars + around <= left;
         // A passage is sent whole, unless even the best one is too long for the room.
         if *count >= PER_FILE || (!fits && !(passages.is_empty() && left > around + 200)) {
@@ -275,7 +288,7 @@ pub fn find(
         let text = if fits {
             passage.text.clone()
         } else {
-            js_slice(&passage.text, left - around)
+            fit(&passage.text, left - around, per_token).to_owned()
         };
         let digest = text_hash(&passage.text);
         // The same text in two files is sent once.
@@ -283,7 +296,7 @@ pub fn find(
             continue;
         }
         *count += 1;
-        left = left.saturating_sub(js_len(&text) + around);
+        left = left.saturating_sub(size(&text) + around);
         passages.push(json!({
             "collectionId": hit.file.collection.id,
             "collection": hit.file.collection.name,

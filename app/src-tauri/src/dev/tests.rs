@@ -504,6 +504,31 @@ fn developer_mode(svc: &ChatService, p: &Project, max_lookups: u64) {
         .unwrap();
 }
 
+/// S16 review: a folder with a huge number of files is not read to its end for a caller that
+/// looks at only some of them.
+#[test]
+fn a_bounded_listing_stops_reading_and_the_walk_says_it_is_partial() {
+    let root = TempDir::in_workspace();
+    for n in 0..1200 {
+        fs::write(root.0.join(format!("{n:04}{}.md", "x".repeat(110))), "").unwrap();
+    }
+    let opened = crate::dev::policy::open_exact(&root.0).ok().unwrap();
+    let some = crate::win_fs::list_dir_up_to(&opened, 10).unwrap().len();
+    assert!((10..1200).contains(&some), "{some}");
+    let walk = |most| {
+        crate::dev::tools::folder_files(
+            &root.0,
+            most,
+            Duration::from_secs(60),
+            &observatory_ollama::CancelToken::new(),
+        )
+    };
+    let part = walk(10);
+    assert_eq!((part.files.len(), part.partial), (10, true));
+    let all = walk(1200);
+    assert_eq!((all.files.len(), all.partial), (1200, false));
+}
+
 #[test]
 fn each_step_records_where_in_the_reply_text_it_happened() {
     let p = project();

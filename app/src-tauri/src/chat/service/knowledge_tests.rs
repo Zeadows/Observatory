@@ -277,9 +277,30 @@ fn a_model_on_another_computer_never_gets_passages() {
     assert_eq!(case.stored(&id).messages().len(), 2);
     assert!(remote.chat_bodies().is_empty());
 
-    // With knowledge off a new chat works there, and carries none of it.
-    case.send(None, "Hi", &model, &[]).unwrap();
+    // Turned off, the same chat may go on there once its history was allowed: the replies go,
+    // the passages that went with them never do.
+    case.svc.knowledge_set(&id, &[]).unwrap();
+    let asked = case.send(Some(&id), "Hi", &model, &[]).unwrap_err();
+    assert!(remote.chat_bodies().is_empty());
+    // The mark is `(historyChoice <message id> <connection id>)`.
+    let mark = asked.rsplit_once("(historyChoice ").expect(&asked).1;
+    let through = mark.split(' ').next().unwrap();
+    case.svc
+        .choose_history(&id, &model, "include", through)
+        .unwrap();
+    let (_, reply) = case.send(Some(&id), "And then?", &model, &[]).unwrap();
+    assert!(reply["request"].get("knowledge").is_none());
     let body = remote.chat_bodies()[0].to_string();
+    assert!(
+        body.contains(QUESTION) && body.contains("In spring."),
+        "{body}"
+    );
+    assert!(!body.contains("paints the railing every"), "{body}");
+    assert!(!body.to_lowercase().contains("passage"), "{body}");
+
+    // A new chat works there too, and carries none of it.
+    case.send(None, "Hi", &model, &[]).unwrap();
+    let body = remote.chat_bodies()[1].to_string();
     assert!(!body.contains("spring"), "{body}");
 }
 
@@ -363,4 +384,75 @@ fn a_deleted_collection_is_said_in_the_record_and_the_question_still_goes() {
             .len(),
         1
     );
+}
+
+#[test]
+fn after_older_messages_are_summarised_the_passages_are_searched_again() {
+    let case = case();
+    fs::write(
+        case.mine.0.join("long.md"),
+        "The lighthouse keeper paints the railing. ".repeat(300),
+    )
+    .unwrap();
+    case.svc
+        .knowledge()
+        .index(
+            &case.collection,
+            None,
+            crate::knowledge::index::Mode::Changed,
+            &mut |_| {},
+        )
+        .unwrap();
+    case.svc
+        .settings
+        .update(|s| {
+            s.set(
+                "perModel",
+                json!({"qwen3:8b": {"options": {"num_ctx": 4096, "num_predict": 2048}}}),
+            );
+        })
+        .unwrap();
+    let chat = case.svc.store().create("qwen3:8b").unwrap();
+    let id = chat.id().to_owned();
+    case.svc
+        .store()
+        .update(&id, |c| {
+            for text in ["Earlier talk. ".repeat(500), "Two".into(), "Three".into()] {
+                c.messages_mut().push(Message::user(&text, Vec::new()));
+                c.messages_mut()
+                    .push(Message::assistant(observatory_chats::AssistantReply {
+                        id: observatory_chats::new_message_id(),
+                        content: "Noted.".into(),
+                        ..Default::default()
+                    }));
+            }
+            true
+        })
+        .unwrap();
+    case.svc.knowledge_set(&id, &case.ids()).unwrap();
+    let embeds = case.embeds();
+    let (_, reply) = case.send(Some(&id), QUESTION, "qwen3:8b", &[]).unwrap();
+    assert_eq!(
+        reply["request"]["compaction"]["automatic"], true,
+        "{}",
+        reply["request"]["estimate"]
+    );
+    let searches = case.embeds() - embeds;
+    assert_eq!(searches, 2, "before the summary, and again with the room");
+    let record = &reply["request"]["knowledge"];
+    assert!(record["budget"].as_u64().unwrap() >= 2500, "{record}");
+    let bodies = case.fake.chat_bodies();
+    let messages = bodies.last().unwrap()["messages"].as_array().unwrap();
+    let passages: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["content"].as_str().unwrap().contains("Passages found"))
+        .collect();
+    assert_eq!(passages.len(), 1, "the first search's message is replaced");
+    assert_eq!(passages[0]["content"], record["message"]);
+    assert_eq!(messages.last().unwrap(), passages[0]);
+    let rebuilt = case
+        .svc
+        .request_body(&id, reply["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rebuilt["exact"], true, "{}", rebuilt["notes"]);
 }

@@ -6,10 +6,11 @@
 
 use super::checks::{check_chat_id, store_error};
 use super::turn::TurnRun;
-use super::{ChatService, NOT_FOUND};
+use super::{ChatService, NOT_FOUND, js_len};
 use crate::chat::context::{self, ContextPolicy};
-use crate::knowledge::search::LEAST_ROOM;
+use crate::knowledge::search::{LEAST_ROOM, Room};
 use crate::knowledge::{KnowledgeService, limits, service as collections};
+use crate::retrieval::cost;
 use crate::settings::service::Setup;
 use observatory_chats::{Chat, JsonValue, is_valid_message_id};
 use observatory_ollama::{CancelToken, ContextLimits, Delivery};
@@ -21,7 +22,7 @@ pub(super) const KEY: &str = "knowledge";
 /// The context assumed when nothing says how big it is, and characters per token when a
 /// budget must not be too big (as the workspace budget has it).
 const DEFAULT_CONTEXT: u64 = 8192;
-const SAFE_CHARS_PER_TOKEN: u64 = 3;
+const SAFE_CHARS_PER_TOKEN: f64 = 3.0;
 
 /// The collections a chat may search (empty: knowledge is off).
 pub(super) fn chosen(chat: &Chat) -> Vec<String> {
@@ -59,12 +60,25 @@ pub(super) fn check_local(setup: &Setup, ids: &[String]) -> Result<(), String> {
 }
 
 /// The most characters of passages one question may carry: the setting, and never more than
-/// half of what the context has left after the prompt so far and a third for the reply.
+/// half of what the context has left after the prompt so far and a third for the reply. A chat
+/// in a script with about a token for each character measures few characters per token, so its
+/// context holds as few.
 fn room(setup: &Setup, prompt_chars: usize, chars_per_token: f64) -> usize {
     let wanted = limits::read(&setup.settings).answer_tokens as f64 * chars_per_token;
-    let context = setup.context_limit.unwrap_or(DEFAULT_CONTEXT) * SAFE_CHARS_PER_TOKEN;
-    let left = (context - context / 3).saturating_sub(prompt_chars as u64) / 2;
-    (wanted as usize).min(usize::try_from(left).unwrap_or(usize::MAX))
+    let context = setup.context_limit.unwrap_or(DEFAULT_CONTEXT) as f64
+        * chars_per_token.min(SAFE_CHARS_PER_TOKEN);
+    let left = (context * 2.0 / 3.0 - prompt_chars as f64).max(0.0) / 2.0;
+    wanted.min(left) as usize
+}
+
+/// [`room`] for a reply's first request. The newest question may be in a script that takes more
+/// tokens than its length says, and nothing has measured it yet.
+fn room_now(run: &TurnRun, question: &str, per_token: f64) -> Room {
+    let extra = cost(question, per_token).saturating_sub(js_len(question));
+    Room {
+        chars: room(&run.setup, run.base_chars + extra, per_token),
+        per_token,
+    }
 }
 
 /// Adds the most the passages may cost to the meter's estimate.
@@ -112,7 +126,7 @@ impl ChatService {
             &ids,
             question,
             previous,
-            room(&run.setup, run.base_chars, per_token),
+            room_now(run, question, per_token),
             &run.setup.settings,
             cancel,
         );
@@ -132,7 +146,8 @@ impl ChatService {
             return;
         };
         let per_token = context::calibration(chat).chars_per_token;
-        let now = room(&run.setup, run.base_chars, per_token);
+        let question = chat.messages().iter().rfind(|m| m.role() == "user");
+        let now = room_now(run, question.map_or("", |m| m.content()), per_token).chars;
         if now >= LEAST_ROOM && now as u64 >= had.saturating_mul(2) {
             self.add_knowledge(run, chat, cancel);
         }

@@ -87,17 +87,46 @@ pub struct Source {
     pub kind: SourceKind,
     pub path: String,
     pub added_at: String,
-    /// Items inside a folder that were left out, and why (the first [`SKIPPED_LISTED`]).
+    /// Items inside a folder that the rules left out, and why (the first [`SKIPPED_LISTED`]).
     #[serde(default)]
     pub skipped: Vec<Skipped>,
     #[serde(default)]
     pub skipped_total: usize,
+    /// Every file that was opened and is not a document, so it is not "new" at each check.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
     /// Why only part of the folder was looked at, when that is so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<String>,
     /// Why the source itself could not be used the last time (gone, or not allowed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+}
+
+impl Source {
+    /// What the page lists as skipped, and how many there are in all.
+    pub fn all_skipped(&self) -> (Vec<Skipped>, usize) {
+        let shown = self
+            .skipped
+            .iter()
+            .cloned()
+            .chain(self.left_out.iter().map(|f| Skipped {
+                path: f.path.clone(),
+                reason: f.reason.clone(),
+            }))
+            .take(SKIPPED_LISTED)
+            .collect();
+        (shown, self.skipped_total + self.left_out.len())
+    }
+}
+
+/// A file inside a folder that was looked into and is not a document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub path: String,
+    pub reason: String,
+    pub bytes: u64,
+    pub modified: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

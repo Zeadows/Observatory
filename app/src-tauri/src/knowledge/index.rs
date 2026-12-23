@@ -5,10 +5,12 @@
 use super::limits::Limits;
 use super::passages::{Kind, Passage, cut};
 use super::store::{
-    Collection, FileRow, FileState, KnowledgeStore, SKIPPED_LISTED, Skipped, Source, SourceKind,
+    Collection, FileRow, FileState, KnowledgeStore, LeftOut, SKIPPED_LISTED, Skipped, Source,
+    SourceKind,
 };
 use crate::dev::policy::{
-    OpenFail, check_file_to_read, check_folder_to_allow, check_handle, key, open_exact,
+    OpenFail, check_file_to_read, check_folder_to_allow, check_handle, check_path_text, is_within,
+    key, norm, open_exact,
 };
 use crate::dev::tools::{fmt_size, folder_files, looks_binary, read_capped};
 use crate::game_mode::GameMode;
@@ -37,6 +39,34 @@ const HEAD_BYTES: u64 = 8 * 1024;
 /// Passages embedded in one request.
 const BATCH: usize = 16;
 const EMBED_TIMEOUT: Duration = Duration::from_secs(120);
+/// Files that are never documents by their name's ending, so a folder of photos is not opened
+/// file by file. Anything else is judged by its first bytes.
+const NOT_DOCUMENTS: &[(&str, &[&str])] = &[
+    (
+        "A picture",
+        &[
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic", "heif",
+            "avif", "psd",
+        ],
+    ),
+    (
+        "A sound or video file",
+        &[
+            "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "wma", "mp4", "m4v", "mkv", "mov",
+            "avi", "webm", "wmv",
+        ],
+    ),
+    (
+        "An archive or disk image",
+        &[
+            "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "zst", "tar", "cab", "iso",
+        ],
+    ),
+    ("A program", &["exe", "dll", "msi"]),
+];
+/// Said when a folder inside a source could not be opened.
+const UNREADABLE: &str =
+    "Some folders in it could not be read. What was indexed from them before is still used.";
 /// Rows waiting to be saved together, at most this many or this long.
 const SAVE_ROWS: usize = 25;
 const SAVE_AFTER: Duration = Duration::from_secs(2);
@@ -238,12 +268,48 @@ struct Found {
 }
 
 /// What a source holds on disk now.
+#[derive(Default)]
 struct Listed {
     files: Vec<Found>,
     skipped: Vec<Skipped>,
-    partial: Option<String>,
+    /// Folders in it (as labels; empty: the source itself) that could not be read.
+    unreadable: Vec<String>,
+    /// The walk ended early, so a file that is not in `files` may still be there.
+    stopped: bool,
     /// The source itself can't be used.
     problem: Option<String>,
+}
+
+impl Listed {
+    /// Whether nothing is known about the file `label`: it was not seen, but it was not looked
+    /// for either.
+    fn unknown(&self, label: &str) -> bool {
+        self.stopped
+            || self.unreadable.iter().any(|dir| {
+                dir.is_empty()
+                    || label
+                        .strip_prefix(dir.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+    }
+
+    /// Why only part of the source was looked at.
+    fn partial(&self) -> Option<String> {
+        if self.stopped {
+            Some("The folder is too big to look through completely, so only part of it is used. Add its subfolders separately.".to_owned())
+        } else {
+            (!self.unreadable.is_empty()).then(|| UNREADABLE.to_owned())
+        }
+    }
+}
+
+/// Why a file is left out by its name alone.
+fn not_a_document(path: &Path) -> Option<&'static str> {
+    let ending = path.extension()?.to_string_lossy().to_lowercase();
+    NOT_DOCUMENTS
+        .iter()
+        .find(|(_, endings)| endings.contains(&ending.as_str()))
+        .map(|(reason, _)| *reason)
 }
 
 fn label_of(root: &Path, path: &Path) -> String {
@@ -253,38 +319,31 @@ fn label_of(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Lists a source again by the rules it was added by. `room` is how many files may still be
-/// added to the collection.
-fn list_source(source: &Source, room: usize, limit: usize, cancel: &CancelToken) -> Listed {
-    let mut out = Listed {
-        files: Vec::new(),
-        skipped: Vec::new(),
-        partial: None,
-        problem: None,
-    };
+/// Lists a source again by the rules it was added by.
+fn list_source(source: &Source, cancel: &CancelToken) -> Listed {
+    let mut out = Listed::default();
     match source.kind {
         SourceKind::File => match check_file_to_read(Path::new(&source.path)) {
-            Ok((path, root)) if room > 0 => {
+            Ok((path, root)) => {
                 let label = path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 out.files.push(Found { path, root, label });
             }
-            Ok(_) => out.problem = Some(files_full(limit)),
             Err(e) => out.problem = Some(e),
         },
-        SourceKind::Folder => match check_folder_to_allow(&source.path) {
+        SourceKind::Folder => match check_path_text(Path::new(&source.path))
+            .and_then(|_| check_folder_to_allow(&source.path))
+        {
             Ok(real) => {
                 let root = PathBuf::from(real);
-                let walked = folder_files(&root, WALK_ENTRIES, WALK_TIME, room, cancel);
-                let full = walked.partial && walked.files.len() >= room;
-                out.partial = (walked.partial && !cancel.is_cancelled()).then(|| {
-                    if full {
-                        files_full(limit)
-                    } else {
-                        "The folder is too big to look through completely, so only part of it is used. Add its subfolders separately.".to_owned()
-                    }
-                });
+                let walked = folder_files(&root, WALK_ENTRIES, WALK_TIME, cancel);
+                out.stopped = walked.partial;
+                out.unreadable = walked
+                    .unreadable
+                    .iter()
+                    .map(|dir| label_of(&root, dir))
+                    .collect();
                 out.skipped = walked
                     .skipped
                     .into_iter()
@@ -293,15 +352,21 @@ fn list_source(source: &Source, room: usize, limit: usize, cancel: &CancelToken)
                         reason: reason.to_owned(),
                     })
                     .collect();
-                out.files = walked
-                    .files
-                    .into_iter()
-                    .map(|path| Found {
-                        label: label_of(&root, &path),
-                        root: root.clone(),
-                        path,
-                    })
-                    .collect();
+                for path in walked.files {
+                    let label = label_of(&root, &path);
+                    if let Some(reason) = not_a_document(&path) {
+                        out.skipped.push(Skipped {
+                            path: label,
+                            reason: reason.to_owned(),
+                        });
+                    } else {
+                        out.files.push(Found {
+                            label,
+                            root: root.clone(),
+                            path,
+                        });
+                    }
+                }
             }
             Err(e) => out.problem = Some(e),
         },
@@ -339,12 +404,25 @@ pub enum OnDisk {
     Same,
     Changed,
     Missing,
+    /// Its stored path is not one that may be looked at (it leads to the network, say).
+    Unchecked,
 }
 
-pub fn on_disk(path: &Path, row: &FileRow) -> OnDisk {
+/// How a row's file compares with the disk. `root` is its source's path when that passed
+/// [`check_path_text`]; without it, or for a name that leads out of it, nothing is touched.
+pub fn stored_on_disk(c: &Collection, row: &FileRow, root: Option<&Path>) -> OnDisk {
+    match root.zip(c.path_of(row)) {
+        Some((root, path)) if is_within(&norm(&path), root) => {
+            on_disk(&path, row.bytes, row.modified)
+        }
+        _ => OnDisk::Unchecked,
+    }
+}
+
+fn on_disk(path: &Path, bytes: u64, modified: u64) -> OnDisk {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() && !crate::win_fs::is_link(&m) => {
-            if m.len() == row.bytes && modified_of(&m) == row.modified {
+            if m.len() == bytes && modified_of(&m) == modified {
                 OnDisk::Same
             } else {
                 OnDisk::Changed
@@ -367,34 +445,46 @@ pub fn check_source(
         .filter(|f| f.source == source.id)
         .map(|f| (f.label.as_str(), f))
         .collect();
-    let others = c.files.len() - rows.len();
-    let listed = list_source(
-        source,
-        limits.files.saturating_sub(others),
-        limits.files,
-        cancel,
-    );
-    // A file left out as a picture or another binary has no row; it is not new each time.
-    let left_out: HashSet<&str> = source.skipped.iter().map(|s| s.path.as_str()).collect();
+    let listed = list_source(source, cancel);
+    // A file that was left out has no row; it is not new each time.
+    let left_out: HashMap<&str, &LeftOut> = source
+        .left_out
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
     let mut changes = Changes {
-        problem: listed.problem,
+        problem: listed.problem.clone(),
         ..Changes::default()
     };
     let mut seen = HashSet::new();
     for file in &listed.files {
         seen.insert(file.label.as_str());
-        match rows.get(file.label.as_str()) {
-            None if left_out.contains(file.label.as_str()) => {}
-            None => changes.new += 1,
-            Some(row) => match on_disk(&file.path, row) {
-                OnDisk::Same => {}
-                OnDisk::Changed => changes.changed += 1,
-                OnDisk::Missing => changes.missing += 1,
+        let label = file.label.as_str();
+        let disk = match (rows.get(label), left_out.get(label)) {
+            (Some(row), _) => on_disk(&file.path, row.bytes, row.modified),
+            // It may be a document now: worth reading again, and nothing is lost if it is gone.
+            (None, Some(f)) => match on_disk(&file.path, f.bytes, f.modified) {
+                OnDisk::Changed => OnDisk::Changed,
+                _ => OnDisk::Same,
             },
+            (None, None) => {
+                changes.new += 1;
+                continue;
+            }
+        };
+        match disk {
+            OnDisk::Changed => changes.changed += 1,
+            OnDisk::Missing => changes.missing += 1,
+            OnDisk::Same | OnDisk::Unchecked => {}
         }
     }
-    if listed.partial.is_none() {
-        changes.missing += rows.keys().filter(|l| !seen.contains(*l)).count();
+    // Files over the limit stay out, which the collection says; they are not news each time.
+    changes.new = changes.new.min(limits.files.saturating_sub(c.files.len()));
+    if listed.problem.is_none() {
+        changes.missing += rows
+            .keys()
+            .filter(|l| !seen.contains(*l) && !listed.unknown(l))
+            .count();
     }
     changes
 }
@@ -508,8 +598,8 @@ pub struct Job<'a> {
 /// What became of one file.
 enum Outcome {
     Row(Box<FileRow>),
-    /// Left out of the collection, with the reason.
-    LeftOut(&'static str),
+    /// Left out of the collection, with the reason and the file's size and time.
+    LeftOut(&'static str, u64, u64),
 }
 
 impl Job<'_> {
@@ -539,17 +629,13 @@ impl Job<'_> {
         };
         (self.sink)(json!({ "type": "scanning" }));
         let mut work = Vec::new();
-        let mut rows = c.files.len();
         for source in &sources {
-            let own = c.files.iter().filter(|f| f.source == source.id).count();
-            let room = self.limits.files.saturating_sub(rows - own);
-            let listed = list_source(source, room, self.limits.files, self.cancel);
+            let listed = list_source(source, self.cancel);
             if self.cancel.is_cancelled() {
                 summary.cancelled = true;
                 return Ok(summary);
             }
             summary.skipped += listed.skipped.len();
-            rows = rows - own + listed.files.len();
             summary.removed += self.save_listing(id, source, &listed)?;
             work.extend(
                 listed
@@ -563,25 +649,55 @@ impl Job<'_> {
             .iter()
             .map(|f| ((f.source.clone(), f.label.clone()), f.clone()))
             .collect();
-        let mut passages: usize = self.store.get(id)?.passages();
+        let known: HashMap<(String, String), LeftOut> = c
+            .sources
+            .iter()
+            .flat_map(|s| {
+                s.left_out
+                    .iter()
+                    .map(|f| ((s.id.clone(), f.path.clone()), f.clone()))
+            })
+            .collect();
+        let now = self.store.get(id)?;
+        let mut passages: usize = now.passages();
+        let mut held = now.files.len();
+        drop(now);
+        let mut full: HashSet<String> = HashSet::new();
         let total = work.len();
         let mut done: Vec<FileRow> = Vec::new();
-        let mut left_out: Vec<(String, Skipped)> = Vec::new();
+        let mut left_out: Vec<(String, LeftOut)> = Vec::new();
         let mut saved_at = Instant::now();
         for (n, (source, kind, file)) in work.into_iter().enumerate() {
             if !self.wait() {
                 summary.cancelled = true;
                 break;
             }
+            let at = (source.clone(), file.label.clone());
+            let old = before.get(&at);
+            if mode == Mode::Changed
+                && old.is_none()
+                && known
+                    .get(&at)
+                    .is_some_and(|f| on_disk(&file.path, f.bytes, f.modified) == OnDisk::Same)
+            {
+                summary.skipped += 1;
+                continue;
+            }
+            // Only documents count, so this is known one file at a time. The files already in
+            // the collection are still kept up to date.
+            if old.is_none() && held >= self.limits.files {
+                full.insert(source);
+                continue;
+            }
             (self.sink)(json!({
                 "type": "file", "done": n, "total": total, "label": file.label,
             }));
-            let old = before.get(&(source.clone(), file.label.clone()));
             if mode == Mode::Changed && old.is_some_and(|o| self.unchanged(&file, o)) {
                 summary.unchanged += 1;
                 continue;
             }
-            let others = passages - old.map_or(0, |o| o.passages);
+            // A question may have found the old ones lost meanwhile, so they may be gone already.
+            let others = passages.saturating_sub(old.map_or(0, |o| o.passages));
             let Some(outcome) = self.file(id, &source, &file, old, others) else {
                 summary.cancelled = true;
                 break;
@@ -590,6 +706,7 @@ impl Job<'_> {
             match outcome {
                 Outcome::Row(row) => {
                     passages += row.passages;
+                    held += usize::from(old.is_none());
                     match row.state {
                         FileState::Indexed => summary.indexed += 1,
                         FileState::NoText => summary.no_text += 1,
@@ -597,8 +714,9 @@ impl Job<'_> {
                     }
                     done.push(*row);
                 }
-                Outcome::LeftOut(reason) if kind == SourceKind::File => {
+                Outcome::LeftOut(reason, ..) if kind == SourceKind::File => {
                     summary.failed += 1;
+                    held += usize::from(old.is_none());
                     done.push(blank_row(
                         &source,
                         &file,
@@ -607,23 +725,27 @@ impl Job<'_> {
                         Some(reason.into()),
                     ));
                 }
-                Outcome::LeftOut(reason) => {
+                Outcome::LeftOut(reason, bytes, modified) => {
                     summary.skipped += 1;
+                    held = held.saturating_sub(usize::from(old.is_some()));
                     left_out.push((
                         source,
-                        Skipped {
+                        LeftOut {
                             path: file.label,
                             reason: reason.to_owned(),
+                            bytes,
+                            modified,
                         },
                     ));
                 }
             }
-            if done.len() + left_out.len() >= SAVE_ROWS || saved_at.elapsed() >= SAVE_AFTER {
+            if done.len() >= SAVE_ROWS || saved_at.elapsed() >= SAVE_AFTER {
                 self.save_rows(id, &mut done, &mut left_out)?;
                 saved_at = Instant::now();
             }
         }
         self.save_rows(id, &mut done, &mut left_out)?;
+        self.say_full(id, &full)?;
         if summary.note.is_none() {
             summary.note = self.embedding.problem();
         }
@@ -648,11 +770,35 @@ impl Job<'_> {
         vectors
             && old.state != FileState::Failed
             && old.modified != 0
-            && on_disk(&file.path, old) == OnDisk::Same
+            && on_disk(&file.path, old.bytes, old.modified) == OnDisk::Same
+    }
+
+    /// Says on each source in `full` that some of its files did not fit in the collection.
+    fn say_full(&self, id: &str, full: &HashSet<String>) -> Result<(), String> {
+        if full.is_empty() {
+            return Ok(());
+        }
+        let text = files_full(self.limits.files);
+        self.store.update(id, |c| {
+            for s in c.sources.iter_mut().filter(|s| full.contains(&s.id)) {
+                match s.kind {
+                    SourceKind::File => s.problem = Some(text.clone()),
+                    SourceKind::Folder => {
+                        s.partial = Some(match s.partial.take() {
+                            Some(other) => format!("{text} {other}"),
+                            None => text.clone(),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Records what a source holds now, and drops the rows of files that are gone. Returns how
-    /// many went. A source that can't be used keeps its rows: they still work.
+    /// many went. A source that can't be used keeps its rows: they still work. So does a file
+    /// in a folder that could not be read just now.
     fn save_listing(&self, id: &str, source: &Source, listed: &Listed) -> Result<usize, String> {
         let present: HashSet<&str> = listed.files.iter().map(|f| f.label.as_str()).collect();
         let mut removed = 0;
@@ -664,7 +810,7 @@ impl Job<'_> {
             if listed.problem.is_some() {
                 return Ok(());
             }
-            s.partial.clone_from(&listed.partial);
+            s.partial = listed.partial();
             s.skipped_total = listed.skipped.len();
             s.skipped = listed
                 .skipped
@@ -672,12 +818,11 @@ impl Job<'_> {
                 .take(SKIPPED_LISTED)
                 .cloned()
                 .collect();
-            if listed.partial.is_none() {
-                let before = c.files.len();
-                c.files
-                    .retain(|f| f.source != source.id || present.contains(f.label.as_str()));
-                removed = before - c.files.len();
-            }
+            let keep = |label: &str| present.contains(label) || listed.unknown(label);
+            s.left_out.retain(|f| keep(&f.path));
+            let before = c.files.len();
+            c.files.retain(|f| f.source != source.id || keep(&f.label));
+            removed = before - c.files.len();
             Ok(())
         })?;
         Ok(removed)
@@ -687,16 +832,17 @@ impl Job<'_> {
         &self,
         id: &str,
         done: &mut Vec<FileRow>,
-        left_out: &mut Vec<(String, Skipped)>,
+        left_out: &mut Vec<(String, LeftOut)>,
     ) -> Result<(), String> {
         if done.is_empty() && left_out.is_empty() {
             return Ok(());
         }
         self.store.update(id, |c| {
             for row in done.drain(..) {
-                if c.source(&row.source).is_none() {
+                let Some(s) = c.sources.iter_mut().find(|s| s.id == row.source) else {
                     continue;
-                }
+                };
+                s.left_out.retain(|f| f.path != row.label);
                 match c
                     .files
                     .iter_mut()
@@ -710,9 +856,9 @@ impl Job<'_> {
                 c.files
                     .retain(|f| f.source != source || f.label != item.path);
                 if let Some(s) = c.sources.iter_mut().find(|s| s.id == source) {
-                    s.skipped_total += 1;
-                    if s.skipped.len() < SKIPPED_LISTED {
-                        s.skipped.push(item);
+                    match s.left_out.iter_mut().find(|f| f.path == item.path) {
+                        Some(old) => *old = item,
+                        None => s.left_out.push(item),
                     }
                 }
             }
@@ -760,7 +906,9 @@ impl Job<'_> {
         drop(opened);
         row.hash = digest;
         let (text, kind) = match content {
-            Content::NotText(why) => return Some(Outcome::LeftOut(why)),
+            Content::NotText(why) => {
+                return Some(Outcome::LeftOut(why, row.bytes, row.modified));
+            }
             Content::Text(text) => (text, Kind::of_name(&file.label)),
             Content::Pdf(bytes) => {
                 match self.pdfs.read(bytes, &file.label, self.cancel, self.sink)? {
@@ -802,6 +950,23 @@ impl Job<'_> {
             _ => None,
         };
         let vectors = model.as_deref().zip(vectors.as_deref());
+        // The same text without a working model: what is there finds it by meaning too.
+        if vectors.is_none()
+            && let Some(o) = old
+            && o.model.is_some()
+            && o.hash == row.hash
+            && o.data
+                .as_deref()
+                .is_some_and(|data| self.store.document(id, data).is_ok())
+        {
+            return Some(Outcome::Row(Box::new(FileRow {
+                bytes: row.bytes,
+                modified: row.modified,
+                state: FileState::Indexed,
+                reason: None,
+                ..o.clone()
+            })));
+        }
         match self.store.write_passages(id, &passages, vectors) {
             Ok(data) => {
                 row.model = vectors.map(|(model, _)| model.to_owned());
@@ -936,6 +1101,7 @@ pub fn new_source(c: &Collection, path: &Path, kind: SourceKind) -> Result<Sourc
         added_at: now_iso(),
         skipped: Vec::new(),
         skipped_total: 0,
+        left_out: Vec::new(),
         partial: None,
         problem: None,
     })

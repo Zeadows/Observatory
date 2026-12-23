@@ -341,6 +341,7 @@ impl ChatService {
             estimated_tokens: None,
             knowledge_message: None,
             context_message: None,
+            context_sources: Vec::new(),
             context_note: None,
             compaction_note: None,
             failed_compaction: None,
@@ -435,6 +436,7 @@ impl ChatService {
             prompt.record["sentChars"] = json!(js_len(&message));
             prompt.record["message"] = json!(message);
             run.context_message = Some(message);
+            run.context_sources = prompt.sources;
         }
         run.record.workspace_context = Some(prompt.record);
         run.context_note = prompt.chat_note;
@@ -1739,7 +1741,7 @@ impl ChatService {
                     continue;
                 }
                 if name == commands::NAME && offered.contains(name) {
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut outcome = self.command_call(
                         &run,
                         (args, original),
@@ -1787,7 +1789,7 @@ impl ChatService {
                 }
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut whole_path = None;
                     let outcome = self.change_call(
                         &run,
@@ -2943,6 +2945,8 @@ pub(super) struct TurnRun {
     /// H5: the workspace context message sent after the newest user message (None when
     /// there is none, or after a read grant was revoked mid-reply).
     pub(super) context_message: Option<String>,
+    /// The excerpts in it: each file and its text.
+    context_sources: Vec<(String, String)>,
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
@@ -2954,6 +2958,26 @@ pub(super) struct TurnRun {
 }
 
 impl TurnRun {
+    /// The texts sent with the question that are not the user's own words, each with what it
+    /// is from: knowledge passages, then workspace excerpts.
+    fn sent_texts(&self) -> Vec<(String, String)> {
+        let text = |p: &Value, key: &str| p[key].as_str().unwrap_or_default().to_owned();
+        let mut out: Vec<(String, String)> = self
+            .record
+            .knowledge
+            .iter()
+            .flat_map(|k| k["passages"].as_array().into_iter().flatten())
+            .map(|p| {
+                let from = format!("{} › {}", text(p, "collection"), text(p, "file"));
+                (from, text(p, "text"))
+            })
+            .collect();
+        if self.context_message.is_some() {
+            out.extend(self.context_sources.iter().cloned());
+        }
+        out
+    }
+
     fn prompt_chars(&self) -> usize {
         [&self.knowledge_message, &self.context_message]
             .into_iter()

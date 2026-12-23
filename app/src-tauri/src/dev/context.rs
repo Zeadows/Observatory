@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 mod retrieval;
-use crate::retrieval::words;
 pub(crate) use crate::retrieval::{EMBEDDING_CPU_KEY, EMBEDDING_KEY, embedding_setting};
+use crate::retrieval::{document_words, drop_filler, words};
 pub(crate) use retrieval::{Query, workspace_prompt};
 
 const MAX_WORKSPACES: usize = 8;
@@ -440,12 +440,13 @@ pub(super) fn repository_map(
     budget: usize,
     qualified: bool,
 ) -> String {
-    let query = words(query);
+    let mut query = words(query);
+    drop_filler(&mut query);
     let mut ranked: Vec<_> = files
         .iter()
         .map(|source| {
-            let mut terms = words(&source.label);
-            terms.extend(source.symbols.iter().flat_map(|name| words(name)));
+            let mut terms = document_words(&source.label);
+            terms.extend(source.symbols.iter().flat_map(|name| document_words(name)));
             (terms.intersection(&query).count(), source)
         })
         .collect();

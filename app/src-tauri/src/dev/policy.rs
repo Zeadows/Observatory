@@ -555,23 +555,7 @@ pub fn check_folder_to_allow(input: &str) -> Result<String, String> {
 /// its folder is not allowed. Returns its real path and the top of its drive, which
 /// [`check_handle`] takes as the root.
 pub(crate) fn check_file_to_read(path: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let raw = path.to_string_lossy();
-    if js_len(&raw) > 1000 {
-        return Err("Its path is too long.".to_owned());
-    }
-    let p = norm(path);
-    if is_unc_like(&raw) || win_fs::is_network_drive(&p) {
-        return Err("It is on a network drive. Use a file on this PC.".to_owned());
-    }
-    if !is_drive_absolute(&raw) {
-        return Err(USE_FULL_PATH.to_owned());
-    }
-    if let Some(why) = odd_text(&raw).or_else(|| odd_component(&p)) {
-        return Err(format!("Its path {why}, so it is never read."));
-    }
-    if blocked_roots().1.iter().any(|b| is_within(&p, b)) {
-        return Err("It is in a system folder, so it is never read.".to_owned());
-    }
+    let p = check_path_text(path)?;
     let Some(top) = p.ancestors().last().map(Path::to_path_buf) else {
         return Err(USE_FULL_PATH.to_owned());
     };
@@ -587,6 +571,30 @@ pub(crate) fn check_file_to_read(path: &Path) -> Result<(PathBuf, PathBuf), Stri
     }
     check_handle(&opened, &p, &top).map_err(|r| r.0)?;
     Ok((p, top))
+}
+
+/// S16: the rules that look only at a path's text (and this PC's own list of drives), for a
+/// stored path that may come from another PC's backup: nothing is asked of the disk or the
+/// network before they pass. Returns the path in its plain form.
+pub(crate) fn check_path_text(path: &Path) -> Result<PathBuf, String> {
+    let raw = path.to_string_lossy();
+    if js_len(&raw) > 1000 {
+        return Err("Its path is too long.".to_owned());
+    }
+    let p = norm(path);
+    if is_unc_like(&raw) || win_fs::is_network_drive(&p) {
+        return Err("It is on a network drive. Use one on this PC.".to_owned());
+    }
+    if !is_drive_absolute(&raw) {
+        return Err(USE_FULL_PATH.to_owned());
+    }
+    if let Some(why) = odd_text(&raw).or_else(|| odd_component(&p)) {
+        return Err(format!("Its path {why}, so it is never read."));
+    }
+    if blocked_roots().1.iter().any(|b| is_within(&p, b)) {
+        return Err("It is in a system folder, so it is never read.".to_owned());
+    }
+    Ok(p)
 }
 
 // ---------- paths asked for by the model ----------
