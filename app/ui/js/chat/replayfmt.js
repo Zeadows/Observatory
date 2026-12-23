@@ -111,7 +111,7 @@ export function replaySteps(message, undo = null) {
         steps.push({ kind: 'note', title: 'Sent again', text: `Request ${i + 1} was sent again ${retries === 1 ? 'once' : `${retries} times`} before it started.` });
       }
       push('thinking', thinking.slice(thinkingAt, thinkingTo), 'Thinking');
-      push('text', content.slice(textAt, textTo), 'Wrote');
+      push('text', content.slice(textAt, textTo), 'Wrote text');
       textAt = textTo;
       thinkingAt = thinkingTo;
       for (const result of replayList(round?.results)) {
@@ -135,7 +135,7 @@ export function replaySteps(message, undo = null) {
     push('thinking', thinking, 'Thinking');
     for (const block of replyTimeline(content, skills, lookups)) {
       if (block.type === 'text') {
-        push('text', block.text, 'Wrote');
+        push('text', block.text, 'Wrote text');
         continue;
       }
       for (const s of block.skills) steps.push(replaySkill(s));

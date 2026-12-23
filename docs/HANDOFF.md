@@ -20,6 +20,15 @@ IDs (F1…F22) used below.
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First
   build under it: sandbox step 1 for Windows, on branch `t3/sandbox-windows-writes`.
 
+- **S15 chat branching and replay (2026-12-24, branch `t3/chat-branching-replay`, not merged,
+  not reviewed).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
+  `Permissions::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
+  `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
+  - It touches approvals and Undo, so it needs an independent review before merging.
+  - **Not checked:** the real window, a real model, a screen reader, Linux.
+
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

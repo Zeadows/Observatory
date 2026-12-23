@@ -70,8 +70,12 @@ Checkpoints are kept per reply, so each branch already has its own. New here:
   undone first. Two replies are on the same line when one comes before the other in the tree.
 - This check is added in front of the existing ones. Proved records only, the hash comparison, and
   never removing a folder that holds files its record doesn't name all still apply, unchanged.
-- Undo of a hidden reply, and any undo while the other line matters, takes the chat's turn lock, so
-  it can't run beside a reply that is changing files.
+- When the other change's Undo record is gone, the change its saved reply lists still counts, and the
+  refusal says it can't be undone safely.
+- Undo of a hidden reply takes the chat's turn lock, so it can't run beside a reply that is changing
+  files. Undo of a shown reply keeps the rules it had.
+- A reply that never reached the chat file (its save failed) has no known branch, so only the checks
+  on the disk apply to it.
 - Commands an agent ran may have changed files that no checkpoint covers. The notice says so.
 
 ## Safety state
@@ -120,7 +124,8 @@ no command it uses can run a tool or change a file.
 **Added to the record:** the saved reply joined the text and thinking of all its requests, so it was not
 possible to say which thinking came before which tool call. Each request in the record now has
 `textTo` and `thinkingTo`, the lengths of the reply's text and thinking when that request ended (in
-JavaScript string units). They are left out when there is nothing to split.
+JavaScript string units). They are
+written when the request offered tools or was not the first, and left out otherwise.
 
 Replay says so when a record is incomplete: no request record, a record that was trimmed to fit, no
 per-request marks (older replies: thinking is shown once, at the start), and checkpoints that were
