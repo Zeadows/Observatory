@@ -19,6 +19,12 @@ IDs (F1…F22) used below.
 - **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First
   build under it: sandbox step 1 for Windows, on branch `t3/sandbox-windows-writes`.
+- **Windows command sandbox: not shipped (2026-12-24).** Two no-admin mechanisms were built and
+  measured, and neither is good enough: a write-restricted token leaves deletes open and breaks
+  Node and Python; AppContainer contains commands well but Node hangs, pytest and Git Bash
+  fail. Findings and the comparison table: `docs/architecture/2026-12-24-windows-command-sandbox.md`.
+  The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
+  separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
