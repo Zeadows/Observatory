@@ -2,7 +2,7 @@
 // (Settings › Interface), Up to edit the last message, and attaching files with the button,
 // paste or drag and drop (LOCAL's wiring; the tray itself is chat/attachments.js).
 
-import { selectedModelBlocker } from './chatfmt.js';
+import { selectedModelBlocker, isRemoteId } from './chatfmt.js';
 import { chatIcon } from './view.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
@@ -74,7 +74,7 @@ export function startComposer(ctx) {
       return;
     }
     inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat'
-      : state.selectedModel?.startsWith('@remote:') ? 'Message the selected model' : 'Message your local AI';
+      : isRemoteId(state.selectedModel) ? 'Message the selected model' : 'Message your local AI';
   }
 
   formEl.addEventListener('submit', (e) => {

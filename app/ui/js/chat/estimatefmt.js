@@ -15,6 +15,8 @@ export const SOURCE_TEXT = {
   model: 'the model’s own setting',
   loaded: 'what Ollama loaded the model with',
   default: 'assumed default',
+  server: 'what your server reports',
+  setting: 'the context length set in Settings › Model',
 };
 
 /** The parts of the request, in the order the dialog lists them (characters each). */

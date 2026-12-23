@@ -8,9 +8,10 @@
 
 import { modelVerdict, contextFor, gpuMemory, cpuMemory } from './fit.js';
 import { optionsFor } from '../settings/prefs.js';
+import { isRemoteId, isServerId } from './chatfmt.js';
 
 const REFRESH_MS = 15000;
-const remote = (name) => name.startsWith('@remote:');
+const connected = (name) => isRemoteId(name) || isServerId(name);
 
 /**
  * `invoke` is tauri.core.invoke; `api` is settingsApi (loaded, details); `details` is the
@@ -63,7 +64,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     asking = true;
     await null; // let the page ask for the picked model's details first
     let changed = false;
-    const wanted = [...models].sort((a, b) => remote(a.name) - remote(b.name));
+    const wanted = [...models].sort((a, b) => connected(a.name) - connected(b.name));
     for (const m of wanted) {
       if (details.has(m.name)) continue;
       details.set(m.name, null);

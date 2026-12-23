@@ -6,7 +6,9 @@ import { themeOf, THEME_IDS } from './prefs.js';
 
 export function modelCatalogKey(settings) {
   const remote = settings?.remoteOllama;
-  return JSON.stringify([remote?.address, remote?.only === true, remote?.approved === false]);
+  const server = settings?.compatibleServer;
+  return JSON.stringify([remote?.address, remote?.only === true, remote?.approved === false,
+    server?.address, server?.approved === false]);
 }
 
 /** Coalesce refreshes until the server configuration changes. Ignore invalidated responses. */
@@ -37,6 +39,8 @@ export function settingsApi(tauri) {
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
     saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
+    /** Stage 7: your own server ({ address, contextLength? }, a workspace change, or null). */
+    saveCompatibleServer: (config) => invoke('compatible_server_save', { config }),
     /** Polish C: the page holds unsaved text, so a close of the window asks first. */
     setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
     /** Closes the main window, once that text was saved or discarded. */

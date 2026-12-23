@@ -110,13 +110,15 @@ export const FIELDS = [
   },
 ];
 
-export const SOURCE_LABEL = { model: 'set in the model', card: 'model card', ollama: 'Ollama default' };
+export const SOURCE_LABEL = { model: 'set in the model', card: 'model card', ollama: 'Ollama default', server: 'your server’s own' };
 
 /**
  * LOCAL's recommended values: the model's own parameters, then its model card, then Ollama's
  * default. Returns { rec: {key: number}, source: {key: 'model' | 'card' | 'ollama'} }.
+ * Your own server (`server`) keeps its defaults to itself: the value is null (source 'server'),
+ * and nothing is sent until you set one.
  */
-export function recommended(details) {
+export function recommended(details, { server = false } = {}) {
   const rec = {};
   const source = {};
   for (const f of FIELDS) {
@@ -128,6 +130,9 @@ export function recommended(details) {
     } else if (finite(fromCard)) {
       rec[f.key] = fromCard;
       source[f.key] = 'card';
+    } else if (server) {
+      rec[f.key] = null;
+      source[f.key] = 'server';
     } else {
       rec[f.key] = OLLAMA_DEFAULTS[f.key];
       source[f.key] = 'ollama';
@@ -138,11 +143,13 @@ export function recommended(details) {
 
 /** 0.95 → "0.95", 1 → "1", 0.1 + 0.2 → "0.3". */
 export function formatOption(v) {
+  if (v === null) return '';
   return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(4)));
 }
 
 /** "Recommended: 0.8 · Ollama default". */
 export function recLine(field, value, source) {
+  if (source === 'server') return 'Default: your server’s own setting';
   const unlimited = field.key === 'num_predict' && value === -1 ? ' (no limit)' : '';
   return `Recommended: ${formatOption(value)}${unlimited} · ${SOURCE_LABEL[source]}`;
 }
@@ -162,6 +169,7 @@ export function inputBounds(field, details) {
  */
 export function cleanOptionInput(field, raw, rec, bounds) {
   let v = Number(raw);
+  if (rec === null && (String(raw ?? '').trim() === '' || !Number.isFinite(v))) return null; // your server's own
   if (String(raw ?? '').trim() === '' || !Number.isFinite(v)) v = rec;
   if (field.integer) v = Math.round(v);
   return Math.min(bounds.max, Math.max(bounds.min, v));
@@ -169,6 +177,7 @@ export function cleanOptionInput(field, raw, rec, bounds) {
 
 /** Whether a value is the recommended one (then it is cleared rather than stored). */
 export function sameAsRecommended(v, rec) {
+  if (v === null || rec === null) return v === rec;
   return Math.abs(v - rec) < 1e-9;
 }
 
@@ -219,8 +228,9 @@ export function contextNote(value, details, vramTotalBytes = null) {
 export const THINKING_TESTED = new Set(['qwen3:8b']);
 
 /** The help line under "Think before answering" for one model's details. */
-export function thinkingHelp(name, details) {
+export function thinkingHelp(name, details, { server = false } = {}) {
   if (!details) return 'Shown once the model’s details are read.';
+  if (!details.thinking && server) return 'Unavailable: your server doesn’t report a thinking switch for this model. Thinking it does on its own is still shown.';
   if (!details.thinking) return 'This model has no thinking mode, so this switch does nothing for it.';
   return THINKING_TESTED.has(name)
     ? 'The model writes private notes before its answer. Off is faster; in testing on 8 Dec 2026 it was also as accurate for this model.'

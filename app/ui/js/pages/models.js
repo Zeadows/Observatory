@@ -7,7 +7,7 @@ import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
 import { buildPcFit } from './pcfit.js';
 import { deleteMessage, measuredPlacement, memoryText, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
-import { embeddingOnly } from '../chat/modelpick.js';
+import { embeddingOnly, sourceName } from '../chat/modelpick.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -223,6 +223,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       facts.append(fact);
     }
     const caps = el('p', 'models-caps');
+    const managed = el('p', 'models-muted', 'Your own server runs this model. Download, load, unload, test and delete it there, not here.');
     const detailNote = el('p', 'models-muted');
     const result = el('p', 'models-test-result');
     const row = el('div', 'models-actions');
@@ -230,7 +231,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     const unload = pageButton('Unload', 'btn btn-small');
     const prefs = pageButton('Model settings', 'btn btn-small');
     const del = pageButton('Delete', 'btn btn-small models-delete');
-    const card = { model, node, fields, caps, detailNote, result, testButton, unload, del, defaultBadge };
+    const card = { model, node, fields, caps, managed, detailNote, result, testButton, unload, del, defaultBadge };
     for (const [control, verb] of [[unload, 'Unload'], [prefs, 'Open model settings for'], [del, 'Delete']]) {
       control.setAttribute('aria-label', `${verb} ${model.displayName ?? model.name}`);
     }
@@ -263,7 +264,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     });
     prefs.addEventListener('click', () => openGeneration(model.name));
     row.append(testButton, prefs, unload, del);
-    node.append(heading, caps, facts, detailNote, result, row);
+    node.append(heading, caps, facts, managed, detailNote, result, row);
     return card;
   }
 
@@ -276,7 +277,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       const profile = effectiveProfile(detail, toolOverrides(prefs, model.name), lookupLimit(prefs));
       const effort = prefs?.effort ?? 'medium';
       const overrides = Object.keys(prefs?.perModel?.[model.name]?.effort ?? {}).length;
-      setText(fields.machine, model.machine ?? 'This computer');
+      setText(fields.machine, model.server ? sourceName(model) : model.machine ?? 'This computer');
+      setHidden(card.managed, !model.server);
       setText(fields.disk, bytesText(model.sizeBytes, 'Unknown'));
       const context = detail?.maxContext;
       const liveContext = current?.contextLength ?? detail?.configuredContext;
@@ -284,7 +286,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       const maximum = context ? `${context.toLocaleString()} tokens maximum` : '';
       setText(fields.context, [configured, maximum].filter(Boolean).join(' · ') || 'Unknown');
       setText(fields.quant, detail?.quantization ?? model.quantization ?? 'Unknown');
-      setText(fields.loaded, model.remote ? 'Other computer' : memoryText(current, state));
+      setText(fields.loaded, model.server ? 'Not reported by your server' : model.remote ? 'Other computer' : memoryText(current, state));
       setHidden(card.defaultBadge, prefs?.model !== model.name);
       setText(fields.profile, profile ? `${profile.family.label}${profile.calling === 'off' ? ' · tools off' : ''}` : 'Unknown');
       setText(fields.effort, `${effort[0].toUpperCase()}${effort.slice(1)}${overrides ? ' · has model overrides' : ''}`);
@@ -308,9 +310,10 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       card.testButton.disabled = Boolean(operation || (test && (!mine || !test.started || test.cancelPending)));
       card.del.disabled = Boolean(operation || test);
       card.unload.disabled = Boolean(operation || test);
-      setHidden(card.unload, !current || model.remote);
-      setHidden(card.del, model.remote);
-      setHidden(card.testButton, model.remote);
+      const elsewhere = Boolean(model.remote || model.server);
+      setHidden(card.unload, !current || elsewhere);
+      setHidden(card.del, elsewhere);
+      setHidden(card.testButton, elsewhere);
     }
   }
 
@@ -405,7 +408,9 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       const reply = await api.installedModels();
       fitSnapshot = reply.fit ?? null;
       inventoryError = reply.localError ?? null;
-      reachable = reply.reachable;
+      // Another connection can answer while this PC's Ollama is off: Local AI can still be turned
+      // on then, and there is nothing to download into or to ask what is loaded.
+      reachable = reply.reachable && !reply.localError;
       installedOrder = reply.models.map((model) => model.name);
       const names = new Set(installedOrder);
       for (const [name, card] of cards) {
@@ -421,7 +426,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
         if (list.children[index] !== card.node) list.insertBefore(card.node, list.children[index] ?? null);
         pending.push(card);
       });
-      setText(inventoryStatus, reply.remoteError ?? reply.localError ?? (!reachable ? 'Ollama is off. Turn on Local AI to see your installed models.'
+      setText(inventoryStatus, ([reply.remoteError, reply.serverError, reply.localError].filter(Boolean).join(' ') || null) ?? (!reachable ? 'Ollama is off. Turn on Local AI to see your installed models.'
         : reply.testError ?? (names.size ? '' : 'No models installed. Find one in Discover or open setup for suggestions.')));
       // A few details at a time keeps a large model library from flooding Ollama.
       const readNext = async () => {

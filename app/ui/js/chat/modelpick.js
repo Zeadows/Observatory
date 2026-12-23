@@ -19,6 +19,11 @@ export function machineName(machine) {
     return String(machine);
   }
 }
+
+/** The picker's heading for a model's computer, or for your own server wherever it runs. */
+export function sourceName(model) {
+  return model?.server ? `Your server (${machineName(model.machine)})` : machineName(model?.machine);
+}
 /** Green first, then amber, then not known, then red. */
 export const FIT_RANK = { fits: 0, tight: 1, spill: 2, unknown: 3, no: 4 };
 
@@ -67,7 +72,7 @@ export function groupModels(models, { levelOf = () => null, pinned = () => false
       top.push(entry);
       continue;
     }
-    const label = machineName(model.machine);
+    const label = sourceName(model);
     if (!machines.has(label)) machines.set(label, []);
     machines.get(label).push(entry);
   }

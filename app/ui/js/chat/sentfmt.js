@@ -52,22 +52,35 @@ export function optionsLines(options) {
 
 const DONE_REASON = { stop: 'finished normally', length: 'hit the length limit', load: 'only loaded the model', unload: 'unloaded the model' };
 
-/** What came back for one request round: [label, value] pairs (empty when nothing was recorded). */
-export function cameBackRows(r) {
+/** Which server a record's request went to, for the lines that name it (stage 7: `api`). */
+const serverOf = (req) => (req?.api === 'openai' ? 'your server' : 'Ollama');
+const totalLabel = (server) => (server === 'Ollama' ? 'Ollama’s total' : 'The server’s total');
+
+/**
+ * What came back for one request round: [label, value] pairs (empty when nothing was recorded).
+ * Your own server may leave its counts out; an answered request then says so.
+ */
+export function cameBackRows(r, server = 'Ollama') {
   const rows = [];
   if (typeof r.peerIp === 'string') {
     rows.push(['Connected IP', typeof r.approvedPeerIp === 'string'
       ? `${r.peerIp} (was ${r.approvedPeerIp} at approval)` : r.peerIp]);
   }
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
+  const missing = server !== 'Ollama' && r.finish === 'completed' ? 'Unavailable: your server did not report it' : null;
   if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
+  else if (missing) rows.push(['Prompt tokens', missing]);
+  if (typeof r.cachedTokens === 'number') {
+    rows.push(['Reused from the server’s cache', `${fmt(r.cachedTokens)}${typeof r.promptTokens === 'number' ? ` of ${fmt(r.promptTokens)}` : ''} prompt tokens`]);
+  }
   if (typeof r.stablePrefix === 'boolean') rows.push(['Initial prompt and tools', r.stablePrefix ? 'Same as the first request' : 'Changed']);
   if (r.retired?.length) rows.push(['Retired file payloads', String(r.retired.length)]);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
+  else if (missing) rows.push(['Output tokens', missing]);
   if (typeof r.promptEvalMs === 'number') rows.push(['Reading the prompt', msText(r.promptEvalMs)]);
   if (typeof r.evalMs === 'number') rows.push(['Writing the reply', msText(r.evalMs)]);
   if (typeof r.loadMs === 'number' && r.loadMs > 0) rows.push(['Loading the model', msText(r.loadMs)]);
-  if (typeof r.ollamaTotalMs === 'number') rows.push(['Ollama’s total', msText(r.ollamaTotalMs)]);
+  if (typeof r.ollamaTotalMs === 'number') rows.push([totalLabel(server), msText(r.ollamaTotalMs)]);
   if (typeof r.ms === 'number') rows.push(['Round trip', msText(r.ms)]);
   if (typeof r.firstTokenMs === 'number') rows.push(['First word after', msText(r.firstTokenMs)]);
   return rows;
@@ -80,7 +93,7 @@ const num = (v) => typeof v === 'number' && Number.isFinite(v);
  * app's clock for the first word and the round trip) or 'estimated' (worked out from the others
  * when Ollama did not report it). [{ label, value, how }].
  */
-export function timelineRows(r) {
+export function timelineRows(r, server = 'Ollama') {
   const rows = [];
   const add = (label, ms, how) => { if (num(ms) && ms >= 0) rows.push({ label, value: msText(ms), how }); };
   const waited = (r.retries ?? []).reduce((t, x) => t + (num(x.waitedMs) ? x.waitedMs : 0), 0);
@@ -96,7 +109,7 @@ export function timelineRows(r) {
   if (num(r.firstTokenMs)) add('First word after', r.firstTokenMs, 'measured');
   else if (num(promptMs)) add('First word after', (r.loadMs || 0) + promptMs + waited, 'estimated');
   add('Writing the reply', r.evalMs, 'measured');
-  add('Ollama’s total', r.ollamaTotalMs, 'measured');
+  add(totalLabel(server), r.ollamaTotalMs, 'measured');
   add('Round trip', r.ms, 'measured');
   return rows;
 }
@@ -105,10 +118,10 @@ export function timelineRows(r) {
  * S5 (D16): the attempts behind one request when Ollama was busy or not answering at first.
  * Retries only happen before anything arrived, so no text or tool call is ever repeated.
  */
-export function retryLines(r) {
+export function retryLines(r, server = 'Ollama') {
   const list = Array.isArray(r?.retries) ? r.retries : [];
   if (!list.length) return [];
-  const lines = list.map((x) => `Attempt ${x.attempt ?? '?'} did not start (${x.error || 'Ollama did not answer'})`
+  const lines = list.map((x) => `Attempt ${x.attempt ?? '?'} did not start (${x.error || `${server} did not answer`})`
     + `${num(x.waitedMs) && x.waitedMs > 0 ? `; tried again after ${msText(x.waitedMs)}` : ''}.`);
   // The last attempt as the round's own Delivery state has it (older rounds: by how it ended).
   const last = r.finish === 'failed' ? 'failed as well; Observatory stopped trying'
@@ -123,18 +136,20 @@ const SOURCE_SHORT = {
   model: 'the model’s own setting',
   loaded: 'as Ollama loaded the model',
   default: 'Ollama’s default',
+  server: 'as your server reports it',
+  setting: 'the context length in Settings › Model',
 };
 
 /**
  * S5: the estimate made before sending against what Ollama counted: [label, value] pairs.
  * `promptTokens` is the first request's real count (or null).
  */
-export function estimateRows(est, promptTokens) {
+export function estimateRows(est, promptTokens, server = 'Ollama') {
   if (!est || typeof est !== 'object' || !num(est.tokens)) return [];
   const rows = [];
   const method = est.method === 'calibrated' ? 'calibrated from the previous reply' : 'about 4 characters per token';
   rows.push(['Estimated before sending', `about ${fmt(est.tokens)} tokens (${method})`]);
-  if (num(promptTokens)) rows.push(['Counted by Ollama', `${fmt(promptTokens)} tokens`]);
+  if (num(promptTokens)) rows.push([`Counted by ${server}`, `${fmt(promptTokens)} tokens`]);
   if (num(est.reserve)) rows.push(['Kept for the reply', `${fmt(est.reserve)} tokens`]);
   if (num(est.effective)) {
     const trained = num(est.trained) && est.trained > est.effective ? `; the model supports up to ${fmt(est.trained)}` : '';
@@ -144,10 +159,10 @@ export function estimateRows(est, promptTokens) {
 }
 
 /** S5: the warning when Ollama read far fewer tokens than estimated, or null. */
-export function truncationText(flag) {
+export function truncationText(flag, server = 'Ollama') {
   if (!flag || typeof flag !== 'object') return null;
-  return `Possible truncation: Ollama read ${fmt(flag.evaluated)} tokens, far fewer than the ${fmt(flag.estimated)} estimated `
-    + 'before sending. Part of this request may have been left out (cut from the start). Check the context size in Settings.';
+  return `Possible truncation: ${server} read ${fmt(flag.evaluated)} tokens, far fewer than the ${fmt(flag.estimated)} estimated `
+    + 'before sending. Part of this request may have been left out (cut from the start). ' + (server === 'Ollama' ? 'Check the context size in Settings.' : 'Check the context size your server was started with.');
 }
 
 function tokenBreakdownRows(breakdown) {
@@ -238,6 +253,7 @@ export function sentWords(delivery) {
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
+  if (serverOf(req) !== 'Ollama') rows.push(['Server', 'Your own server, through the OpenAI chat API']);
   const delivery = deliveryOf(req);
   if (typeof req.destination === 'string') {
     rows.push({
@@ -286,7 +302,7 @@ export function summaryRows(req) {
   // Each attempt Ollama answered (a "busy" answer that was retried is one more).
   const answered = (Array.isArray(req.rounds) ? req.rounds : []).reduce((n, r) => n + (num(r?.answeredAttempts) ? r.answeredAttempts : 0), 0);
   const counted = Array.isArray(req.rounds) && req.rounds.some((r) => num(r?.answeredAttempts));
-  rows.push(['Requests', counted && answered !== rounds ? `${requests} · Ollama answered ${fmt(answered)}` : requests]);
+  rows.push(['Requests', counted && answered !== rounds ? `${requests} · ${serverOf(req)} answered ${fmt(answered)}` : requests]);
   if (typeof req.totalMs === 'number') rows.push(['Total time', msText(req.totalMs)]);
   if (req.gpuEnergy) {
     const { wattHours, cost } = req.gpuEnergy;
@@ -363,7 +379,7 @@ export function messageView(m, index, delivery = 'answered') {
 }
 
 /** One request round: what was offered, what the model asked for, what came back. */
-export function roundView(r, i, total, delivery = 'answered') {
+export function roundView(r, i, total, delivery = 'answered', server = 'Ollama') {
   const offered = r.toolsOffered ?? [];
   const lines = [];
   lines.push(offered.length ? `Tools offered: ${offered.join(', ')}` : 'No tools offered: the model had to answer.');
@@ -406,18 +422,18 @@ export function roundView(r, i, total, delivery = 'answered') {
       skill: x.skill ?? null,
     };
   });
-  const timeKeys = new Set(['Reading the prompt', 'Writing the reply', 'Loading the model', 'Ollama’s total', 'Round trip', 'First word after']);
+  const timeKeys = new Set(['Reading the prompt', 'Writing the reply', 'Loading the model', totalLabel(server), 'Round trip', 'First word after']);
   return {
     // S5: tokens and done reason here; the timings go in `timeline`, labelled measured or estimated.
-    cameBackCounts: cameBackRows(r).filter(([k]) => !timeKeys.has(k)),
-    timeline: timelineRows(r),
-    retries: retryLines(r),
+    cameBackCounts: cameBackRows(r, server).filter(([k]) => !timeKeys.has(k)),
+    timeline: timelineRows(r, server),
+    retries: retryLines(r, server),
     tokenBreakdown: tokenBreakdownRows(r.tokenBreakdown),
     title: total > 1 ? `Request ${i + 1} of ${total}` : 'The request',
     finish: r.finish === 'completed' && calls.length ? 'asked for tools' : FINISH[r.finish] || r.finish || '',
     lines,
     timing: timing.join(' · '),
-    cameBack: cameBackRows(r),
+    cameBack: cameBackRows(r, server),
     calls,
     results,
     // S2b: each tool call's permission decision (allowed, asked, refused, and why).
@@ -459,9 +475,11 @@ export function sentView(req) {
   const rounds = Array.isArray(req.rounds) ? req.rounds : [];
   const workspace = req.workspaceContext;
   const delivery = deliveryOf(req);
+  const server = serverOf(req);
   const allRemoved = rounds.length > 0 && rounds.every((round) => round.workspaceContextRemoved
     && !round.workspaceContextAttempts?.some((attempt) => attempt.included));
   return {
+    server,
     // The one Delivery state every "sent" word below comes from (the view reads it too).
     delivery,
     sentWords: sentWords(delivery),
@@ -481,15 +499,15 @@ export function sentView(req) {
     messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     // F8: each round by its own state, so a later refused request never says "sent".
-    rounds: rounds.map((r, i) => roundView(r, i, rounds.length, roundDeliveryOf(r, delivery, rounds.length))),
+    rounds: rounds.map((r, i) => roundView(r, i, rounds.length, roundDeliveryOf(r, delivery, rounds.length), server)),
     verification: verificationRows(req.agent?.verification, req.commands),
     workspaceContext: workspace?.message && allRemoved
       ? { note: 'Workspace context was omitted after Read access was revoked.' }
       : workspace ?? null,
     trimmed: req.trimmed ?? null,
     // S5
-    estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),
-    truncation: truncationText(req.possibleTruncation),
+    estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null, server),
+    truncation: truncationText(req.possibleTruncation, server),
     summaries: summaryLines(req.summaries, delivery),
     compaction: req.compaction ?? null,
   };
