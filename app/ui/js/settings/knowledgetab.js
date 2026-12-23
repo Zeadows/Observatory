@@ -200,12 +200,21 @@ export function buildKnowledgeTab(panel, settings, { pulls = null, extract = ext
 
   // ---- one job at a time ------------------------------------------------------------------
 
+  /** Gives a waiting job its PDF's text, once per PDF: an event and a later read may both name it. */
+  const answered = new Set();
+  function answerPdf(event) {
+    if (event?.type !== 'pdf' || answered.has(event.id)) return;
+    answered.add(event.id);
+    readPdfFor(api, event.id, extract);
+  }
+
   /** Follows a job this page did not start (it was reloaded), until it ends. */
   function follow(job) {
     clearTimeout(poll);
     if (running?.mine) return;
     running = job ? { id: job.collection, event: job.status, stopping: running?.stopping ?? false, mine: false } : null;
     if (job) {
+      answerPdf(job.status); // the page that was asked is gone
       poll = setTimeout(async () => {
         await readList();
         if (!running) refresh(); // it ended: read what it did
@@ -214,7 +223,7 @@ export function buildKnowledgeTab(panel, settings, { pulls = null, extract = ext
   }
 
   function onEvent(event) {
-    if (event?.type === 'pdf') readPdfFor(api, event.id, extract);
+    answerPdf(event);
     if (!running?.mine) return;
     running.event = event;
     renderProgress();
@@ -399,7 +408,7 @@ export function buildKnowledgeTab(panel, settings, { pulls = null, extract = ext
     root.append(head, body);
     root.addEventListener('toggle', () => {
       item.open = root.open;
-      if (root.open && !item.detail) readDetail(item);
+      if (root.open) readDetail(item); // every time: files may have changed since
     });
     items.set(id, item);
     return item;

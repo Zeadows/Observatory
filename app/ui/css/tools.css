@@ -413,6 +413,8 @@
 .know-chip svg.icon { flex: none; }
 .know-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .know-chip.is-on { color: var(--accent); background: var(--accent-soft); }
+/* The collections could not be read: the chip's title and its list say why. */
+.know-chip.is-failed { color: var(--warn); background: none; border: 1px dashed var(--warn); }
 .know-chip.is-blocked { color: var(--warn); background: none; border-color: var(--warn); }
 .know-remote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); padding: var(--s1) var(--s3);
   border: 1px solid rgb(242 184 75 / .35); border-radius: var(--r-sm); background: rgb(242 184 75 / .1); font-size: var(--t-sm); }

@@ -68,7 +68,7 @@ export function sourceLine(source) {
 export function sourceProblem(source) {
   if (source.missing) return source.kind === 'folder' ? 'This folder is not on disk now.' : 'This file is not on disk now.';
   if (source.problem) return source.problem;
-  if (source.partial) return 'Only part of this folder was looked at, because it is very big or a limit was reached.';
+  if (source.partial) return source.partial;
   return null;
 }
 
@@ -137,18 +137,23 @@ export function keepExisting(ids, list) {
   return (ids ?? []).filter((id) => there.has(id));
 }
 
-/** The chip: { on, blocked, label, title }. */
-export function chipView(ids, list, { remote = false } = {}) {
+/**
+ * The chip: { on, blocked, failed, label, title }. `failed` is why the collections could not be
+ * read; it matters only where some are chosen.
+ */
+export function chipView(ids, list, { remote = false, failed = null } = {}) {
   const n = ids?.length ?? 0;
   if (!n) {
-    return { on: false, blocked: false, label: 'Knowledge',
+    return { on: false, blocked: false, failed: false, label: 'Knowledge',
       title: remote ? 'Knowledge: off. It works only with models on this PC.' : 'Knowledge: off. Choose collections this chat may search.' };
   }
   const names = ids.map((id) => list?.find((c) => c.id === id)?.name ?? 'a collection');
   const label = n === 1 && list ? names[0] : `Knowledge: ${n}`;
   return remote
-    ? { on: true, blocked: true, label, title: `Knowledge is on (${names.join(', ')}), but this model runs on another computer. Turn Knowledge off, or pick a model on this PC.` }
-    : { on: true, blocked: false, label, title: `Knowledge: this chat searches ${names.join(', ')}` };
+    ? { on: true, blocked: true, failed: false, label, title: `Knowledge is on (${names.join(', ')}), but this model runs on another computer. Turn Knowledge off, or pick a model on this PC.` }
+    : failed
+      ? { on: true, blocked: false, failed: true, label, title: `Knowledge is on, but the collections could not be read. ${failed} Open this list to try again.` }
+      : { on: true, blocked: false, failed: false, label, title: `Knowledge: this chat searches ${names.join(', ')}` };
 }
 
 /** Why Send is held back: passages never go to another computer. */
@@ -174,6 +179,7 @@ const USED = {
   same: null,
   changed: 'The file changed since this answer',
   missing: 'The file is no longer on disk',
+  unchecked: 'The file is not on this PC’s own drives now, so it was not checked',
   removed: 'No longer in the collection',
   collectionGone: 'The collection was deleted',
 };

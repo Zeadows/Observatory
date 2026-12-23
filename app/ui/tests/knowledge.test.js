@@ -11,6 +11,7 @@ import { knowledgeUsed } from '../js/chat/knowledgeused.js';
 import { sentView } from '../js/chat/sentfmt.js';
 import { estimateKey } from '../js/chat/estimatefmt.js';
 import { chatApi } from '../js/chat/api.js';
+import { openExportDialog } from '../js/chat/exportdialog.js';
 import { startTurns } from '../js/chat/turns.js';
 import { hiddenChips, interfaceOf } from '../js/settings/interfacefmt.js';
 import { countsText, storeRows } from '../js/settings/backupfmt.js';
@@ -77,7 +78,7 @@ test('the chip is off by default, names one collection, counts more, and warns f
   assert.deepEqual(chipOptions(['d'], damaged).map((o) => [o.id, o.selected]), [['a', false], ['b', false], ['d', true]]);
 });
 
-function chipSetup({ chat = { id: 'chat-1' }, model = 'qwen3:8b', list = [row('a', 'Manual'), row('b', 'Recipes')], set = null } = {}) {
+function chipSetup({ chat = { id: 'chat-1' }, model = 'qwen3:8b', list = [row('a', 'Manual'), row('b', 'Recipes')], set = null, read = null } = {}) {
   const form = new FakeElement('form');
   const tools = new FakeElement('div');
   tools.className = 'composer-tools';
@@ -91,7 +92,7 @@ function chipSetup({ chat = { id: 'chat-1' }, model = 'qwen3:8b', list = [row('a
   const ctx = {
     dom: { formEl: form },
     state: { current: { chat }, selectedModel: model },
-    settings: { api: { knowledgeList: async () => ({ collections: list, job: null }) } },
+    settings: { api: { knowledgeList: read ?? (async () => ({ collections: list, job: null })) } },
     api: { knowledgeSet: async (...args) => { calls.push(args); return set ? set(...args) : args[1]; } },
     renderComposer: () => ctx.knowledge?.sync(),
   };
@@ -163,6 +164,43 @@ test('a model on another computer holds Send back and says why; a deleted collec
   assert.equal(s.line.hidden, true);
 });
 
+test('a list that can’t be read is asked for once, shown in the chip, and tried again only when it may help', async (t) => {
+  t.after(installDom());
+  let reads = 0;
+  let broken = true;
+  const read = () => {
+    reads += 1;
+    if (reads > 50) return new Promise(() => {}); // an endless loop must not hang the test
+    if (broken) return Promise.reject(new Error('The knowledge folder could not be listed.'));
+    return Promise.resolve({ collections: [row('a', 'Manual')], job: null });
+  };
+  const s = chipSetup({ chat: { id: 'chat-1', knowledge: ['a'] }, read });
+  await settle(30);
+  assert.equal(reads, 1);
+  for (let i = 0; i < 5; i += 1) s.knowledge.sync(); // typing
+  await settle(30);
+  assert.equal(reads, 1, 'typing asks nothing');
+  assert.equal(s.chip.classList.contains('is-failed'), true);
+  assert.match(s.chip.title, /could not be read.*could not be listed/i);
+  assert.equal(s.chip.getAttribute('aria-label'), s.chip.title);
+  assert.deepEqual(s.knowledge.ids(), ['a'], 'the choice is kept');
+  // Another chat, the list opened, or a change in the Library: once each.
+  s.ctx.state.current = { chat: { id: 'chat-2', knowledge: ['a'] } };
+  s.knowledge.sync();
+  await settle(30);
+  assert.equal(reads, 2);
+  s.chip.click();
+  await settle(30);
+  assert.equal(reads, 3);
+  assert.match(document.body.querySelector('.popover-status').textContent, /could not be read/);
+  broken = false;
+  window.dispatchEvent(new CustomEvent('observatory:knowledge-changed'));
+  await settle(30);
+  assert.equal(reads, 4);
+  assert.equal(s.chip.classList.contains('is-failed'), false);
+  assert.equal(s.chip.textContent, 'Manual');
+});
+
 test('with no collections the list says where to make one', async (t) => {
   t.after(installDom());
   const s = chipSetup({ list: [] });
@@ -206,7 +244,7 @@ test('only a new chat with knowledge on sends the choice; off adds nothing to th
 
 // ---- the Library section -------------------------------------------------------------------
 
-function tabSetup({ list = [row('a', 'Manual')], detail = null, api: extra = {}, limits = null, pulls = null } = {}) {
+function tabSetup({ list = [row('a', 'Manual')], detail = null, api: extra = {}, limits = null, pulls = null, extract } = {}) {
   const calls = [];
   const state = { list, job: null };
   const log = (name, answer) => async (...args) => {
@@ -235,7 +273,7 @@ function tabSetup({ list = [row('a', 'Manual')], detail = null, api: extra = {},
   const settings = { api, current: { knowledgeLimits: limits }, save: async (c) => { saves.push(c); settings.current = { ...settings.current, ...c }; } };
   const panel = new FakeElement('div');
   document.body.append(panel);
-  const tab = buildKnowledgeTab(panel, settings, { pulls });
+  const tab = buildKnowledgeTab(panel, settings, { pulls, extract });
   return { tab, panel, calls, saves, state, settings, item: () => panel.querySelector('.know-item') };
 }
 
@@ -376,6 +414,54 @@ test('a job’s PDF is read by the page and answered by its one-time id, or the 
   await readPdfFor(api, 'p1', async (bytes, limits) => ({ text: `${bytes.length}/${limits.maxPages}`, pages: 1, truncated: false, extra: 1 }));
   await readPdfFor(api, 'p2', async () => { throw new Error('This PDF needs a password.'); });
   assert.deepEqual(answers, [['p1', { text: '2/2000', pages: 1, truncated: false }, null], ['p2', null, 'This PDF needs a password.']]);
+});
+
+test('after a reload the page answers a waiting PDF of the job it finds, once', async (t) => {
+  t.after(installDom());
+  const answers = [];
+  let reads = 0;
+  const s = tabSetup({ extract: async () => { reads += 1; return { text: 'Dogs bark.', pages: 1, truncated: false }; },
+    api: { knowledgePdfBytes: async () => new ArrayBuffer(4), knowledgePdfText: async (...a) => { answers.push(a); return true; } } });
+  t.after(() => s.tab.stopFollowing());
+  const waiting = (id) => { s.state.job = { collection: 'a', status: { type: 'pdf', id, label: `${id}.pdf` } }; };
+  waiting('p1');
+  await s.tab.refresh();
+  await s.tab.refresh(); // still the same one
+  await settle();
+  assert.deepEqual(answers, [['p1', { text: 'Dogs bark.', pages: 1, truncated: false }, null]]);
+  waiting('p2');
+  await s.tab.refresh();
+  await settle();
+  assert.deepEqual([reads, answers.length, answers[1][0]], [2, 2, 'p2']);
+});
+
+test('a collection opened again shows its files as they are now', async (t) => {
+  t.after(installDom());
+  let disk = 'same';
+  const s = tabSetup({ api: { knowledgeGet: async () => ({ id: 'a', name: 'Manual', sources: [{ ...DETAIL.sources[0], files: [file('a.md', { disk })] }] }) } });
+  await s.tab.refresh();
+  await openItem(s);
+  assert.doesNotMatch(s.item().textContent, /Missing/);
+  s.item().open = false;
+  s.item().dispatchEvent(new Event('toggle'));
+  disk = 'missing';
+  await openItem(s);
+  assert.match(s.item().textContent, /Missing/);
+});
+
+test('a source says why only part of it was used, or that it was not looked for', () => {
+  assert.match(sourceProblem({ kind: 'folder', partial: 'A collection holds at most 5 files, so the rest were left out.' }), /at most 5 files/);
+  assert.match(sourceProblem({ kind: 'folder', missing: false, problem: 'It is on a network drive.' }), /network/);
+  assert.equal(fileState(file('a.md', { disk: 'unchecked' })).label, 'Indexed');
+  assert.match(usedState('unchecked'), /not checked/);
+});
+
+test('the export dialog says that a JSON export holds the passages', (t) => {
+  t.after(installDom());
+  const dlg = openExportDialog({}, 'chat-1', 'Boiler');
+  const json = dlg.querySelectorAll('.export-format').find((l) => l.textContent.startsWith('JSON'));
+  assert.match(json.textContent, /knowledge passages/);
+  dlg.close();
 });
 
 test('every limit saves with the others, refuses values outside its range, and resets', async (t) => {

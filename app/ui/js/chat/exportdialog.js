@@ -17,7 +17,7 @@ const PLACES = [
 
 const FORMATS = [
   ['markdown', 'Markdown (.md)', 'Easy to read and share. Reasoning and attachment names are included; attached files themselves are not.'],
-  ['json', 'JSON (.json)', 'The chat file exactly as stored (LOCAL’s format), for backups or other tools.'],
+  ['json', 'JSON (.json)', 'The chat file exactly as stored (LOCAL’s format), for backups or other tools. That includes the knowledge passages and tool results its replies used.'],
 ];
 
 function btn(text, className = 'btn') {

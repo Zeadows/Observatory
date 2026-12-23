@@ -25,6 +25,7 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
   const { formEl } = ctx.dom;
   let list = null; // the collections, once read
   let loading = null;
+  let failed = null; // why the last read failed; typing never asks again (see load)
   let saving = false;
   let picker = null;
 
@@ -51,10 +52,17 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
   const ids = () => keepExisting(saved(), list);
   const blocker = () => (ids().length && isRemoteModel(state.selectedModel) ? REMOTE_BLOCKER : null);
 
+  /**
+   * Reads the collections. After a failure the choice is kept, the chip says so, and the next try
+   * is when the list is opened, another chat is shown, or the collections changed.
+   */
   function load() {
     loading ??= settings.api.knowledgeList()
-      .then((answer) => { list = answer?.collections ?? []; })
-      .catch(() => {}) // the names are missing until the next try; the choice itself is kept
+      .then((answer) => {
+        list = answer?.collections ?? [];
+        failed = null;
+      })
+      .catch((err) => { failed = errorText(err); })
       .finally(() => {
         loading = null;
         dropDeleted();
@@ -77,11 +85,12 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
     if (view !== shownView) {
       shownView = view;
       picker?.close({ focus: false }); // it was about the chat shown before
+      failed = null;
       if (list) dropDeleted();
     }
     const now = ids();
-    if (now.length && !list && !loading) load();
-    const v = chipView(now, list, { remote: isRemoteModel(state.selectedModel) });
+    if (now.length && !list && !loading && !failed) load();
+    const v = chipView(now, list, { remote: isRemoteModel(state.selectedModel), failed });
     setText(label, v.label);
     if (chip.title !== v.title) {
       chip.title = v.title;
@@ -89,6 +98,7 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
     }
     chip.classList.toggle('is-on', v.on);
     chip.classList.toggle('is-blocked', v.blocked);
+    chip.classList.toggle('is-failed', v.failed);
     chip.disabled = Boolean(view?.readOnly);
     setHidden(line, !v.blocked || Boolean(view?.readOnly));
   }
@@ -123,9 +133,8 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
   function draw() {
     if (!picker?.isOpen()) return;
     picker.update(groups());
-    picker.setStatus(list && !groups()[0].options.length
-      ? 'No collections yet. Make one in Library › Knowledge.'
-      : list ? null : 'The collections could not be read. Close this list and try again.');
+    picker.setStatus(failed || !list ? `The collections could not be read. ${failed ?? ''} Close this list and open it again to try again.`.replace('  ', ' ')
+      : groups()[0].options.length ? null : 'No collections yet. Make one in Library › Knowledge.');
   }
 
   async function open() {
