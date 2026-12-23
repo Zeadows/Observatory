@@ -26,6 +26,11 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 
 ## Planned features
 
+- **Brain view (Labs, later, 2026-12-24):** run a small model that has published feature sets
+  through a separate local engine and show which features light up for each word, with plain
+  labels marked as guesses. Works only for supported small models; says so otherwise.
+- **Search across chats, export and backup of chats (2026-12-24):** check what exists, fill the gaps.
+
 Engine picks per area (models, images, voice, documents, search, browser) are in
 `docs/architecture/2026-12-11-engine-choices.md`. Each stage re-checks its pick when it starts.
 
@@ -63,8 +68,10 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
   one shown repair try with the exact error. Small models gain the most.
 - **Workflows tab (approved, after H4 and sub-agents):** build and save big multi-step agent
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
-  - **Design direction (2026-12-11): Observatory is the conductor, not a rebuild.** Never
-    re-create what a mature open-source tool already does well. Integrate it as an optional box.
+  - **Design direction (changed 2026-12-24): built into Observatory.** My own node graph that
+    looks and works like ComfyUI's, with templates and image generation in the app. Licences and
+    the open GPL question are in `docs/architecture/2026-12-24-roadmap-research.md`. Other
+    programs (TiXL, MCP tools) can still be driven from boxes.
   - **AI boxes:** prompt a model, run an agent, search knowledge, check with a vision model, loop,
     branch, ask the user to approve.
   - **Engine boxes:**

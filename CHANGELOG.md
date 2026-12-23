@@ -7,11 +7,13 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ### Planned
 
-Order in `docs/architecture/2026-12-10-roadmap-and-placement.md`.
-- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
-  sub-agents, browser use and computer use.
-- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
-  jobs; later characters, voice, Workflows.
+Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
+- Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
+- Real limits on what agent commands can write (sandbox step 1), then code signing.
+- MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
+- Knowledge collections; a connection to any compatible local server; project memory.
+- Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
+  characters, voice; later browser and computer use.
 
 ## 0.6.0 (2026-12-17)
 

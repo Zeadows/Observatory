@@ -16,6 +16,10 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-17)
 
+- **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
+  (research on similar apps, engines and sandboxing; Workflows now built in the app). First
+  build under it: sandbox step 1 for Windows, on branch `t3/sandbox-windows-writes`.
+
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

@@ -91,6 +91,9 @@ protection; this labelling makes it visible.
 
 ## Order
 
+**Replaced on 2026-12-24** by the order in `2026-12-24-roadmap-research.md`. The table below is
+kept as the record of stages 1–5f.
+
 | # | Stage | Notes |
 |---|---|---|
 | 1 | **H3** run commands | done |

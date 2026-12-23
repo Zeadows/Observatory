@@ -1,8 +1,10 @@
 # Roadmap research and proposed order (2026-12-24)
 
-**Status: proposal. Nothing here is approved yet.** The approved order is still
-`2026-12-10-roadmap-and-placement.md`. This note records three pieces of research and the order
-they suggest, so the reasoning isn't lost.
+**Status: I approved this order on 2026-12-24**, with one change: Workflows is built inside
+Observatory as its own node graph that looks and works like ComfyUI's, not as a bridge to a
+separate ComfyUI (see "Workflows, in the app" below). It replaces the "Order" table in
+`2026-12-10-roadmap-and-placement.md`; where features live is unchanged. This note also records
+the three pieces of research behind it.
 
 ## 1. What similar apps ship today
 
@@ -102,7 +104,7 @@ github.com/google-gemini/gemini-cli (`docs/cli/sandbox.md`), cursor.com/blog/age
 opencode.ai/docs/permissions, docs.kernel.org/userspace-api/landlock.html,
 learn.microsoft.com (AppContainer, CreateRestrictedToken), github.com/microsoft/mxc.
 
-## Proposed order
+## Order (approved 2026-12-24)
 
 | # | Stage | Why here |
 |---|---|---|
@@ -113,19 +115,38 @@ learn.microsoft.com (AppContainer, CreateRestrictedToken), github.com/microsoft/
 | 5 | **Chat branching and agent replay; quick-ask hotkey with "Look at this"; search across chats and export** | Small, visible, expected |
 | 6 | **Knowledge collections** | Expected as a basic |
 | 7 | **OpenAI-compatible engine connection**, with llama-server extras | Opens mixture-of-experts placement and faster replies without managing an engine |
-| 8 | **Project memory; ComfyUI link** (images in chat) | Memory is expected; images are the top missing everyday feature |
+| 8 | **Project memory; Workflows part 1** (the node graph in the app, with AI boxes and image generation) | Memory is expected; images are the top missing everyday feature |
 | 9 | **Tray, background jobs, sub-agents** | Heavier and security-sensitive |
-| 10 | **Compare two models** (a slim Arena), characters, voice | |
-| 11 | **Workflows**, phone access, brain view (Labs), a managed llama-server, sandbox step 2 | |
+| 10 | **Arena**, characters, voice | |
+| 11 | **Workflows part 2** (templates gallery, more boxes), phone access, brain view (Labs), a managed llama-server, sandbox step 2 | |
 | 12 | Browser use, computer use; model routing only if the bench shows it helps | |
 
 Each stage that opens a new door (MCP, web, background jobs, phone access) includes its own
 security review time.
 
-## Decisions I still need to make
+## Workflows, in the app (2026-12-24)
 
-1. Arena: a slim "Compare two models" on the Models page, or the full Labs Arena as approved?
-2. Model routing: park it until the bench shows it helps on one graphics card?
-3. Workflows: ComfyUI bridge first and the node editor later, or the editor as approved?
-4. Sandbox step 1 before sharing more widely?
-5. Brain view: add to Labs as a later experiment?
+I want Workflows inside Observatory, as my own software with full control: a node graph that
+looks, works and feels like ComfyUI's, with templates, not a link to a separate program. This
+replaces the 2026-12-11 "conductor, not a rebuild" direction for Workflows.
+
+Licences checked on GitHub on 2026-12-24:
+
+| Project | Licence | Use |
+|---|---|---|
+| ComfyUI (`comfyanonymous/ComfyUI`) and its frontend (`Comfy-Org/ComfyUI_frontend`) | GPL-3.0 | Copying code from either would make all of Observatory GPL-3.0. Not copied unless I decide to change Observatory's licence |
+| litegraph.js (`jagenjo/litegraph.js`, and the `Comfy-Org/litegraph.js` fork) | MIT | The canvas library ComfyUI's graph was built on. Gives the same look and handling |
+| ComfyUI workflow templates (`Comfy-Org/workflow_templates`) | MIT | Usable as templates; each names ComfyUI node types, so each needs matching boxes here |
+| stable-diffusion.cpp (`leejet/stable-diffusion.cpp`) | MIT | Image generation in the app without Python, the way llama.cpp runs chat models |
+
+Open decision: stay MIT/Apache and build on the MIT pieces (my lead's recommendation), or switch
+Observatory to GPL-3.0 and take ComfyUI's code directly.
+
+## Decisions
+
+1. Arena stays as approved (Labs), placed at stage 10.
+2. Model routing stays planned and is built only if the bench shows it helps on one graphics card.
+3. Workflows: in the app, as above.
+4. Sandbox step 1 comes before sharing more widely.
+5. Brain view (watch which features of a small model light up while it answers) is a later Labs
+   experiment.
