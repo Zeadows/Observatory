@@ -68,6 +68,10 @@ impl StoreLocks for LiveLocks<'_> {
             Store::Trash | Store::Manifest => copy(),
         }
     }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        self.0.knowledge.store().with_lock(copy);
+    }
 }
 
 pub struct Safety {

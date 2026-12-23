@@ -379,3 +379,65 @@ fn the_trash_commands_return_what_the_page_shows() {
     );
     assert_eq!(svc.status()["emptyConfirm"], trash::EMPTY_CONFIRM);
 }
+
+/// S16: a collection that is indexed again while a backup runs is copied as one: every passage
+/// file its list names is in the backup.
+#[test]
+fn a_backup_during_indexing_has_every_passage_file_its_collections_name() {
+    use crate::knowledge::index::Mode;
+    use crate::knowledge::store::SourceKind;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = TempDir::in_workspace();
+    let paths = fx::data_folder(&tmp.0);
+    let mine = TempDir::in_workspace();
+    for n in 0..30 {
+        fs::write(mine.0.join(format!("n{n}.md")), format!("Note {n}.")).unwrap();
+    }
+    let stores = stores(&paths);
+    let knowledge = Arc::clone(&stores.knowledge);
+    knowledge.set_picker(Arc::new(FixedPicker::new([Some(mine.0.clone())])));
+    let id = knowledge.create("Being indexed").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    knowledge.add(&id, SourceKind::Folder, &mut |_| {}).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let indexer = {
+        let (stop, id) = (Arc::clone(&stop), id.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                knowledge.index(&id, None, Mode::All, &mut |_| {}).unwrap();
+            }
+        })
+    };
+    let mut lost = Vec::new();
+    for n in 0..6 {
+        let written = backup::write(
+            &paths.data,
+            &tmp.0.join("backups"),
+            &format!("b{n}"),
+            "manual",
+            &std::collections::BTreeMap::new(),
+            &LiveLocks(&stores),
+        )
+        .unwrap();
+        assert_eq!(written.counts.knowledge, 2);
+        let copy = Path::new(&written.folder)
+            .join(backup::DATA_FOLDER)
+            .join("knowledge")
+            .join(&id);
+        let list: serde_json::Value =
+            serde_json::from_slice(&fs::read(copy.join("collection.json")).unwrap()).unwrap();
+        let files = list["files"].as_array().unwrap();
+        assert_eq!(files.len(), 30);
+        for f in files {
+            let data = f["data"].as_str().unwrap();
+            if !copy.join(format!("{data}.json")).is_file() {
+                lost.push(format!("b{n}: {}", f["label"]));
+            }
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    indexer.join().unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+}

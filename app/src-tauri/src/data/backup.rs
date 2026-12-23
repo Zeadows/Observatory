@@ -112,6 +112,10 @@ pub trait StoreLocks: Send + Sync {
         rel: &str,
         copy: &mut dyn FnMut() -> io::Result<FileEntry>,
     ) -> io::Result<FileEntry>;
+
+    /// Runs `copy` while nothing in the knowledge collections changes. A collection's list
+    /// names its passage files, so one collection is listed and copied as a whole.
+    fn hold_collections(&self, copy: &mut dyn FnMut());
 }
 
 /// At start-up (before any service runs) nothing else writes, so no lock is needed.
@@ -125,6 +129,10 @@ impl StoreLocks for NoLocks {
         copy: &mut dyn FnMut() -> io::Result<FileEntry>,
     ) -> io::Result<FileEntry> {
         copy()
+    }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        copy();
     }
 }
 
@@ -320,7 +328,10 @@ fn fill(
     locks: &dyn StoreLocks,
 ) -> Result<Manifest, String> {
     let target = partial.join(DATA_FOLDER);
-    let mut files: Vec<Found> = collected.files;
+    let (knowledge, mut files): (Vec<Found>, Vec<Found>) = collected
+        .files
+        .into_iter()
+        .partition(|f| f.store == Store::Knowledge);
     // Chats before uploads (see the module notes), then the rest.
     files.sort_by(|a, b| a.store.cmp(&b.store).then(a.rel.cmp(&b.rel)));
     let mut entries = Vec::with_capacity(files.len());
@@ -330,17 +341,41 @@ fn fill(
         .map(|(path, reason)| Skipped { path, reason })
         .collect();
     let mut counts = Counts::default();
-    for f in &files {
-        let src = join_rel(data, &f.rel);
-        let dst = join_rel(&target, &f.rel);
-        let rel = f.rel.clone();
-        let result = locks.hold(f.store, &f.rel, &mut || {
-            copy_hashed(&src, &dst).map(|(bytes, sha256)| FileEntry {
-                path: rel.clone(),
+    let copy = |rel: &str| {
+        copy_hashed(&join_rel(data, rel), &join_rel(&target, rel)).map(|(bytes, sha256)| {
+            FileEntry {
+                path: rel.to_owned(),
                 bytes,
                 sha256,
-            })
+            }
+        })
+    };
+    let mut copied: Vec<(Found, io::Result<FileEntry>)> = Vec::with_capacity(files.len());
+    for f in files {
+        let result = locks.hold(f.store, &f.rel, &mut || copy(&f.rel));
+        copied.push((f, result));
+    }
+    let collections: BTreeSet<&str> = knowledge
+        .iter()
+        .filter_map(|f| f.rel.rsplit_once('/').map(|(folder, _)| folder))
+        .collect();
+    for folder in collections {
+        let before = copied.len();
+        // Listed again under the lock: indexing may have replaced files since the plan.
+        locks.hold_collections(&mut || {
+            for f in layout::collection_files(data, folder) {
+                let result = copy(&f.rel);
+                copied.push((f, result));
+            }
         });
+        if copied.len() == before {
+            skipped.push(Skipped {
+                path: folder.to_owned(),
+                reason: "it was removed while the backup ran".to_owned(),
+            });
+        }
+    }
+    for (f, result) in copied {
         match result {
             Ok(entry) => {
                 counts.files += 1;
@@ -363,13 +398,13 @@ fn fill(
             }
             // Removed since it was listed (an unsent attachment cleaned up, say): not state.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let _ = fs::remove_file(&dst);
+                let _ = fs::remove_file(join_rel(&target, &f.rel));
                 skipped.push(Skipped {
                     path: f.rel.clone(),
                     reason: "it was removed while the backup ran".to_owned(),
                 });
             }
-            Err(e) => return Err(io_text("copy", &src, &e)),
+            Err(e) => return Err(io_text("copy", &join_rel(data, &f.rel), &e)),
         }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));

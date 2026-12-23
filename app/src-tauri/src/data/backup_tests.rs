@@ -404,6 +404,10 @@ impl StoreLocks for ChatLocks {
             _ => copy(),
         }
     }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        copy();
+    }
 }
 
 #[test]

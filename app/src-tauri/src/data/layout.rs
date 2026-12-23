@@ -227,6 +227,17 @@ pub fn collect(data: &Path) -> std::io::Result<Collected> {
     Ok(out)
 }
 
+/// The state files of one knowledge collection as they are now (`rel`: `knowledge/<id>`).
+/// Unlike [`collect`]'s list this can be made while the collection is held still.
+pub fn collection_files(data: &Path, rel: &str) -> Vec<Found> {
+    let dir = join_rel(data, rel);
+    let mut out = Collected::default();
+    if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+        walk(&dir, rel, 2, &mut out);
+    }
+    out.files
+}
+
 fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Collected) {
     let Ok(entries) = fs::read_dir(dir) else {
         out.skipped
