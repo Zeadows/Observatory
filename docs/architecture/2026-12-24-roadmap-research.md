@@ -139,7 +139,7 @@ Licences checked on GitHub on 2026-12-24:
 | ComfyUI workflow templates (`Comfy-Org/workflow_templates`) | MIT | Usable as templates; each names ComfyUI node types, so each needs matching boxes here |
 | stable-diffusion.cpp (`leejet/stable-diffusion.cpp`) | MIT | Image generation in the app without Python, the way llama.cpp runs chat models |
 
-Open decision: stay MIT/Apache and build on the MIT pieces (my lead's recommendation), or switch
+Open decision: stay MIT/Apache and build on the MIT pieces, or switch
 Observatory to GPL-3.0 and take ComfyUI's code directly.
 
 ## Decisions
