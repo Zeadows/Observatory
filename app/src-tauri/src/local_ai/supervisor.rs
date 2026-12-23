@@ -55,12 +55,16 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
-    /// `ollama serve`, listening on loopback only.
+    /// `ollama serve`, listening on loopback only, with Ollama's cloud features (remote
+    /// inference and web search) switched off: Observatory is local-only.
     pub fn ollama_serve(exe: PathBuf) -> Self {
         Self {
             exe,
             args: vec!["serve".into()],
-            env: vec![("OLLAMA_HOST".into(), "127.0.0.1:11434".into())],
+            env: vec![
+                ("OLLAMA_HOST".into(), "127.0.0.1:11434".into()),
+                ("OLLAMA_NO_CLOUD".into(), "1".into()),
+            ],
             output: None,
         }
     }

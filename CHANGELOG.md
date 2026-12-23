@@ -5,6 +5,12 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Changed
+
+- The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
+  search) switched off (`OLLAMA_NO_CLOUD=1`). An Ollama you start yourself is not changed.
+- The README opens with what Observatory is, what is different about it and how to get it.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).

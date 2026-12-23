@@ -1360,3 +1360,13 @@ mod linux {
         assert_eq!(detect::other_apps(&env), ["LM Studio", "llama.cpp server"]);
     }
 }
+
+/// Observatory is local-only: the Ollama it starts listens on this PC only and has Ollama's
+/// cloud features (remote inference and web search) switched off.
+#[test]
+fn the_ollama_observatory_starts_is_loopback_only_with_cloud_features_off() {
+    let spec = super::supervisor::LaunchSpec::ollama_serve("ollama".into());
+    let has = |key: &str, value: &str| spec.env.iter().any(|(k, v)| k == key && v == value);
+    assert!(has("OLLAMA_HOST", "127.0.0.1:11434"));
+    assert!(has("OLLAMA_NO_CLOUD", "1"));
+}
