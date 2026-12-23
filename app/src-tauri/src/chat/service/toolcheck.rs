@@ -133,7 +133,9 @@ pub fn shape(def: &Value) -> String {
                 Some("integer") => "<whole number",
                 Some("number") => "<number",
                 Some("boolean") => "<true or false",
-                Some("array") => "<list of strings",
+                Some("array") if matches!(list_of(p), None | Some("string")) => "<list of strings",
+                Some("array") => "<list",
+                Some("object") => "<object",
                 _ => "\"<text",
             };
             let close = if kind.starts_with('"') { ">\"" } else { ">" };
@@ -146,6 +148,11 @@ pub fn shape(def: &Value) -> String {
         })
         .collect();
     format!("{name} {{{}}}", parts.join(", "))
+}
+
+/// The type a list's items have, when the schema gives one.
+fn list_of(prop: &Value) -> Option<&str> {
+    prop.pointer("/items/type").and_then(Value::as_str)
 }
 
 fn def_named<'a>(defs: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -255,11 +262,15 @@ pub fn check_arguments(name: &str, raw: &Value, defs: &[Value]) -> Check {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    // D20: a plug-in's schema is not Observatory's own: an empty text or a list of anything
+    // can be right, and the plug-in checks its arguments itself.
+    let plugin = name.starts_with(crate::mcp::config::PREFIX);
     let mut out = args.clone();
     for key in &required {
         let blank = match args.get(*key) {
-            None | Some(Value::Null) => true,
-            Some(Value::String(s)) => s.trim().is_empty(),
+            None => true,
+            Some(Value::Null) => !plugin,
+            Some(Value::String(s)) => !plugin && s.trim().is_empty(),
             _ => false,
         };
         if blank {
@@ -309,6 +320,14 @@ pub fn check_arguments(name: &str, raw: &Value, defs: &[Value]) -> Check {
                     return fix(
                         "wrong_type",
                         format!("\"{}\" must be one of: {}.", quoted(key), list.join(", ")),
+                    );
+                }
+            }
+            Some("array") if plugin && list_of(prop) != Some("string") => {
+                if !value.is_array() {
+                    return fix(
+                        "wrong_type",
+                        format!("\"{}\" for {name} must be a list.", quoted(key)),
                     );
                 }
             }

@@ -65,11 +65,69 @@ pub enum RaiseAction {
     },
     /// S8b: let Local AI On start an `ollama.exe` that has no signature (a build of one's own).
     AllowUnsignedOllama,
+    /// D20: let a plug-in's program run as you.
+    McpEnable(Box<McpLaunch>),
+    /// D20: stop asking before one tool of a plug-in.
+    McpToolAllow {
+        server: String,
+        name: String,
+        tool: String,
+        kind: crate::mcp::config::Kind,
+        /// The tool's definition, so a changed one needs a new confirmation.
+        fingerprint: String,
+    },
     /// Take permission settings from a backup being restored that are broader than the
     /// current ones (each change in plain words, from `permissions::restore`).
     RestorePermissions {
         changes: Vec<String>,
     },
+}
+
+/// D20: everything that will run when a plug-in is enabled, as checked on disk just now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpLaunch {
+    pub id: String,
+    pub name: String,
+    pub program: McpFile,
+    pub script: Option<McpFile>,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Why Observatory can't tell what will run (a package runner, no script), if so.
+    pub unverified: Option<&'static str>,
+    /// Tools already switched on, and how many of them run without asking.
+    pub tools_on: usize,
+    pub tools_allowed: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpFile {
+    pub path: String,
+    pub sha256: String,
+    /// The hash confirmed before, when it was another one.
+    pub was: Option<String>,
+    /// "signed by X" or "has no signature"; not looked at for a script.
+    pub signer: Option<String>,
+}
+
+impl McpFile {
+    fn lines(&self, label: &str) -> String {
+        let mut out = format!(
+            "{label}: {}",
+            command_rule_text(serde_json::json!(self.path))
+        );
+        if let Some(signer) = &self.signer {
+            out.push_str(&format!("\n  It {}.", dialog_text(signer)));
+        }
+        if let Some(was) = &self.was {
+            out.push_str(&format!("\n  SHA-256 confirmed before: {was}"));
+        }
+        out.push_str(&format!(
+            "\n  SHA-256{}: {}",
+            if self.was.is_some() { " now" } else { "" },
+            self.sha256
+        ));
+        out
+    }
 }
 
 /// What the native dialog says.
@@ -462,10 +520,10 @@ impl RaiseAction {
                     dialog_text(tool),
                     capability.label(),
                     labelled(
-                        if matches!(scope, Scope::Host(_)) {
-                            "Site"
-                        } else {
-                            "Folder"
+                        match scope {
+                            Scope::Host(_) => "Site",
+                            Scope::Folder(_) => "Folder",
+                            Scope::Server(_) => "Plug-in",
                         },
                         &[scope.text().to_owned()]
                     )
@@ -575,6 +633,74 @@ impl RaiseAction {
                     "Local AI On will also start an ollama.exe that has no signature, so Observatory can't confirm it is Ollama's own program. Only do this if you built Ollama yourself.\n\nA program with a broken signature or one signed by someone else is still refused, and so is an unsigned Ollama installer. It stays until you turn it off in Settings › General › Local AI. {ONLY_IF_YOU}"
                 ),
                 "Allow unsigned Ollama".to_owned(),
+            ),
+            Self::McpEnable(launch) => {
+                let changed = launch.program.was.is_some()
+                    || launch.script.as_ref().is_some_and(|s| s.was.is_some());
+                let mut parts = Vec::new();
+                if changed {
+                    parts.push(
+                        "A file of this plug-in is not the one you confirmed before. If you did not update it, choose Cancel."
+                            .to_owned(),
+                    );
+                }
+                parts.push(format!(
+                    "This runs {} as you. It can do anything you can do on this PC.",
+                    command_rule_text(serde_json::json!(launch.program.path))
+                ));
+                if let Some(why) = launch.unverified {
+                    parts.push(format!("Unverified. {why}"));
+                }
+                parts.push(format!("Plug-in: {}", dialog_text(&launch.name)));
+                parts.push(launch.program.lines("Program"));
+                if let Some(script) = &launch.script {
+                    parts.push(script.lines("Script"));
+                }
+                parts.push(format!(
+                    "Arguments: {}",
+                    if launch.args.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        command_rule_text(serde_json::json!(launch.args))
+                    }
+                ));
+                parts.push(format!(
+                    "Environment: {}",
+                    if launch.env.is_empty() {
+                        "nothing added".to_owned()
+                    } else {
+                        command_rule_text(serde_json::json!(launch.env))
+                    }
+                ));
+                parts.push(if launch.tools_on == 0 {
+                    format!("Its tools stay off until you switch them on. {ONLY_IF_YOU}")
+                } else {
+                    format!(
+                        "Tools you switched on before: {}, of which {} run without asking. A tool whose description changed is switched off. {ONLY_IF_YOU}",
+                        launch.tools_on, launch.tools_allowed
+                    )
+                });
+                (
+                    if changed {
+                        "Run this changed plug-in?".to_owned()
+                    } else {
+                        "Enable this plug-in?".to_owned()
+                    },
+                    parts.join("\n\n"),
+                    "Enable plug-in".to_owned(),
+                )
+            }
+            Self::McpToolAllow {
+                name, tool, kind, ..
+            } => (
+                "Run this plug-in tool without asking?".to_owned(),
+                format!(
+                    "In chats where you switch this plug-in on, the model may use this tool without asking you first:\n  Plug-in: {}\n  Tool: {}\n  You marked it as: {}\n\nThe plug-in runs as you, and Observatory can't limit what its tools do. {ONLY_IF_YOU}",
+                    dialog_text(name),
+                    command_rule_text(serde_json::json!(tool)),
+                    kind.label()
+                ),
+                "Don't ask for this tool".to_owned(),
             ),
             Self::RestorePermissions { changes } => (
                 "Restore these permissions too?".to_owned(),

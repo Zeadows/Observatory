@@ -365,6 +365,8 @@ pub struct ChatService {
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
     workspace_context: Arc<crate::dev::context::Cache>,
+    /// D20: the plug-ins (local tool servers) that are set up and running.
+    pub(crate) plugins: Arc<crate::mcp::manager::Manager>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -433,6 +435,10 @@ impl ChatService {
             workspace_context: Arc::new(crate::dev::context::Cache::new(
                 paths.workspace_embeddings.clone(),
             )),
+            plugins: crate::mcp::manager::Manager::new(
+                Arc::clone(&settings),
+                paths.plugins.clone(),
+            ),
             settings,
             client,
             provider,
@@ -446,6 +452,7 @@ impl ChatService {
 
     /// Records events in `events` (the app passes its one shared log).
     pub fn with_events(mut self, events: Arc<EventLog>) -> Self {
+        self.plugins.set_events(Arc::clone(&events));
         self.events = events;
         self
     }
@@ -539,6 +546,18 @@ impl ChatService {
         setup.reads = setup.developer;
         setup.commands = setup.developer
             && (setup.edits || setup.permission_mode == crate::permissions::mode::Mode::Plan);
+        // D20: a plug-in needs the Coding profile, but no workspace folder. Never for a model
+        // on another computer: a result would leave this PC.
+        if profile.grants_capability(Capability::Read)
+            && !setup.destination().remote
+            && setup.can_call_tools()
+        {
+            setup.plugins = self.wanted_plugins(
+                &setup.settings,
+                chat,
+                setup.permission_mode == crate::permissions::mode::Mode::Plan,
+            );
+        }
         if setup.destination().remote {
             if setup.permission_mode == crate::permissions::mode::Mode::Bypass {
                 setup.permission_mode = crate::permissions::mode::Mode::Manual;
@@ -623,6 +642,7 @@ impl ChatService {
 
     /// Logs every finished turn to `log`.
     pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
+        self.plugins.set_log(Arc::clone(&log));
         self.log = Some(log);
         self
     }
@@ -636,6 +656,11 @@ impl ChatService {
         self.picker = Some(picker);
         self.chosen = chosen;
         self
+    }
+
+    /// D20: the system file window, for choosing a plug-in's program.
+    pub(crate) fn picker(&self) -> Option<Arc<dyn crate::data::picker::FolderPicker>> {
+        self.picker.clone()
     }
 
     #[cfg(test)]
@@ -1454,6 +1479,7 @@ mod extras;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
 mod commands;
+mod plugins;
 mod request;
 pub(crate) use request::graded_thinking;
 /// M1: a reply's usage over every request it made.

@@ -242,6 +242,7 @@ impl ChatService {
                     .destination()
                     .remote
                     .then(|| run.setup.destination().origin.clone()),
+                outside: run.outside.clone(),
                 ..ask::AskScope::default()
             };
             // H9: the remote change count this card was shown under. A change or command from

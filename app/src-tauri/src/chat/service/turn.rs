@@ -17,7 +17,7 @@ use crate::dev::{
 };
 use crate::events::EventKind;
 use crate::permissions::engine::{
-    CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
+    CallFacts, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate, verdict_json,
 };
 use crate::permissions::model::{Capability, Decision};
 use crate::settings::service::{Setup, model_options};
@@ -341,6 +341,8 @@ impl ChatService {
             estimated_tokens: None,
             context_message: None,
             context_note: None,
+            plugin_note: None,
+            outside: None,
             compaction_note: None,
             failed_compaction: None,
             workspace_folders: Vec::new(),
@@ -454,7 +456,7 @@ impl ChatService {
 
     /// Budgets never change the wire definitions. A lost capability can remove its tools.
     fn remove_revoked_tools(&self, run: &TurnRun, body: &mut Value) {
-        if !run.setup.developer || body.get("tools").is_none() {
+        if !run.tool_loop() || body.get("tools").is_none() {
             return;
         }
         let settings = self.settings.get().ok();
@@ -467,6 +469,11 @@ impl ChatService {
                     has(Capability::Execute)
                 } else if edits::is_write_tool(name) {
                     has(Capability::Write) && state.mode != crate::permissions::mode::Mode::Plan
+                } else if run.setup.plugin_tool(name).is_some() {
+                    // D20: switched off (the plug-in, the tool or the chat) while the reply runs.
+                    self.decide(run, name, &json!({}), true, 0, 1, false, &[])
+                        .decision
+                        != Decision::Deny
                 } else {
                     !dev_tools::TOOL_NAMES.contains(&name) || has(Capability::Read)
                 }
@@ -688,7 +695,7 @@ impl ChatService {
         let mut final_stats = TurnStats::default();
         // S5: the kind of failure the page can act on (a context overflow), with its detail.
         let mut failure: Option<(&str, Value)> = None;
-        let with_tools = run.request.get("tools").is_some();
+        let mut with_tools = run.request.get("tools").is_some();
         // H3: the host schedules the first test command the user asked for; the final status
         // needs a pass of every one.
         let requested_tests = chat
@@ -812,6 +819,32 @@ impl ChatService {
                         }
                     } else {
                         set_num_ctx(&mut current, run.setup.options.get("num_ctx"));
+                    }
+                }
+            }
+            // D20: the plug-ins start here, on the worker, before the first request. Their tools
+            // are then fixed for the whole reply.
+            if round_no == 0
+                && !run.setup.plugins.is_empty()
+                && self.start_plugins(&mut run, &cancel, &mut sink)
+            {
+                match self.make_request(
+                    &run,
+                    &[],
+                    run.setup.developer,
+                    run.skills.can_offer_tool(),
+                    0,
+                ) {
+                    Ok(body) => {
+                        initial_tools = body.get("tools").cloned();
+                        with_tools = initial_tools.is_some();
+                        run.record.note_tools(&body);
+                        current = body;
+                    }
+                    Err(problem) => {
+                        error = Some(problem);
+                        final_reason = FinishReason::Failed;
+                        break;
                     }
                 }
             }
@@ -1460,15 +1493,15 @@ impl ChatService {
                             crate::permissions::model::ToolClass::Needs(capability) => {
                                 self.workspace_for(&run, capability)
                             }
-                            crate::permissions::model::ToolClass::Skill => Vec::new(),
+                            crate::permissions::model::ToolClass::Skill
+                            | crate::permissions::model::ToolClass::Mcp => Vec::new(),
                         }
                     })
                 } else {
                     Vec::new()
                 };
                 let pre = run
-                    .setup
-                    .developer
+                    .tool_loop()
                     .then(|| checks.pre(name, raw, &offered, &offered_defs, &workspace));
                 // A checked call runs with its arguments as checked ("40" read as 40).
                 // A preflight fix runs the corrected arguments and keeps the model's original.
@@ -1584,7 +1617,7 @@ impl ChatService {
                     verdict.reason.push(' ');
                     verdict.reason.push_str(policy::WORKSPACE_ROOT_HINT);
                 }
-                if !run.setup.developer {
+                if !run.tool_loop() {
                     // No file tools were offered in this reply: chat mode never runs a file tool,
                     // whatever the model asks for (and the model is not answered).
                     self.note_decision(
@@ -1727,6 +1760,83 @@ impl ChatService {
                         last_tool_message = Some(extra.len() - 1);
                     } else {
                         notes.push(text);
+                    }
+                    continue;
+                }
+                if let Some(tool) = run.setup.plugin_tool(name).cloned() {
+                    // D20: a plug-in's tool. Refused (and counted) unless this request offered
+                    // it and the reply has steps left; otherwise asked about and run.
+                    if matches!(verdict.rule, "notOffered" | "limit") {
+                        let text = if verdict.rule == "limit" {
+                            format!(
+                                "Lookup limit reached ({} per reply). Answer now with what you have.",
+                                run.setup.max_lookups
+                            )
+                        } else {
+                            format!(
+                                "Refused: {name} was switched off, so it was not run. Answer with what you have."
+                            )
+                        };
+                        self.note_decision(
+                            &mut round,
+                            &run.chat_id,
+                            name,
+                            None,
+                            &verdict,
+                            None,
+                            &limits,
+                            false,
+                        );
+                        round.results.push(request_record::result_value(
+                            name,
+                            ("limit", "not run"),
+                            "not run",
+                            &text,
+                        ));
+                        if offered.contains(name) {
+                            extra.push(
+                                json!({ "role": "tool", "tool_name": name, "content": text }),
+                            );
+                            last_tool_message = Some(extra.len() - 1);
+                        } else {
+                            notes.push(text);
+                        }
+                        continue;
+                    }
+                    let outcome = self.plugin_call(
+                        &run,
+                        &tool,
+                        args,
+                        (lookups.len() - changes_used - command_steps, max_lookups),
+                        &cancel,
+                        &mut sink,
+                    );
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        Some(&outcome.id),
+                        &outcome.verdict,
+                        outcome.answer,
+                        &limits,
+                        outcome.timed_out,
+                    );
+                    if outcome.outside && run.outside.is_none() {
+                        run.outside = Some(tool.server_name.clone());
+                    }
+                    if outcome.ran && tool.kind != crate::mcp::config::Kind::Read {
+                        // It may have changed files: looking again is not a repeat.
+                        checks.forget_calls();
+                    }
+                    round.results.push(outcome.result);
+                    lookups.push(JsonValue::Object(outcome.lookup));
+                    extra.push(
+                        json!({ "role": "tool", "tool_name": name, "content": agent::data(&outcome.model) }),
+                    );
+                    last_tool_message = Some(extra.len() - 1);
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        break;
                     }
                     continue;
                 }
@@ -2175,7 +2285,7 @@ impl ChatService {
             }
             let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
-            if run.setup.developer
+            if run.tool_loop()
                 && (wants_more || repeat_limit)
                 && !stopped
                 && checks.stopped.is_none()
@@ -2190,6 +2300,7 @@ impl ChatService {
                         dev_tools::TOOL_NAMES.contains(&o.as_str())
                             || edits::is_write_tool(o)
                             || o == commands::NAME
+                            || run.setup.plugin_tool(o).is_some()
                     });
                 checks.stopped = if repeat_limit {
                     Some(StopReason::Repeats)
@@ -2277,7 +2388,11 @@ impl ChatService {
                 && skill_tool
                 && known_count > 0
                 && run.skills.can_offer_tool();
-            final_only = calls_used >= max_calls || !(dev_next || skill_next);
+            let plugin_next = wants_more
+                && checks.stopped.is_none()
+                && lookups.len() - changes_used - command_steps < max_lookups
+                && self.plugins_still_on(&run);
+            final_only = calls_used >= max_calls || !(dev_next || skill_next || plugin_next);
             if final_only {
                 extra.push(
                     json!({"role": "user", "content": format!("[Observatory] {FINAL_ANSWER}")}),
@@ -2496,6 +2611,9 @@ impl ChatService {
         if let Some(note) = run.compaction_note.take() {
             message.set("compactionNote", note);
         }
+        if let Some(note) = run.plugin_note.take() {
+            message.set("pluginNote", note);
+        }
         if let Some(note) = run.context_note.take() {
             message.set("contextNote", note);
         }
@@ -2686,8 +2804,12 @@ impl ChatService {
             }
             _ => state.workspace.clone(),
         };
-        let scope = call_scope(&workspace, tool, args);
-        evaluate(
+        let scope = if run.setup.plugin_tool(tool).is_some() {
+            self.plugin_scope(run, settings.as_ref(), tool)
+        } else {
+            call_scope(&workspace, tool, args)
+        };
+        let verdict = evaluate(
             &state,
             &CallFacts {
                 tool,
@@ -2698,7 +2820,9 @@ impl ChatService {
                 overwrite,
                 task_folders,
             },
-        )
+        );
+        // D20: a plug-in's result in this reply makes every change and plug-in action ask.
+        after_outside(verdict, run.outside.as_deref())
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
@@ -2934,6 +3058,11 @@ pub(super) struct TurnRun {
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
+    /// D20: why a plug-in is missing from this reply, or which of its tools changed.
+    pub(super) plugin_note: Option<String>,
+    /// D20: the plug-in whose result this reply read first. Set once, never cleared: from then
+    /// on commands and changes ask.
+    pub(super) outside: Option<String>,
     compaction_note: Option<String>,
     failed_compaction: Option<Value>,
     pub(super) workspace_folders: Vec<String>,
@@ -2942,6 +3071,12 @@ pub(super) struct TurnRun {
 }
 
 impl TurnRun {
+    /// Whether the reply has tools of its own to run (the workspace's or a plug-in's), so its
+    /// calls are checked, answered and counted.
+    fn tool_loop(&self) -> bool {
+        self.setup.developer || !self.setup.mcp.is_empty()
+    }
+
     fn prompt_chars(&self) -> usize {
         self.base_chars + self.context_message.as_deref().map_or(0, js_len)
     }
@@ -3325,6 +3460,7 @@ impl CallChecks {
                 || edits::is_write_tool(name)
                 || name == commands::NAME
         };
+        let is_plugin_tool = |name: &str| name.starts_with(crate::mcp::config::PREFIX);
         let is_offered = offered.iter().any(|o| o == name);
         if is_developer_tool(name) && !is_offered {
             let args = parse_arguments(raw.clone());
@@ -3333,7 +3469,11 @@ impl CallChecks {
             }
             return Pre::Normal(args);
         }
-        if name == LOAD_SKILL || !offered.iter().any(|o| is_developer_tool(o)) {
+        if name == LOAD_SKILL
+            || !offered
+                .iter()
+                .any(|o| is_developer_tool(o) || is_plugin_tool(o))
+        {
             return Pre::Normal(parse_arguments(raw.clone()));
         }
         let check = if is_offered {

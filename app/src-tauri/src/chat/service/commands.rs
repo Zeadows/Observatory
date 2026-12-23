@@ -4,7 +4,9 @@ use super::{
 };
 use crate::chat::request_record;
 use crate::dev::commands::{self, NAME, Plan};
-use crate::permissions::engine::{CallFacts, Verdict, call_scope, command_verdict_for, evaluate};
+use crate::permissions::engine::{
+    CallFacts, Verdict, after_outside, call_scope, command_verdict_for, evaluate,
+};
 use crate::permissions::model::{Capability, Decision};
 use observatory_chats::{JsonObject, JsonValue, new_message_id, now_iso};
 use observatory_ollama::CancelToken;
@@ -60,6 +62,7 @@ impl ChatService {
                     task_folders: &[],
                 },
             );
+            let mut safe_git = false;
             if let Some(plan) = plan
                 && verdict.decision != Decision::Deny
             {
@@ -77,12 +80,16 @@ impl ChatService {
                     };
                     verdict =
                         command_verdict_for(verdict, plan, &settings, mode, destination.remote);
+                    safe_git = verdict.rule == "safeGit";
                 }
             }
-            (verdict, workspace)
+            // D20: after a plug-in's result every command asks, Bypass and trust included.
+            // What may run stays the same: restricted Git is still run restricted.
+            let verdict = after_outside(verdict, run.outside.as_deref());
+            (verdict, workspace, safe_git)
         };
 
-        let (mut verdict, workspace) = decide(None);
+        let (mut verdict, workspace, _) = decide(None);
         let mut lookup = JsonObject::new();
         lookup.insert("id", id.as_str());
         lookup.insert("tool", NAME);
@@ -164,6 +171,8 @@ impl ChatService {
                     rule: verdict.rule.into(),
                     remote_origin: destination.remote.then(|| destination.origin.clone()),
                     changed_since: note.as_ref().map(|(change, _)| *change),
+                    outside: run.outside.clone(),
+                    plugin: None,
                 };
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;
@@ -299,7 +308,8 @@ impl ChatService {
                 .get()
                 .ok()
                 .map(|s| crate::permissions::mode::change_generation(&s));
-            verdict = decide(Some(&plan)).0;
+            let safe_git;
+            (verdict, _, safe_git) = decide(Some(&plan));
             if answer == Some("once") && decided_at != answered_at {
                 answer = Some("revoked");
                 verdict.decision = Decision::Deny;
@@ -325,8 +335,8 @@ impl ChatService {
             // given while it ran.
             // F5: explicit Bypass and restricted read-only Git are the documented exceptions
             // to the check at launch.
-            let checked_launch = !matches!(verdict.rule, "safeGit" | "bypass");
-            let remote_run = destination.remote && verdict.rule != "safeGit";
+            let checked_launch = !safe_git && verdict.rule != "bypass";
+            let remote_run = destination.remote && !safe_git;
             let changed = [plan.place.root.to_string_lossy().into_owned()];
             let mut run_id = 0;
             if remote_run {
@@ -376,7 +386,7 @@ impl ChatService {
                 }
                 checked
             };
-            let output = if verdict.rule == "safeGit" {
+            let output = if safe_git {
                 commands::run_readonly_git(&plan, limits, cancel)
             } else if checked_launch {
                 commands::run_checked(&plan, limits, cancel, &still_approved)

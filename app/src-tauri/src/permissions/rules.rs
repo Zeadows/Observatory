@@ -57,6 +57,7 @@ impl SavedRule {
         let (kind, text) = match &self.scope {
             Scope::Folder(p) => ("folder", p.as_str()),
             Scope::Host(h) => ("host", h.as_str()),
+            Scope::Server(s) => ("server", s.as_str()),
         };
         json!({
             "effect": self.effect.id(),
@@ -83,6 +84,7 @@ impl SavedRule {
         let scope = match text("scopeKind").unwrap_or("folder") {
             "folder" => Scope::folder(scope_text),
             "host" => Scope::host(scope_text),
+            "server" => Scope::Server(scope_text.to_owned()),
             _ => return None,
         };
         let tool = text("tool")?;
