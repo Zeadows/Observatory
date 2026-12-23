@@ -1831,3 +1831,125 @@ fn saved_and_forget_with_nothing_saved() {
         .unwrap();
     assert_eq!(forgot["forgotten"], false);
 }
+
+/// S15: like [`send`], for Try again on `reply`.
+fn again(svc: &Arc<ChatService>, id: &str, reply: &str, model: &str) -> Result<Value, String> {
+    let (tx, rx) = mpsc::channel();
+    svc.try_again(
+        id,
+        Some(reply),
+        model,
+        &switch::Resend::default(),
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )?;
+    Ok(until_saved(&rx))
+}
+
+fn shown_ids(svc: &ChatService, id: &str) -> Vec<String> {
+    let chat = svc.store.get(id).unwrap().unwrap();
+    chat.messages().iter().map(|m| m.id().to_owned()).collect()
+}
+
+/// S15: Try again and Edit inside a summarised part send only what comes before that point. The
+/// summary reaches past it, so it neither applies nor needs a choice.
+#[test]
+fn try_again_and_edit_inside_a_summarised_part_work_on_another_computer() {
+    let local = server("local answer");
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "First question", &model).unwrap();
+    send(&svc, Some(&id), "Second question", &model).unwrap();
+    send(&svc, Some(&id), "Third question", &model).unwrap();
+    let ids = shown_ids(&svc, &id);
+    svc.summary_save(&id, &ids[0], &ids[3], "LOCAL NOTE", "")
+        .unwrap();
+    let last_body = || chats(&remote).last().unwrap()["messages"].to_string();
+
+    // The first reply, and the second one: both are inside the summary.
+    again(&svc, &id, &ids[1], &model).unwrap();
+    let text = last_body();
+    assert!(text.contains("First question"), "{text}");
+    assert!(!text.contains("LOCAL NOTE") && !text.contains("Second question"));
+    svc.show_branch(&id, &ids[5]).unwrap();
+    again(&svc, &id, &ids[3], &model).unwrap();
+    let text = last_body();
+    assert!(text.contains("Second question"), "{text}");
+    assert!(!text.contains("LOCAL NOTE") && !text.contains("Third question"));
+
+    // Edit: the first question (nothing comes before it) and the second.
+    for (at, words) in [(0, "First, edited"), (2, "Second, edited")] {
+        svc.show_branch(&id, &ids[5]).unwrap();
+        let (tx, rx) = mpsc::channel();
+        svc.edit(
+            &id,
+            &ids[at],
+            words,
+            &model,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+        until_saved(&rx);
+        let text = last_body();
+        assert!(text.contains(words), "{text}");
+        assert!(!text.contains("LOCAL NOTE") && !text.contains("Third question"));
+    }
+    // Shown whole again, the summary counts again: it still needs its choice.
+    svc.show_branch(&id, &ids[5]).unwrap();
+    let error = send(&svc, Some(&id), "Fourth question", &model).unwrap_err();
+    assert!(error.contains("has a summary saved on this PC"), "{error}");
+    assert_eq!(through(&error), ids[3]);
+}
+
+/// S15: text of a version that is not shown never reaches another computer: not on Try again on
+/// an earlier reply, and not after switching.
+#[test]
+fn hidden_text_never_reaches_another_computer() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "Shared question", &model).unwrap();
+    send(&svc, Some(&id), "HIDDEN-LATER question", &model).unwrap();
+    // Written on this PC, in the part that is about to be hidden.
+    send(&svc, Some(&id), "LOCAL-ONLY question", "qwen3:8b").unwrap();
+    let old = shown_ids(&svc, &id);
+    let clean = |body: &Value| {
+        let text = body.to_string();
+        for hidden in ["HIDDEN-LATER", "LOCAL-ONLY", "4217"] {
+            assert!(!text.contains(hidden), "{hidden} was sent: {text}");
+        }
+    };
+    let sent = chats(&remote).len();
+    // Nothing shown before the first reply is this PC's, so nothing needs a choice.
+    again(&svc, &id, &old[1], &model).unwrap();
+    send(&svc, Some(&id), "NEW-LINE question", &model).unwrap();
+    let bodies = chats(&remote);
+    assert_eq!(bodies.len(), sent + 2);
+    bodies[sent..].iter().for_each(clean);
+    let new = shown_ids(&svc, &id);
+
+    // The old line again: its own text needs the choice, and the new line stays out.
+    svc.show_branch(&id, &old[5]).unwrap();
+    let error = send(&svc, Some(&id), "After the switch", &model).unwrap_err();
+    assert_eq!(through(&error), old[5]);
+    assert_eq!(chats(&remote).len(), sent + 2, "nothing was sent");
+    svc.choose_history(&id, &model, "include", &old[5]).unwrap();
+    send(&svc, Some(&id), "After the switch", &model).unwrap();
+    let text = chats(&remote).last().unwrap().to_string();
+    assert!(
+        text.contains("HIDDEN-LATER") && !text.contains("NEW-LINE"),
+        "{text}"
+    );
+
+    // That choice was about the old line; the new line still sends only its own text.
+    svc.show_branch(&id, new.last().unwrap()).unwrap();
+    send(&svc, Some(&id), "On the new line", &model).unwrap();
+    clean(chats(&remote).last().unwrap());
+}

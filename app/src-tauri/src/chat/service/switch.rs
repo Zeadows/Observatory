@@ -244,6 +244,10 @@ const SUMMARIES_CHOSEN: &str = "summaries";
 /// It goes to `destination` only under a choice made after it was saved. Returns the last
 /// message a summary that no choice covers stands in for. A summary that "Start fresh" leaves
 /// out anyway is not counted.
+///
+/// `active` is about the whole conversation shown, and `messages` may be only its start (Edit and
+/// Try again, S15). A summary reaching past `messages` is not sent with them: the branch about
+/// to start doesn't show all it covers. So it is ignored, never cut to fit.
 fn unchosen_summary(
     active: &[Active],
     saved: Option<&(Choice, String, Vec<String>)>,
@@ -258,6 +262,7 @@ fn unchosen_summary(
     };
     active
         .iter()
+        .filter(|a| a.last < messages.len())
         .filter(|a| a.first >= withheld)
         .filter(|a| saved.is_none_or(|(_, _, ids)| !ids.contains(&a.summary.id)))
         .map(|a| a.last)
