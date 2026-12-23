@@ -426,6 +426,7 @@
 .plugin-tool .set-help { overflow-wrap: anywhere; }
 .plugin-tool .set-control { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
 .plugin-tool-name { font-family: var(--font-mono); font-size: var(--t-sm); overflow-wrap: anywhere; margin-right: var(--s2); }
+.plugin-tool-all { justify-self: start; align-self: flex-start; padding-left: 0; font-size: var(--t-xs); min-height: 24px; }
 .plugin-presets { display: grid; gap: var(--s3); }
 .plugin-steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); font-size: var(--t-sm); color: var(--text-2); }
 .plugin-steps code { font-size: var(--t-xs); overflow-wrap: anywhere; user-select: text; }

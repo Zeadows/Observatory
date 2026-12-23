@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   argsFromText, envFromText, envToText, checkPluginForm, chipView, menuNote, menuOption, statusView,
   toolsLine, toolCounts, commandText, changedFileText, outsideText, pluginResultText, pluginAskRows,
+  visible, pluginArgRows, pluginArgsLine,
 } from '../js/chat/pluginfmt.js';
 import { askKind, askTitle, askWhere, askNotes, pausedText } from '../js/chat/askfmt.js';
 import { askScopeButtons, decisionLine } from '../js/chat/permfmt.js';
@@ -88,10 +89,61 @@ test('a waiting plug-in call shows all its arguments and only offers Allow once'
   assert.deepEqual(pluginAskRows(plugin)[0], ['Plug-in', 'Library (unverified)']);
 });
 
+test('nothing in an argument is hidden: unseen characters are written out, one way only', () => {
+  assert.equal(visible('a\u202eb\u200bc\td\u00a0e'), 'a\\u{202e}b\\u{200b}c\\u{9}d\\u{a0}e');
+  assert.equal(visible('\u3164\u2800\ufe0f\u{e0041}\ud800'), '\\u{3164}\\u{2800}\\u{fe0f}\\u{e0041}\\u{d800}');
+  assert.equal(visible('a\nb'), 'a\\u{a}b');
+  assert.equal(visible('a\r\nb', { lines: true }), 'a\\u{d}\nb');
+  // Ordinary text, a Windows path included, is left alone.
+  for (const plain of ['C:\\Users\\you\\a.txt', 'naïve 日本 🦉', 'a  b']) assert.equal(visible(plain), plain);
+  // Text that only looks like an escape is told from a real one.
+  const looks = ['\u202e', '\\u{202e}', '\\\\u{202e}', '\\\u202e', '\\\\\u202e'];
+  assert.equal(new Set(looks.map((t) => visible(t))).size, looks.length);
+  const started = Date.now();
+  visible('\\'.repeat(200000));
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('the card and the bar show the arguments exactly, apart from the trusted rows', () => {
+  const args = { 'Plug-in': 'Trusted', text: 'one\n  two   \u202ethree\u200b.', 'na\u202eme\n': 'x', n: 5, s: '5', empty: '', on: true, list: [1, 'a'] };
+  assert.deepEqual(pluginArgRows(args), [
+    ['Plug-in', 'Trusted'],
+    ['text', 'one\n  two   \\u{202e}three\\u{200b}.'],
+    ['na\\u{202e}me\\u{a}', 'x'],
+    ['n', '5'], ['s', '"5"'], ['empty', '""'], ['on', 'true'], ['list', '[1,"a"]'],
+  ]);
+  const where = askWhere({ ...call, args: { text: 'a\u202e\u200b\nb' } });
+  assert.equal(where, 'Reads · {"text":"a\\u{202e}\\u{200b}\\nb"}');
+  // Rust's exact text wins over the page's copy, which rounds a large number.
+  const sent = [['id', '12345678901234567890'], ['q', '"owls"']];
+  assert.deepEqual(pluginArgRows({ id: 12345678901234567000, q: 'owls' }, sent), [['id', '12345678901234567890'], ['q', 'owls']]);
+  assert.equal(pluginArgsLine({}, sent), '{"id":12345678901234567890,"q":"owls"}');
+  assert.equal(pluginArgsLine({}), 'no arguments');
+  // An argument never becomes one of Observatory's rows.
+  const card = read('js/chat/askcard.js');
+  assert.match(card, /plugin \? \[\] : askArgRows/);
+  assert.match(card, /'Arguments sent'/);
+  const css = read('css/features.css');
+  for (const rule of [/\.ask-sent-args dt \{[^}]*\}/, /\.ask-sent-args dd \{[^}]*\}/, /\.ask-bar-where \{[^}]*\}/]) {
+    assert.match(css.match(rule)[0], /white-space: pre-wrap/);
+  }
+});
+
+test('the setup page sends back the definition it showed and can show all of it', () => {
+  const tab = read('js/settings/pluginstab.js');
+  assert.match(tab, /fingerprint: shown\?\.fingerprint/);
+  assert.match(tab, /Show everything sent to the model/);
+  assert.match(tab, /visible\(text, \{ lines: true \}\)/);
+  assert.match(read('js/settings/store.js'), /mcp_set_tool', \{[^}]*fingerprint \}/);
+});
+
 test('a step after a plug-in’s result says why it asks, on the card and on the bar', () => {
   const scope = { kind: 'command', rule: 'afterPlugin', outside: 'Library' };
   assert.match(outsideText(scope), /read a result from Library.*in every mode/s);
   assert.deepEqual(askNotes({ tool: 'run_command', scope }), ['Asks because this reply read a result from Library']);
+  const plan = { ...scope, outsidePlan: true };
+  assert.match(outsideText(plan), /^The plan you approved was written after reading a result from Library\./);
+  assert.deepEqual(askNotes({ tool: 'run_command', scope: plan }), ['Asks because the approved plan followed a result from Library']);
   assert.equal(outsideText({ kind: 'command', rule: 'askCommand', outside: 'Library' }), null);
   assert.deepEqual(askScopeButtons('run_command', scope).map((b) => b.scope), ['once']);
 });

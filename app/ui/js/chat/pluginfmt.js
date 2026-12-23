@@ -27,9 +27,60 @@ export const isPluginTool = (name) => typeof name === 'string' && name.startsWit
 
 /** A tool's name for people: "search (Offline library)" when the record says where it is from. */
 export function pluginToolLabel(tool, plugin = null) {
-  if (plugin?.tool) return plugin.server ? `${plugin.tool} (${plugin.server})` : plugin.tool;
+  if (plugin?.tool) return visible(plugin.server ? `${plugin.tool} (${plugin.server})` : plugin.tool);
   const parts = String(tool ?? '').split('__');
   return parts.length >= 3 ? `${parts.slice(2).join('__')} (${parts[1]})` : String(tool ?? '');
+}
+
+// Characters a reader can't see, or can't tell from an ordinary space: control and direction
+// characters, zero-width ones, blank letters, odd spaces, unassigned and private ones.
+const UNSEEN = '[\\p{C}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}\\u2800]|(?! )\\p{Zs}';
+const UNSEEN_AT = new RegExp(UNSEEN, 'uy');
+const TOKENS = new RegExp(`\\\\+|${UNSEEN}`, 'gu');
+
+/**
+ * Text from a model or a plug-in with nothing hidden: an unseen character is written as
+ * `\u{202e}`. Backslashes right before one, or before a `u{` that was there already, are
+ * doubled, so what is shown always stands for one text. `lines`: a line break stays one.
+ */
+export function visible(text, { lines = false } = {}) {
+  const all = String(text ?? '');
+  const escaped = (at) => {
+    UNSEEN_AT.lastIndex = at;
+    return UNSEEN_AT.test(all) && !(lines && all[at] === '\n');
+  };
+  return all.replace(TOKENS, (found, at) => {
+    if (found[0] === '\\') {
+      const next = at + found.length;
+      return all.startsWith('u{', next) || escaped(next) ? found + found : found;
+    }
+    return escaped(at) ? `\\u{${found.codePointAt(0).toString(16)}}` : found;
+  });
+}
+
+/** The arguments of a waiting call as [name, exact JSON text]: Rust's own text when the ask
+ * carries it, because the page would round a very large number. */
+function argPairs(args, sent) {
+  if (Array.isArray(sent)) return sent.map(([k, v]) => [String(k), String(v)]);
+  return Object.entries(args && typeof args === 'object' ? args : {}).map(([k, v]) => [k, JSON.stringify(v)]);
+}
+
+const isJson = (text) => { try { JSON.parse(text); return true; } catch { return false; } };
+
+/** The rows under "Arguments sent": [name, value]. A text is shown as itself with its line
+ * breaks, and in quotes when it could be taken for something else (5, true, nothing). */
+export function pluginArgRows(args, sent) {
+  return argPairs(args, sent).map(([name, json]) => {
+    const value = json.startsWith('"') ? JSON.parse(json) : null;
+    const plain = value !== null && value !== '' && value.trim() === value && !isJson(value);
+    return [visible(name), plain ? visible(value, { lines: true }) : visible(json)];
+  });
+}
+
+/** All arguments on one line, for the bar. */
+export function pluginArgsLine(args, sent) {
+  const pairs = argPairs(args, sent);
+  return pairs.length ? visible(`{${pairs.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`) : 'no arguments';
 }
 
 export const kindText = (kind) => KIND_LABEL[kind] ?? KIND_LABEL.notSure;
@@ -172,7 +223,7 @@ export function menuOption(server) {
 /** The rows of a plug-in call's ask card above its arguments. */
 export function pluginAskRows(plugin) {
   const rows = [['Plug-in', plugin?.unverified ? `${plugin.server} (${UNVERIFIED.toLowerCase()})` : String(plugin?.server ?? '')]];
-  rows.push(['Tool', String(plugin?.tool ?? '')]);
+  rows.push(['Tool', visible(plugin?.tool)]);
   rows.push(['What it does', kindText(plugin?.kind)]);
   if (plugin?.program) rows.push(['Program', plugin.program]);
   return rows;
@@ -184,12 +235,14 @@ export const PLUGIN_ACCESS = 'The plug-in is a program that runs as you: it can 
 export function outsideText(scope) {
   if (scope?.rule !== 'afterPlugin') return null;
   const name = scope.outside || 'a plug-in';
-  return `This reply has read a result from ${name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it asks, in every mode.`;
+  const how = scope.outsidePlan ? 'The plan you approved was written after reading' : 'This reply has read';
+  return `${how} a result from ${name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it asks, in every mode.`;
 }
 
 /** The same in a few words, for the bar above the message box. */
 export function outsideShort(scope) {
-  return scope?.rule === 'afterPlugin' ? `Asks because this reply read a result from ${scope.outside || 'a plug-in'}` : null;
+  if (scope?.rule !== 'afterPlugin') return null;
+  return `Asks because ${scope.outsidePlan ? 'the approved plan followed' : 'this reply read'} a result from ${scope.outside || 'a plug-in'}`;
 }
 
 const OUTCOME = {

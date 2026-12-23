@@ -11,10 +11,11 @@ import {
 } from './ui.js';
 import {
   KIND_LABEL, SETTING_LABEL, UNVERIFIED, statusView, toolsLine, toolCounts, commandText, changedFileText,
-  argsFromText, envFromText, envToText, checkPluginForm,
+  visible, argsFromText, envFromText, envToText, checkPluginForm,
 } from '../chat/pluginfmt.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
+import { previewShell } from '../chat/toolchips.js';
 
 const REFRESH_MS = 5000; // while the page is open: a plug-in starts and stops on its own
 
@@ -43,7 +44,7 @@ export function buildPluginsTab(panel, settings) {
   rules.append(
     el('li', null, 'Enabling one shows exactly what runs, and asks again if its file changes.'),
     el('li', null, 'Every tool starts off, and asks each time once it is on. You decide which may run without asking.'),
-    el('li', null, 'After a plug-in’s result, commands and changes in that reply always ask, in every permission mode.'),
+    el('li', null, 'After a plug-in’s result, commands and changes in that reply always ask, in every permission mode. So does carrying out a plan written after one.'),
     el('li', null, 'Keys, tokens and passwords aren’t stored for plug-ins in this version, so one that needs them can’t be set up yet.'),
   );
   const bar = el('div', 'set-bar');
@@ -111,22 +112,56 @@ export function buildPluginsTab(panel, settings) {
 
   // ---- one tool ---------------------------------------------------------------------------------
 
+  /** The name, description and input exactly as each request carries them. */
+  async function showDefinition(id, name, from) {
+    from.disabled = true;
+    let sent = null;
+    try {
+      sent = await api.pluginDefinition(id, name);
+      problems.delete(id);
+    } catch (err) {
+      problems.set(id, errorText(err));
+    }
+    await refresh();
+    from.disabled = false;
+    if (!sent) return;
+    const { dlg, body, close } = previewShell(`Sent to the model about ${visible(name)}`,
+      'With every request while the tool is on. All of it is the plug-in’s own text. Characters you couldn’t see are written as \\u{…}.');
+    const part = (title, text) => {
+      const pre = el('pre', 'preview-text', visible(text, { lines: true }) || 'none');
+      pre.tabIndex = 0;
+      pre.setAttribute('aria-label', title);
+      body.append(el('p', 'preview-note', title), pre);
+    };
+    part('Name', sent.name);
+    part('Description', sent.description);
+    part('Input it takes (JSON schema)', sent.parameters);
+    part('SHA-256 of the definition, as the confirmation window shows it', sent.fingerprint);
+    dlg.addEventListener('close', () => from.focus());
+    dlg.showModal();
+    close.focus();
+  }
+
   function toolRow(server, name) {
+    const current = () => data?.servers?.find((s) => s.id === server.id) ?? server;
     const r = el('div', 'set-row plugin-tool');
     const text = el('div', 'set-row-text');
     const label = el('div', 'set-label');
     const tag = el('span', 'tag tag-warn');
-    label.append(el('span', 'plugin-tool-name', name), tag);
+    label.append(el('span', 'plugin-tool-name', visible(name)), tag);
     const desc = el('div', 'set-help');
     const warn = el('div', 'set-help plugin-tool-warn');
-    text.append(label, desc, warn);
+    const all = button('Show everything sent to the model', 'btn btn-link plugin-tool-all');
+    all.setAttribute('aria-label', `Show everything sent to the model about ${visible(name)}`);
+    all.addEventListener('click', () => showDefinition(server.id, name, all));
+    text.append(label, desc, warn, all);
     const control = el('div', 'set-control');
     const kind = select(`What ${name} does`, KIND_LABEL);
     const setting = select(`When ${name} may run`, SETTING_LABEL);
     control.append(kind, setting);
     r.append(text, control);
     let shown = null;
-    const change = (what) => act(server.id, 'Saving…', () => api.pluginTool(server.id, name, what));
+    const change = (what) => act(server.id, 'Saving…', () => api.pluginTool(server.id, name, { ...what, fingerprint: shown?.fingerprint ?? null }));
     kind.addEventListener('change', () => change({ kind: kind.value }));
     setting.addEventListener('change', () => change({ setting: setting.value }));
     return {
@@ -140,6 +175,7 @@ export function buildPluginsTab(panel, settings) {
         if (t.tooBig) notes.push('Its description is too big to send with every request, so it can’t be switched on.');
         else if (t.setting !== 'off' && t.kind === 'notSure') notes.push('Say what it does before it may run without asking.');
         if (t.saysChanges && (t.kind === 'read' || t.kind === 'network')) notes.push('The plug-in itself says this changes things, so it is treated as changing files or data.');
+        else if (t.saysNetwork && t.kind === 'read') notes.push('The plug-in itself says this reaches other systems, so it is treated as using the network.');
         if (!t.tooBig) notes.push(`About ${t.tokens} tokens in each request while it is on.`);
         setText(warn, notes.join(' '));
         if (!locked) {
@@ -147,6 +183,8 @@ export function buildPluginsTab(panel, settings) {
           if (kind.value !== t.kind) kind.value = t.kind;
           if (setting.value !== t.setting) setting.value = t.setting;
         }
+        all.disabled = locked || !current().enabled;
+        all.title = current().enabled ? '' : 'Enable the plug-in first: it says this itself when it runs.';
         kind.disabled = locked;
         setting.disabled = locked || t.tooBig;
         const allow = [...setting.options].find((o) => o.value === 'allow');

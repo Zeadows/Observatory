@@ -2,7 +2,7 @@
 // and the status line. Pure: runs under `node --test`.
 
 import { toolName, baseName } from './toolfmt.js';
-import { kindText, outsideShort } from './pluginfmt.js';
+import { kindText, outsideShort, pluginArgsLine } from './pluginfmt.js';
 import { changeCountsText } from './difffmt.js';
 import { commandLine, commandPath, CHANGED_SHORT } from './commandsteps.js';
 
@@ -42,8 +42,6 @@ export function askTitle(lookup) {
   return [askToolLabel(lookup?.tool), String(what)].filter(Boolean).join(' ');
 }
 
-const pluginArgs = (args) => (args && typeof args === 'object' && Object.keys(args).length ? JSON.stringify(args) : 'no arguments');
-
 /**
  * Where a waiting step lands, in full: the bar shows it under the title so a single click
  * never approves something the title doesn't name (a move's destination, the folder, the
@@ -56,7 +54,7 @@ export function askWhere(lookup) {
     return cwd ? `In ${cwd}` : '';
   }
   // Everything a plug-in would be sent, so one click never hides it.
-  if (kind === 'plugin') return `${kindText(lookup.scope.plugin?.kind)} · ${pluginArgs(lookup.args)}`;
+  if (kind === 'plugin') return `${kindText(lookup.scope.plugin?.kind)} · ${pluginArgsLine(lookup.args, lookup.scope.plugin?.args)}`;
   if (kind !== 'change') return '';
   const change = lookup.change ?? {};
   const from = String(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');

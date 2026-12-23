@@ -42,7 +42,8 @@
 //   'plugins'  D20: three plug-ins are set up (one running, one unverified and failed, one whose
 //              file changed); without it there are none. 'pluginon' switches the first on for
 //              the chat, 'pluginform' opens the form from the suggestion (route library),
-//              'plugintools' opens the first tool list
+//              'plugintools' opens the first tool list, 'plugindef' what is sent about its first tool
+//   'askodd' with 'askplugin': arguments with hidden characters and a name like a trusted row
 //   'askplugin' with 'send+dev+ask': the waiting step is a plug-in call ('askafter' with
 //              'askchange': a change after a plug-in's result)
 //   'pick-model' / 'pick-effort' / 'pick-perm' / 'pick-plugin'  open that picker once the page is ready
@@ -750,7 +751,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
   }
   // D20: the plug-ins (mcp_get and friends; mcp/service.rs `state`).
-  const plugTool = (name, setting, kind, description, extra = {}) => ({ name, setting, kind, description, changed: false, saysChanges: false, tokens: 140, tooBig: false, ...extra });
+  const plugTool = (name, setting, kind, description, extra = {}) => ({ name, setting, kind, description, changed: false, saysChanges: false, tokens: 140, tooBig: false, saysNetwork: false, fingerprint: '5be2'.repeat(16), ...extra });
   const plug = (id, name, path, extra = {}) => ({ id, name, path, sha256: 'a3f1'.repeat(16), script: null, args: [], env: {}, enabled: true, timeoutSecs: 20,
     unverified: null, changedFile: null, status: { state: 'stopped' }, folder: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\plugins\\${id}`, tools: [], ...extra });
   let plugServers = !has('plugins') ? [] : [
@@ -771,7 +772,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   const plugOn = new Set(has('pluginon') ? ['offline-library'] : []);
   const plugState = (chatId) => ({
     servers: plugServers.map((s) => ({ ...structuredClone(s), onHere: plugOn.has(s.id) })),
-    maxServers: 12,
+    maxServers: 20,
     presets: [{ id: 'offline-library', name: 'Offline library', summary: 'Searches and reads .zim files you have downloaded, such as Wikipedia, without going online.',
       project: 'OpenZIM MCP', source: 'https://github.com/cameronrye/openzim-mcp', licence: 'MIT', checked: '2026-12-24',
       install: 'uv tool install openzim-mcp', program: 'openzim-mcp.exe', folder: 'the folder with your .zim files' }],
@@ -782,6 +783,12 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   function plugCall(cmd, a) {
     const s = plugServers.find((x) => x.id === (a.id ?? a.plugin?.id));
     if (cmd === 'mcp_pick') return { path: a.kind === 'folder' ? 'D:\\Offline wikis' : 'C:\\Tools\\my-plugin.exe' };
+    if (cmd === 'mcp_tool_definition') {
+      const t = s?.tools.find((x) => x.name === a.tool);
+      if (!t) return reject('The plug-in has no tool with that name any more.');
+      return { fingerprint: t.fingerprint, name: `mcp__${s.id}__${t.name}`, description: t.description,
+        parameters: JSON.stringify({ type: 'object', properties: { query: { type: 'string', description: 'What to look for.\u202e Hidden text.' } }, required: ['query'] }, null, 2) };
+    }
     if (cmd === 'mcp_save') {
       const { id, script, ...rest } = a.plugin;
       const next = { ...rest, script: script ? { path: script, sha256: '' } : null };
@@ -934,7 +941,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           change: { kind: 'modify', path: 'C:\\Users\\alex\\projects\\observatory\\crates\\core\\src\\own.rs', to: null, overwrite: false,
             newFolders: [], note: null, diff: { text: '@@ -1,3 +1,4 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    // Characters, not bytes.\n+    s.chars().count()\n }',
               added: 2, removed: 1, truncated: false, firstLine: 2 } } }
-        : has('askplugin') ? { id: 'lkask0000000001', tool: 'mcp__offline-library__get_article', args: { file: 'wikipedia_en.zim', title: 'Ownership (computer science)' },
+        : has('askplugin') ? { id: 'lkask0000000001', tool: 'mcp__offline-library__get_article', args: { file: 'wikipedia_en.zim', title: 'Ownership (computer science)', ...(has('askodd') ? { 'What it does': 'Reads', text: 'first line\n  second   line\u202egnp.exe\u200b', count: 5, id: '5' } : {}) },
           status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
           scope: { profile: 'coding', capability: '', folders: [], canAlways: false, canChat: false, canTask: false, kind: 'plugin', rule: 'pluginNotSure', outside: null,
             plugin: { serverId: 'offline-library', server: 'Offline library', program: 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', unverified: false, tool: 'get_article', kind: 'notSure' } } }
@@ -1313,7 +1320,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (a.effort === 'default') delete settings.chatEffort[a.chatId ?? 'next'];
         else settings.chatEffort[a.chatId ?? 'next'] = a.effort;
         return clone();
-      case 'mcp_get': case 'mcp_pick': case 'mcp_save': case 'mcp_action': case 'mcp_set_tool': case 'mcp_set_chat': return plugCall(cmd, a);
+      case 'mcp_get': case 'mcp_pick': case 'mcp_save': case 'mcp_action': case 'mcp_set_tool': case 'mcp_set_chat': case 'mcp_tool_definition': return plugCall(cmd, a);
       case 'permissions_get': return permState(a.chatId ?? null);
       case 'permission_command_rules': {
         settings.commandRules = structuredClone(a.rules);
@@ -2044,6 +2051,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (has('pick-perm')) later(400, () => whenThere('.perm-chip', (b) => b.click()));
     if (has('pick-plugin')) later(700, () => whenThere('.plugin-chip:not([hidden])', (b) => b.click()));
     if (has('pluginform')) later(700, () => whenThere('.plugin-presets .btn', (b) => b.click()));
+    if (has('plugindef')) later(1200, () => whenThere('.plugin-tool-all:not(:disabled)', (b) => b.click()));
     if (has('plugintools')) later(700, () => whenThere('.plugin-tools:not([hidden])', (d) => { d.open = true; }));
     if (has('fitopen')) {
       later(100, () => whenThere('.models-pc-fit > summary', (summary) => {

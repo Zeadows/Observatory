@@ -3,7 +3,7 @@
 // lines for the view. Pure: no DOM, so it runs under `node --test`.
 
 import { toolName } from './toolfmt.js';
-import { pluginResultText } from './pluginfmt.js';
+import { isPluginTool, pluginResultText, visible } from './pluginfmt.js';
 import { decisionLine } from './permfmt.js';
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
@@ -384,7 +384,7 @@ export function roundView(r, i, total, delivery = 'answered') {
   if (typeof r.outputTokens === 'number') timing.push(`${fmt(r.outputTokens)} out`);
   const calls = (r.toolCalls ?? []).map((c) => ({
     name: c.name === 'load_skill' ? 'Load skill' : toolName(c.name),
-    args: c.args === null || c.args === undefined ? '' : JSON.stringify(c.args),
+    args: c.args === null || c.args === undefined ? '' : isPluginTool(c.name) ? visible(JSON.stringify(c.args)) : JSON.stringify(c.args),
   }));
   const results = (r.results ?? []).map((x) => {
     const what = x.skill !== undefined ? `Skill ${x.skill}` : x.plugin ? pluginResultText(x.plugin) : toolName(x.tool);

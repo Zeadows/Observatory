@@ -152,7 +152,8 @@ export function settingsApi(tauri) {
     /** `action` 'enable' (native confirmation) | 'disable' | 'stop' | 'check' | 'resetTools' | 'remove'. */
     pluginAction: (id, action) => invoke('mcp_action', { chatId: null, id, action }),
     /** `setting` 'off' | 'ask' | 'allow' (native confirmation), `kind` as in the state's `kinds`. */
-    pluginTool: (id, tool, { setting = null, kind = null }) => invoke('mcp_set_tool', { chatId: null, id, tool, setting, kind }),
+    pluginTool: (id, tool, { setting = null, kind = null, fingerprint = null }) => invoke('mcp_set_tool', { chatId: null, id, tool, setting, kind, fingerprint }),
+    pluginDefinition: (id, tool) => invoke('mcp_tool_definition', { id, tool }),
     pluginChat: (chatId, id, on) => invoke('mcp_set_chat', { chatId: chatId ?? null, id, on }),
     /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
     chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
