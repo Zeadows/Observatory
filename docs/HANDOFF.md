@@ -14,7 +14,22 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
-## Current state (2026-12-17)
+## Current state (2026-12-24)
+
+- **Stage 7 is built on branch `t3/compatible-server-connection`, not merged:** a connection to a
+  server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
+  the full list of what works and doesn't:
+  `docs/architecture/2026-12-24-compatible-server-connection.md`.
+  - Code: `crates/observatory-ollama/src/compat.rs` (the second `InferenceProvider`),
+    `remote_ollama.rs` (both connections, `Kind`), `chat/service/turn.rs`, `compact.rs` and
+    `side_chat/service.rs` (all streams go through the provider), `settings/servercard.js` and
+    `serverfmt.js`. Tests: `compat_tests.rs`, `chat/service/server_tests.rs`,
+    `remote_ollama.rs`, `app/ui/tests/compatibleserver.test.js`.
+  - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
+    run, no second computer was used, and nothing was looked at in the real window (the new
+    card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
+    tool calls, the thinking switch, the cached-token row and a request that is too long.
+  - Not built: API keys, more than one saved server, and the later options in the design note.
 
 - **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First

@@ -49,7 +49,7 @@ llama.cpp, MIT, read at commit `122db2b140d0c1e6d151844e1f643ecc513ea252`:
 
 | Field | Source |
 |---|---|
-| `GET /v1/models`: `data[].id`, `meta.n_ctx_train`, `meta.n_params`, `meta.size`, `architecture.input_modalities` | `tools/server/README.md`, "GET /v1/models" |
+| `GET /v1/models`: `data[].id`, `meta.n_ctx`, `meta.n_ctx_train`, `meta.n_params`, `meta.size`, `architecture.input_modalities` | `tools/server/README.md`, "GET /v1/models" |
 | `data[].context_length` (router mode, a model that isn't loaded) | same file, "GET /models", note 3 |
 | `GET /props`: `default_generation_settings.n_ctx` (per slot), `modalities.vision`, `chat_template`, `chat_template_caps`, `build_info` | same file, "GET /props"; `server-context.cpp` `get_res_props` |
 | `chat_template_caps.supports_tools`, `reasoning_effort_levels` | `common/jinja/caps.cpp` `to_map`, `common/chat.cpp` `common_chat_templates_get_caps` |
@@ -64,8 +64,9 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 
 ## Trust model
 
-- **Observatory stays local-only.** Loopback addresses (`127.0.0.0/8`, `::1`, `localhost`, which is
-  pinned to loopback) are accepted directly and count as this PC, like this PC's Ollama.
+- **Observatory stays local-only.** Loopback addresses (`127.0.0.0/8`, `::1`, and `localhost`, saved
+  as `127.0.0.1`) are accepted directly and count as this PC, like this PC's Ollama. An address may
+  end in `/v1`, as other apps ask for it; anything else after the port is refused.
 - **Any other computer is "another computer"** for every consent rule, through the same code as
   Ollama on another computer (`remote_ollama.rs`, now written for both kinds of server): the
   history choice, attached files, Read, Change and Run grants that start off and are confirmed
@@ -96,7 +97,7 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 | Thinking text | Shown from `reasoning_content` |
 | Thinking switch | llama-server with a template that has `enable_thinking`; otherwise shown as unavailable |
 | Images | When the server says the model sees images; otherwise unavailable |
-| Context meter | The server's `n_ctx`; otherwise the "Context length" setting (default 4,096, with a reset) |
+| Context meter | The server's `n_ctx`; otherwise the "Context length" setting (512 to 1,048,576, default 4,096, with a reset) |
 | Tokens and speed | The server's counts and timings; missing ones are unavailable, never 0 |
 | Prompt tokens reused from the cache | Shown per request in "What was sent" when reported |
 | Summaries, Side Chat, skills, Coding | Work, with another computer's limits when it is one |
@@ -110,7 +111,7 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 | Changing the context per model, "while gaming" context | Set when the server starts |
 | Fit to this PC and the fit dots | The file, placement and memory aren't reported |
 | The local model test | It reads Ollama's placement |
-| Game mode's unload | It pauses replies and says the server's model was not unloaded |
+| Game mode's unload | It pauses replies and says the server's model was not unloaded. While a server on this PC writes a reply, heavy graphics use alone doesn't start Game mode, since it is probably that server; a full-screen game still does |
 | Local AI On/Off | It is Ollama's switch |
 | Embeddings for Coding context | They stay on this PC's Ollama, else keyword search |
 | Model load time | Not reported |

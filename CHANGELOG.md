@@ -5,7 +5,29 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Added
+
+- **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
+  OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off
+  until I add an address. Streaming, Stop, retries, tool calls with their checks, thinking text,
+  images (when the server says the model sees them), Side Chat, summaries and Coding work as with
+  Ollama.
+  - Internet addresses and known cloud services are refused, also when a host name points to one.
+    API keys aren't supported yet, and a server that wants one says so.
+  - A server on another computer follows the rules of Ollama on another computer, with an approval
+    of its own: the earlier-messages question, and workspace access that starts off.
+  - llama-server's own details are used when it offers them: context length, tools, images and
+    whether thinking can be switched. For other servers the context length is a setting.
+  - The model picker and Models page say which server a model is on. "What was sent" names the
+    server and API, shows the exact request, and shows how many prompt tokens came from the
+    server's cache. Counts a server leaves out show as unavailable, never as 0.
+  - Observatory doesn't manage the server: its models can't be downloaded, unloaded, deleted,
+    tested or fitted from the app, and Game mode says it left the server's model loaded.
+
 ### Changed
+
+- The Models page offers Turn on Local AI while this PC's Ollama is off, even when another
+  connection answers.
 
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
   search) switched off (`OLLAMA_NO_CLOUD=1`). An Ollama you start yourself is not changed.
@@ -17,7 +39,7 @@ Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-1
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
 - MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
-- Knowledge collections; a connection to any compatible local server; project memory.
+- Knowledge collections; project memory.
 - Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 

@@ -1990,6 +1990,37 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `chat_history_choice` (new) | `{ chatId, model, choice: "include" \| "fresh", through }` → `{ choice, origin }`. Saved on the chat under `historyChoices[origin]`. `fresh` leaves out every message up to `through` (and any summary reaching into them) for that computer. A later message from another machine asks again. Errors: invalid ids, a local model, a read-only chat, or `through` not a message from another machine in this chat. |
 | `chat_history_choice` `saved` / `forget` (2026-12-17) | `{ chatId, model, choice: "saved" }` → `{ saved: null \| { choice, through, throughAt, at, origin, address } }`: the choice saved for the connection in use now (null for a model on this PC, a read-only chat, nothing saved, or a choice for an earlier connection). `{ chatId, model, choice: "forget", address }` → `{ choice: "forget", origin, forgotten }`: deletes that chat's entry for the origin (with its undo backup) when it names that connection; other chats and origins are untouched, and the next request there asks again (a reply already running finishes under the choice it started with). `through` is not needed for either. Errors: invalid ids, the connection off or changed (`forget` with another `address`), a local model (`forget`), a read-only chat (`forget`), chat not found. |
 
+## Stage 7: a server that speaks the OpenAI chat API (added 2026-12-24)
+
+Design and sources: `2026-12-24-compatible-server-connection.md`. Off until an address is added.
+Model ids: `@server:<32 hex>:<name>` on this PC, `@remote-server:<32 hex>:<name>` on another
+computer. A server on this PC (loopback) follows this PC's rules. One on another computer follows
+every rule of Ollama on another computer above, with its own approval file.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `compatible_server_save` (main window only) | `{ config }`: `null` (off), `{ address, contextLength? }`, or `{ address, workspaceCapability: "read" \| "write" \| "execute", allow }` | the settings, as `settings_get` | an invalid address; a public internet address or known cloud host; a name that points to one; a context length outside 512 to 1,048,576; a declined or unavailable confirmation; workspace access for a server on this PC |
+
+`contextLength` left out or null is the default (4,096), which is not written down. Link-local and
+100.64/10 addresses and host names ask natively; other home-network addresses don't. The address
+is saved without a trailing `/v1`, and `localhost` as `127.0.0.1`. `settings_save` refuses the key.
+
+| Existing command or record | Additions |
+|---|---|
+| `settings_get` | `compatibleServer`: null, or `{ address, private, thisPc, contextLength, defaultContextLength, approved, workspace }` |
+| `chat_models` | `server_error` (why its models are missing; absent when they aren't). Its models have `server: true`, `display_name` and `machine` (the address), and `remote` when on another computer |
+| `models_installed` | `serverError`; rows have `server`, and `displayName` and `machine` as above |
+| `models_details` | Works. `configuredContext` is what the server reports, `parameters` is empty and `shape` holds nothing |
+| `models_delete`, `models_unload`, `models_test`, `models_fit_save` | Refuse these ids before anything is contacted |
+| `chat_estimate` and a record's `estimate` | `source` can also be `server` (reported) or `setting` (`contextLength`) |
+| A reply's `request` | `api: "openai"` when it went to such a server (absent for Ollama), with `destination` |
+| A reply's `request.rounds[]` | `cachedTokens` when the server reports it. `promptTokens` includes them. Counts and timings a server leaves out are null or absent, never 0. `ollamaTotalMs` holds the server's prompt and writing time |
+| `chat_request_body` | Rebuilds the `/v1/chat/completions` body for these replies |
+| `telemetry_snapshot`, `game-mode` event | `game_server_kept` and `server_kept` (absent when false): a server on this PC keeps its model loaded through Game mode |
+
+A model setting of `num_ctx` is never sent to such a server. The other generation settings are sent
+only when changed. Ollama's request body is unchanged.
+
 ## Polish C: unsaved text and closing the window (added 2026-12-11)
 
 | Command | Arguments | Returns | Errors |
