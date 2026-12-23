@@ -1179,7 +1179,6 @@ impl ChatService {
         // H5: the question names its recipient now, so it has an owner even while its reply is
         // being written, or if that reply is never saved.
         message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
-        let saved = message.clone();
         let mut problem = None;
         let destination = setup.destination();
         let updated = self.store.update(chat.id(), |c| {
@@ -1190,7 +1189,14 @@ impl ChatService {
                 problem = Some(e);
                 return false;
             }
-            c.messages_mut().push(saved);
+            // D20: a plan written after a plug-in's result keeps the approval gate closed, also
+            // when this message is answered again.
+            if approves_plan.is_some()
+                && let Some(name) = plugins::plan_outside(c)
+            {
+                message.set(plugins::PLAN_OUTSIDE, name);
+            }
+            c.messages_mut().push(message.clone());
             let users = c.messages().iter().filter(|m| m.role() == "user").count();
             if !c.title_set_by_user() && users == 1 {
                 c.set_title(&title);
@@ -1312,6 +1318,10 @@ impl ChatService {
                 }
                 let mut message = Message::user(content, files.clone());
                 message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
+                // D20: it still follows the plan it approved.
+                if let Some(name) = c.messages()[index].get(plugins::PLAN_OUTSIDE) {
+                    message.set(plugins::PLAN_OUTSIDE, name.clone());
+                }
                 // The old message and what followed it stay as a version (checked above).
                 if let Err(e) = c.fork_at(index) {
                     problem = Some(e);

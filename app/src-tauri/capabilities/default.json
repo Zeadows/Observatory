@@ -97,6 +97,7 @@
     "allow-mcp-save",
     "allow-mcp-action",
     "allow-mcp-set-tool",
+    "allow-mcp-tool-definition",
     "allow-mcp-set-chat",
     "allow-permissions-get",
     "allow-permission-set-profile",

@@ -11,9 +11,9 @@ use crate::dev::tools::js_slice;
 use crate::mcp::config::{self, ToolSetting};
 use crate::mcp::manager::{Outcome, Target};
 use crate::mcp::offer::{self, Offered};
-use crate::permissions::engine::{CallScope, PluginFacts, Verdict, verdict_json};
+use crate::permissions::engine::{CallScope, Outside, PluginFacts, Verdict, verdict_json};
 use crate::permissions::model::Decision;
-use observatory_chats::{JsonObject, JsonValue, Settings, new_message_id, now_iso};
+use observatory_chats::{Chat, JsonObject, JsonValue, Settings, new_message_id, now_iso};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
 
@@ -31,6 +31,53 @@ const TIMED_OUT: &str =
 const STOPPED: &str =
     "Refused: the reply was stopped while this plug-in call waited, so it was not run.";
 const REVOKED: &str = "Refused: permission for this plug-in call was withdrawn while it waited, so it was not run. Answer with what you have.";
+
+/// Saved on the message that approves a plan written after a plug-in's result: the plug-in's
+/// name. The reply to it starts with the approval gate closed.
+pub(super) const PLAN_OUTSIDE: &str = "planAfterPlugin";
+
+/// The plug-in whose text the chat's last reply (the plan being approved) worked from: a call
+/// that ran in it, or the plan it carried out itself.
+pub(super) fn plan_outside(chat: &Chat) -> Option<String> {
+    let messages = chat.messages();
+    let (plan, before) = messages.split_last()?;
+    let ran = plan
+        .get("lookups")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_object()?.get("plugin")?.as_object())
+        .find(|p| p.get("outcome").is_some())
+        .map(|p| {
+            p.get("server")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("a plug-in")
+                .to_owned()
+        });
+    ran.or_else(|| saved_outside(before.last()?))
+}
+
+fn saved_outside(message: &observatory_chats::Message) -> Option<String> {
+    message
+        .get(PLAN_OUTSIDE)
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
+}
+
+/// The gate a new reply starts with: closed when its question approved such a plan.
+pub(super) fn approved_outside(chat: &Chat) -> Option<Outside> {
+    let question = chat.messages().iter().rev().find(|m| m.role() == "user")?;
+    saved_outside(question).map(|name| Outside { name, plan: true })
+}
+
+/// The arguments for the ask card: each name with its value as the exact JSON text that is
+/// sent, so the page shows no rounded number.
+fn args_text(args: &Value) -> Value {
+    match args.as_object() {
+        Some(o) => o.iter().map(|(k, v)| json!([k, v.to_string()])).collect(),
+        None => json!([["(all)", args.to_string()]]),
+    }
+}
 
 /// What one call to a plug-in's tool came to.
 pub(super) struct PluginOutcome {
@@ -208,12 +255,14 @@ impl ChatService {
                 break refused(verdict, text);
             }
             if verdict.decision == Decision::Ask && answer.is_none() {
+                let mut plugin = about.clone();
+                plugin["args"] = args_text(args);
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().to_owned(),
                     capability: verdict.capability.map_or("", |c| c.id()).to_owned(),
                     rule: verdict.rule.to_owned(),
                     outside: run.outside.clone(),
-                    plugin: Some(about.clone()),
+                    plugin: Some(plugin),
                     ..ask::AskScope::default()
                 };
                 let still_allowed = || decide().decision != Decision::Deny;
@@ -358,8 +407,10 @@ fn cut(text: &str) -> String {
     if chars <= RESULT_MAX {
         return text.to_owned();
     }
+    // Never through the middle of a character, so this can be one short of the limit.
+    let kept = js_slice(text, RESULT_MAX);
     format!(
-        "{}\n[Cut by Observatory: the result has {chars} characters and only the first {RESULT_MAX} are here. Ask for less at a time.]",
-        js_slice(text, RESULT_MAX)
+        "{kept}\n[Cut by Observatory: the result has {chars} characters and only the first {} are here. Ask for less at a time.]",
+        js_len(&kept)
     )
 }

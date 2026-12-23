@@ -22,7 +22,11 @@ seen in the real window yet.
   exactly what they were before.
 - **Commands and changes ask after a plug-in's result.** Once a reply has read one, every later
   command and file change in it needs my approval in every permission mode, Bypass and trusted
-  projects included, and the card says why.
+  projects included, and the card says why. Carrying out a plan written after such a result asks
+  the same way.
+- **What I approve is what is sent.** The card shows a call's arguments in a box of their own, with
+  hidden characters written out. Each tool has "Show everything sent to the model", and it can
+  only be switched on from a page that shows its current definition.
 - **Seen and stoppable.** "What was sent" shows the plug-in, tool, arguments and result of each
   call; the log and the event list never hold arguments or results. A plug-in starts when a chat
   needs it, stops after 10 idle minutes, and ends with everything it started when Observatory

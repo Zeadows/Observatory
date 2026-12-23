@@ -110,6 +110,7 @@ const COMMANDS: &[&str] = &[
     "mcp_save",
     "mcp_action",
     "mcp_set_tool",
+    "mcp_tool_definition",
     "mcp_set_chat",
     "permissions_get",
     "permission_set_profile",

@@ -17,7 +17,7 @@ use crate::dev::{
 };
 use crate::events::EventKind;
 use crate::permissions::engine::{
-    CallFacts, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate, verdict_json,
+    CallFacts, Outside, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate, verdict_json,
 };
 use crate::permissions::model::{Capability, Decision};
 use crate::settings::service::{Setup, model_options};
@@ -324,6 +324,7 @@ impl ChatService {
             history_choice: super::switch::record(&history_plan, setup.destination(), withheld),
             ..RequestRecord::default()
         };
+        let outside = super::plugins::approved_outside(&chat);
         let dev = setup.developer;
         let skill_tool = skills.can_offer_tool();
         let mut run = TurnRun {
@@ -342,7 +343,7 @@ impl ChatService {
             context_message: None,
             context_note: None,
             plugin_note: None,
-            outside: None,
+            outside,
             compaction_note: None,
             failed_compaction: None,
             workspace_folders: Vec::new(),
@@ -1822,7 +1823,10 @@ impl ChatService {
                         outcome.timed_out,
                     );
                     if outcome.outside && run.outside.is_none() {
-                        run.outside = Some(tool.server_name.clone());
+                        run.outside = Some(Outside {
+                            name: tool.server_name.clone(),
+                            plan: false,
+                        });
                     }
                     if outcome.ran && tool.kind != crate::mcp::config::Kind::Read {
                         // It may have changed files: looking again is not a repeat.
@@ -2822,7 +2826,7 @@ impl ChatService {
             },
         );
         // D20: a plug-in's result in this reply makes every change and plug-in action ask.
-        after_outside(verdict, run.outside.as_deref())
+        after_outside(verdict, run.outside.as_ref())
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
@@ -3060,9 +3064,9 @@ pub(super) struct TurnRun {
     pub(super) context_note: Option<String>,
     /// D20: why a plug-in is missing from this reply, or which of its tools changed.
     pub(super) plugin_note: Option<String>,
-    /// D20: the plug-in whose result this reply read first. Set once, never cleared: from then
-    /// on commands and changes ask.
-    pub(super) outside: Option<String>,
+    /// D20: the plug-in whose result this reply read first, or read by the reply whose plan it
+    /// carries out. Set once, never cleared: from then on commands and changes ask.
+    pub(super) outside: Option<Outside>,
     compaction_note: Option<String>,
     failed_compaction: Option<Value>,
     pub(super) workspace_folders: Vec<String>,

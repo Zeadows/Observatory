@@ -126,6 +126,8 @@ pub struct Tool {
     pub changed: bool,
     /// The plug-in itself says the tool can change things. Only ever makes it stricter.
     pub says_changes: bool,
+    /// The plug-in itself says the tool reaches other systems. Only ever makes it stricter.
+    pub says_network: bool,
     /// How long its definition is as sent to the model (what it costs in every request).
     pub chars: usize,
 }
@@ -135,6 +137,7 @@ impl Tool {
     pub fn effective_kind(&self) -> Kind {
         match self.kind {
             Kind::Read | Kind::Network if self.says_changes => Kind::Write,
+            Kind::Read if self.says_network => Kind::Network,
             kind => kind,
         }
     }
@@ -155,6 +158,7 @@ impl Tool {
             "description": self.description,
             "changed": self.changed,
             "saysChanges": self.says_changes,
+            "saysNetwork": self.says_network,
             "chars": self.chars,
         })
     }
@@ -168,6 +172,7 @@ impl Tool {
             description: kept_description(text("description")),
             changed: v["changed"] == json!(true),
             says_changes: v["saysChanges"] == json!(true),
+            says_network: v["saysNetwork"] == json!(true),
             chars: v["chars"]
                 .as_u64()
                 .and_then(|n| n.try_into().ok())
@@ -547,7 +552,8 @@ pub fn carry(restored: &mut Settings, before: &Settings) {
 
 /// The tool's name as the model sees it: `mcp__<plug-in>__<tool>`, letters, digits, `_` and
 /// `-`, at most 64 characters. A name that had to be changed to fit ends in a piece of its
-/// hash, so two tools never share one.
+/// hash. Two tools can still be named so that they share one: such a plug-in is refused
+/// ([`super::manager::read_tools`]), and [`super::offer::tools`] offers neither.
 pub fn wire_name(server: &str, tool: &str) -> String {
     use sha2::{Digest, Sha256};
     let plain: String = tool

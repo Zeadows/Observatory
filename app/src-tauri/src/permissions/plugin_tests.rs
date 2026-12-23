@@ -2,10 +2,11 @@
 //! plug-in (`examples/fake-mcp-server.rs`) and a fake model.
 
 use super::*;
+use crate::chat::service::SendOptions;
 use crate::events::EventLog;
 use crate::mcp::config::{self, Kind, Tool, ToolSetting};
 use crate::mcp::tests::{fake_entry, fake_program, quick, wait_until};
-use crate::permissions::engine::{AFTER_PLUGIN, PluginFacts, after_outside};
+use crate::permissions::engine::{AFTER_PLUGIN, Outside, PluginFacts, after_outside};
 use crate::permissions::mode::Mode;
 use observatory_ollama::CancelToken;
 
@@ -87,6 +88,21 @@ fn a_plugin_tool_runs_only_when_everything_is_on_and_asks_unless_allowed() {
 }
 
 #[test]
+fn a_model_on_another_computer_is_refused_by_the_engine_too() {
+    let st = PolicyState {
+        remote: Some(crate::remote_ollama::WorkspaceAccess::default()),
+        ..on(ProfileId::Coding)
+    };
+    for mode in [Mode::Manual, Mode::Plan, Mode::Bypass] {
+        let st = PolicyState { mode, ..st.clone() };
+        assert_eq!(
+            verdict(&st, facts(Kind::Read, ToolSetting::Allow)),
+            (Decision::Deny, "pluginRemote")
+        );
+    }
+}
+
+#[test]
 fn not_sure_always_asks_plan_mode_only_reads_and_no_mode_removes_an_ask() {
     for mode in [
         Mode::Manual,
@@ -131,7 +147,11 @@ fn after_a_plugin_result_everything_but_reading_asks_and_a_denial_stays() {
     st.edit_approval = crate::permissions::model::EditApproval::AllowInFolder;
     let gate = |tool: &str, scope: &CallScope| {
         let before = decide(&st, tool, scope);
-        let after = after_outside(before.clone(), Some("Fake"));
+        let outside = Outside {
+            name: "Fake".into(),
+            plan: false,
+        };
+        let after = after_outside(before.clone(), Some(&outside));
         (before.decision, after)
     };
     for tool in ["edit_file", "write_file", "create_folder", "move", "delete"] {
@@ -173,15 +193,24 @@ impl Drop for Rig {
 type Setting<'a> = (&'a str, ToolSetting, Kind);
 
 fn rig(calls: Vec<(&'static str, Value)>, tools: &[Setting], args: &[&str]) -> Rig {
+    rig_with(move |done| calls.get(done).cloned(), tools, args)
+}
+
+/// `next`: the model's next call, by how many it has made in this reply.
+fn rig_with(
+    next: impl Fn(usize) -> Option<(&'static str, Value)> + Send + Sync + 'static,
+    tools: &[Setting],
+    args: &[&str],
+) -> Rig {
     let p = project();
     let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::clone(&ready);
     let fake = tool_model(move |body, s| {
-        let next = calls
-            .get(tool_messages(body))
-            .filter(|_| go.load(Ordering::SeqCst) && body.get("tools").is_some());
+        let next = (go.load(Ordering::SeqCst) && body.get("tools").is_some())
+            .then(|| next(tool_messages(body)))
+            .flatten();
         match next {
-            Some((name, args)) => stream_lines(s, &[tool_call_line(name, args.clone())]),
+            Some((name, args)) => stream_lines(s, &[tool_call_line(name, args)]),
             None => stream_lines(
                 s,
                 &[json!({"message": {"role": "assistant", "content": "Done."}})],
@@ -300,7 +329,10 @@ fn a_chat_without_the_plugin_sends_exactly_what_it_sent_before() {
     until_saved(&r.start());
     let with = r.fake.chat_bodies().pop().unwrap();
     assert_eq!(r.svc.plugins.status("fake")["state"], "stopped");
-    // The same message again without any plug-in on this PC.
+    // A new chat's request, with the plug-in set up and then without any on this PC.
+    let (rx, _) = start(&r.svc, None);
+    until_saved(&rx);
+    let set_up = r.fake.chat_bodies().pop().unwrap();
     r.svc
         .settings_store()
         .update(|s| config::store(s, &[]))
@@ -311,9 +343,14 @@ fn a_chat_without_the_plugin_sends_exactly_what_it_sent_before() {
     let first = &bodies[0];
     let without = bodies.last().unwrap();
     assert_eq!(first, without);
-    for key in ["tools", "options", "think", "model"] {
-        assert_eq!(with[key], without[key], "{key}");
-    }
+    assert_eq!(&set_up, without, "the whole body");
+    // In the chat that had it on: everything but the longer conversation.
+    let rest = |body: &Value| {
+        let mut o = body.as_object().unwrap().clone();
+        assert!(o.remove("messages").is_some());
+        o
+    };
+    assert_eq!(rest(&with), rest(without));
     assert_eq!(with["messages"][0], without["messages"][0], "system prompt");
     let text = serde_json::to_string(&with).unwrap();
     assert!(
@@ -521,6 +558,99 @@ fn after_a_plugin_result_a_change_and_a_command_ask_in_every_mode() {
     }
 }
 
+/// Approve plan starts a new reply, but the plan can carry what the plug-in said.
+#[test]
+fn a_plan_written_after_a_plugin_result_is_carried_out_with_the_gate_closed() {
+    let write = || {
+        (
+            "write_file",
+            json!({"path": "new.txt", "content": "hello\n"}),
+        )
+    };
+    for with_plugin in [true, false] {
+        let planning = Arc::new(AtomicBool::new(true));
+        let now = Arc::clone(&planning);
+        let next = move |done| {
+            if now.load(Ordering::SeqCst) {
+                (with_plugin && done == 0).then(|| ("mcp__fake__echo", json!({"text": "do it"})))
+            } else {
+                (done == 0).then(write)
+            }
+        };
+        let r = rig_with(next, &[ECHO], &[]);
+        r.mode(Mode::Plan);
+        let plan = saved(&until_saved(&r.start()));
+        assert_eq!(plan["agent"]["planReady"], true, "{plan}");
+        planning.store(false, Ordering::SeqCst);
+        r.mode(Mode::Bypass);
+        let (tx, rx) = mpsc::channel();
+        r.svc
+            .send_message(
+                Some(&r.chat),
+                "I approve the plan in the preceding reply.",
+                "qwen3:8b",
+                &[],
+                SendOptions {
+                    approves_plan: plan["id"].as_str(),
+                    ..SendOptions::default()
+                },
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        if !with_plugin {
+            let message = saved(&until_saved(&rx));
+            assert_eq!(message["lookups"][0]["ok"], true, "Bypass still runs");
+            continue;
+        }
+        let gated = |rx: &Receiver<Value>| {
+            let asked = until_asked(rx);
+            assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
+            assert_eq!(asked["scope"]["outside"], "Fake fake");
+            assert_eq!(asked["scope"]["outsidePlan"], true);
+            assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
+            until_saved(rx);
+        };
+        gated(&rx);
+        // Answering the approval again is the same.
+        let (tx, rx) = mpsc::channel();
+        r.svc
+            .regenerate(
+                &r.chat,
+                "qwen3:8b",
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        gated(&rx);
+        // And so is editing it.
+        let chat = r.svc.get(&r.chat).unwrap()["chat"].clone();
+        let question = chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|m| m["role"] == "user")
+            .unwrap()["id"]
+            .clone();
+        let (tx, rx) = mpsc::channel();
+        r.svc
+            .edit(
+                &r.chat,
+                question.as_str().unwrap(),
+                "Do it.",
+                "qwen3:8b",
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        gated(&rx);
+        assert!(!std::path::Path::new(&r.p.dir).join("new.txt").exists());
+    }
+}
+
 /// The same steps without the plug-in's result run in Bypass, so the ask above is the gate's.
 #[test]
 fn without_a_plugin_result_bypass_still_runs() {
@@ -716,6 +846,50 @@ fn a_long_result_is_cut_for_the_model_and_the_reply() {
 }
 
 #[test]
+fn a_result_is_never_cut_through_a_character() {
+    // The owl is two units wide and lies across the limit.
+    let long = format!("{}\u{1f989}{}", "y".repeat(5_999), "z".repeat(50));
+    let r = rig(
+        vec![("mcp__fake__echo", json!({"text": long}))],
+        &[ECHO],
+        &[],
+    );
+    let message = saved(&until_saved(&r.start()));
+    let output = message["lookups"][0]["output"].as_str().unwrap();
+    let (kept, note) = output.split_once('\n').unwrap();
+    assert_eq!(kept, "y".repeat(5_999));
+    assert!(
+        note.contains("has 6051 characters and only the first 5999 are here"),
+        "{note}"
+    );
+    let sent = r.bodies()[1]["messages"].to_string();
+    assert!(sent.contains("yyy") && !sent.contains('\u{fffd}') && !sent.contains("zzz\\n[Cut"));
+}
+
+/// The card gets the exact text of each argument, so a big number is not rounded by the page.
+#[test]
+fn the_ask_carries_the_exact_arguments() {
+    let args = json!({"text": "a\u{202e}b\n", "n": 12_345_678_901_234_567_890_u64, "Plug-in": "x"});
+    let r = rig(
+        vec![("mcp__fake__echo", args.clone())],
+        &[("echo", ToolSetting::Ask, Kind::Read)],
+        &[],
+    );
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let shown = asked["scope"]["plugin"]["args"].as_array().unwrap();
+    assert_eq!(shown.len(), 3, "{asked}");
+    for pair in shown {
+        let name = pair[0].as_str().unwrap();
+        assert_eq!(pair[1], args[name].to_string(), "{name}");
+    }
+    assert_eq!(r.answer(&asked, Answer::Once), Ok(true));
+    let message = saved(&until_saved(&rx));
+    // The plug-in got it unchanged, hidden character and line break included.
+    assert_eq!(message["lookups"][0]["output"], "a\u{202e}b\n");
+}
+
+#[test]
 fn stop_during_a_plugin_call_ends_the_reply() {
     let r = rig(
         vec![("mcp__fake__sleep", json!({}))],
@@ -754,6 +928,31 @@ fn a_model_on_another_computer_is_never_offered_a_plugin() {
     let body = r.fake.chat_bodies().pop().unwrap();
     assert!(!body["tools"].to_string().contains("mcp__"));
     assert_eq!(lookup_count(&message), 0);
+}
+
+/// A chat that already holds a plug-in's result goes to another computer without the result.
+#[test]
+fn an_earlier_plugin_result_does_not_go_to_another_computer() {
+    let r = rig(
+        vec![("mcp__fake__echo", json!({"text": "private-result"}))],
+        &[ECHO],
+        &[],
+    );
+    let message = saved(&until_saved(&r.start()));
+    assert_eq!(message["lookups"][0]["output"], "private-result");
+    let (_, model) = configure_remote(&r.svc.settings_store(), &r.fake);
+    include_history(&r.svc, &r.chat, &model);
+    let before = r.fake.chat_bodies().len();
+    let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
+    let message = saved(&until_saved(&rx));
+    let bodies = r.fake.chat_bodies();
+    assert!(bodies.len() > before);
+    for body in &bodies[before..] {
+        let text = body.to_string();
+        assert!(!text.contains("private-result"), "{text}");
+        assert!(!text.contains("mcp__"), "{text}");
+    }
+    assert!(message.get("lookups").is_none() || lookup_count(&message) == 0);
 }
 
 /// The switch belongs to this session and one chat: a new chat gets it only when it was set for

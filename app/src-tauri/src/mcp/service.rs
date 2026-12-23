@@ -19,6 +19,8 @@ use std::time::Duration;
 
 const GONE: &str = "That plug-in is not there any more.";
 const PICK: &str = "Choose the program and the script with the Choose buttons.";
+const TOOL_CHANGED: &str =
+    "This tool changed since the page showed it, so nothing was set. Look at it again.";
 const NO_TOOL: &str = "The plug-in has no tool with that name any more.";
 
 fn check_chat(chat: Option<&str>) -> Result<(), String> {
@@ -123,6 +125,9 @@ fn server_json(svc: &ChatService, s: &Server, on_here: bool) -> Value {
             "description": t.description,
             "changed": t.changed,
             "saysChanges": t.says_changes,
+            "saysNetwork": t.says_network,
+            // Sent back when it is set: what you looked at.
+            "fingerprint": t.fingerprint,
             // The usual rough measure: four characters to a token.
             "tokens": t.chars.div_ceil(4),
             "tooBig": t.chars > offer::MAX_DEFINITION,
@@ -426,8 +431,31 @@ fn enable(svc: &ChatService, server: &Server) -> Result<(), String> {
     })
 }
 
-/// Sets what a tool does (`kind`) and whether it is offered (`setting`). Running it without
-/// asking is a raise; "Not sure" can never run without asking.
+/// Everything the model is sent about a tool, exactly as a request carries it, read from the
+/// running plug-in (which is started if needed). The texts are raw: the page makes characters
+/// that can't be seen visible.
+pub fn definition(svc: &ChatService, id: &str, name: &str) -> Result<Value, String> {
+    if !load(svc, id)?.enabled {
+        return Err("Enable the plug-in first.".to_owned());
+    }
+    let live = svc.plugins.ensure(id, &CancelToken::new())?;
+    let tools = live.tools();
+    let tool = tools.iter().find(|t| t.name == name).ok_or(NO_TOOL)?;
+    let sent = offer::definition(id, &tool.name, &tool.description, &tool.schema);
+    let function = &sent["function"];
+    Ok(json!({
+        "fingerprint": tool.fingerprint,
+        "name": function["name"],
+        "description": function["description"],
+        "parameters": serde_json::to_string_pretty(&function["parameters"])
+            .map_err(|e| e.to_string())?,
+    }))
+}
+
+/// Sets what a tool does (`kind`) and whether it is offered (`setting`). `seen` is the
+/// fingerprint of the definition the page showed; everything but switching off needs it to be
+/// the stored one. Running a tool without asking is a raise, for exactly one kind; "Not sure"
+/// can never run without asking.
 pub fn set_tool(
     svc: &ChatService,
     chat: Option<&str>,
@@ -435,6 +463,7 @@ pub fn set_tool(
     name: &str,
     setting: Option<&str>,
     kind: Option<&str>,
+    seen: Option<&str>,
 ) -> Result<Value, String> {
     check_chat(chat)?;
     let kind = kind
@@ -445,6 +474,10 @@ pub fn set_tool(
         .transpose()?;
     let server = load(svc, id)?;
     let shown = server.tools.get(name).ok_or(NO_TOOL)?.clone();
+    let only_off = kind.is_none() && setting == Some(ToolSetting::Off);
+    if !only_off && seen != Some(shown.fingerprint.as_str()) {
+        return Err(TOOL_CHANGED.to_owned());
+    }
     let mut wanted = shown.clone();
     if let Some(kind) = kind
         && kind != wanted.kind
@@ -474,21 +507,22 @@ pub fn set_tool(
         change(svc, id, |s| {
             let tool = s.tools.get_mut(name).ok_or(NO_TOOL)?;
             if *tool != shown {
-                return Err(
-                    "This tool changed in the meantime, so nothing was set. Look at it again."
-                        .to_owned(),
-                );
+                return Err(TOOL_CHANGED.to_owned());
             }
             *tool = wanted.clone();
             Ok(())
         })
     };
-    if wanted.setting == ToolSetting::Allow && shown.setting != ToolSetting::Allow {
+    // You allow it as one kind: another kind is another confirmation.
+    if wanted.setting == ToolSetting::Allow
+        && (shown.setting != ToolSetting::Allow || shown.kind != wanted.kind)
+    {
         let action = RaiseAction::McpToolAllow {
             server: server.id.clone(),
             name: server.name.clone(),
             tool: name.to_owned(),
             kind: wanted.effective_kind(),
+            description: wanted.description.clone(),
             fingerprint: wanted.fingerprint.clone(),
         };
         svc.permissions().raise(&action, apply)?;

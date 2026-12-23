@@ -55,6 +55,19 @@ pub async fn mcp_action(
     .await
 }
 
+/// Everything the model is sent about one tool.
+#[tauri::command]
+pub async fn mcp_tool_definition(
+    state: State<'_, ChatState>,
+    id: String,
+    tool: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "mcp_tool_definition", TASK, move |s| {
+        service::definition(&s, &id, &tool)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn mcp_set_tool(
     state: State<'_, ChatState>,
@@ -63,6 +76,7 @@ pub async fn mcp_set_tool(
     tool: String,
     setting: Option<String>,
     kind: Option<String>,
+    fingerprint: Option<String>,
 ) -> Result<Value, String> {
     off_main(state.service(), "mcp_set_tool", TASK, move |s| {
         service::set_tool(
@@ -72,6 +86,7 @@ pub async fn mcp_set_tool(
             &tool,
             setting.as_deref(),
             kind.as_deref(),
+            fingerprint.as_deref(),
         )
     })
     .await

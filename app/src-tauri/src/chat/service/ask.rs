@@ -56,7 +56,8 @@ fn scope_json(scope: &AskScope) -> Value {
         "remoteOrigin": scope.remote_origin,
         // D20: which plug-in would run it, and the plug-in whose result came before this step.
         "plugin": scope.plugin,
-        "outside": scope.outside,
+        "outside": scope.outside.as_ref().map(|o| &o.name),
+        "outsidePlan": scope.outside.as_ref().is_some_and(|o| o.plan),
         "changedSince": scope.changed_since.map(crate::permissions::mode::RemoteChange::id),
     })
 }
@@ -144,7 +145,7 @@ pub struct AskScope {
     /// D20: the plug-in's tool this card is about (server, program, tool, kind).
     pub plugin: Option<Value>,
     /// D20: the plug-in whose result this reply has already read, when that is why it asks.
-    pub outside: Option<String>,
+    pub outside: Option<crate::permissions::engine::Outside>,
 }
 
 /// One lookup waiting for an answer.

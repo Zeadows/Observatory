@@ -702,19 +702,32 @@ fn plugin_verdict(
     verdict(decision, rule, reason, cap)
 }
 
+/// The plug-in whose text a reply works from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outside {
+    pub name: String,
+    /// It came in with the plan this reply carries out, not in this reply.
+    pub plan: bool,
+}
+
 /// The approval gate after outside content: once text from the plug-in `outside` has entered a
-/// reply, a step that runs a command, changes files or does more than read asks, whatever the
+/// reply (or the plan it carries out), a step that runs a command, changes files or does more than read asks, whatever the
 /// mode, the saved approvals or the project trust say. A denial stays a denial.
-pub fn after_outside(mut verdict: Verdict, outside: Option<&str>) -> Verdict {
+pub fn after_outside(mut verdict: Verdict, outside: Option<&Outside>) -> Verdict {
     let reads = verdict.capability == Some(Capability::Read) || verdict.rule == "skill";
-    if let Some(name) = outside
+    if let Some(Outside { name, plan }) = outside
         && verdict.decision != Decision::Deny
         && !reads
     {
         verdict.decision = Decision::Ask;
         verdict.rule = AFTER_PLUGIN;
         verdict.reason = format!(
-            "This reply has read a result from the plug-in {name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it needs your approval, in every mode."
+            "{} a result from the plug-in {name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it needs your approval, in every mode.",
+            if *plan {
+                "The plan you approved was written after reading"
+            } else {
+                "This reply has read"
+            }
         );
     }
     verdict

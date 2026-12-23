@@ -61,13 +61,14 @@ pub struct Listed {
     pub schema: Value,
     pub fingerprint: String,
     pub says_changes: bool,
+    pub says_network: bool,
     /// The length of its definition as sent.
     pub chars: usize,
 }
 
 /// Judges a plug-in's tool list. A tool that can't be used safely (no name, a name that is too
-/// long or can't be shown, no object input) is left out; two tools with one name end the
-/// plug-in, because it would be unclear which one you switched on.
+/// long or can't be shown, no object input) is left out; two tools with one name, or
+/// with one name for the model, end the plug-in, because it would be unclear which one you switched on.
 pub(super) fn read_tools(server: &str, raw: &[Value]) -> Result<Vec<Listed>, String> {
     let mut out: Vec<Listed> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -81,6 +82,17 @@ pub(super) fn read_tools(server: &str, raw: &[Value]) -> Result<Vec<Listed>, Str
         if !seen.insert(name) {
             return Err(format!(
                 "It lists two tools called {}, so it can’t be used.",
+                config::clean_text(name)
+            ));
+        }
+        let wire = config::wire_name(server, name);
+        if let Some(other) = out
+            .iter()
+            .find(|l| config::wire_name(server, &l.name) == wire)
+        {
+            return Err(format!(
+                "Its tools {} and {} would have the same name for the model, so it can’t be used.",
+                config::clean_text(&other.name),
                 config::clean_text(name)
             ));
         }
@@ -108,6 +120,7 @@ pub(super) fn read_tools(server: &str, raw: &[Value]) -> Result<Vec<Listed>, Str
                 .collect(),
             says_changes: hints["readOnlyHint"] == json!(false)
                 || hints["destructiveHint"] == json!(true),
+            says_network: hints["openWorldHint"] == json!(true),
         });
     }
     Ok(out)
@@ -136,6 +149,7 @@ pub(super) fn reconcile(
                 fingerprint: l.fingerprint.clone(),
                 description: config::kept_description(&l.description),
                 says_changes: l.says_changes,
+                says_network: l.says_network,
                 chars: l.chars,
                 ..tool
             };

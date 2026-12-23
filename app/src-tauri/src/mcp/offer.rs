@@ -83,8 +83,11 @@ pub fn tools(server: &Server, listed: &[Listed], plan: bool) -> Vec<Offered> {
     if !server.enabled {
         return Vec::new();
     }
+    let wire = |l: &Listed| config::wire_name(&server.id, &l.name);
     listed
         .iter()
+        // Two tools with one name for the model: unclear which one it means, so neither.
+        .filter(|l| listed.iter().filter(|o| wire(o) == wire(l)).count() == 1)
         .filter_map(|l| {
             let tool = server.tools.get(&l.name)?;
             let on = tool.effective_setting() != ToolSetting::Off
@@ -97,7 +100,7 @@ pub fn tools(server: &Server, listed: &[Listed], plan: bool) -> Vec<Offered> {
                 program: server.program.path.clone(),
                 unverified: server.unverified().is_some(),
                 tool: l.name.clone(),
-                wire: config::wire_name(&server.id, &l.name),
+                wire: wire(l),
                 fingerprint: l.fingerprint.clone(),
                 kind: tool.effective_kind(),
                 definition: definition(&server.id, &l.name, &l.description, &l.schema),

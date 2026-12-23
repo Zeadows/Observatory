@@ -85,7 +85,7 @@ impl ChatService {
             }
             // D20: after a plug-in's result every command asks, Bypass and trust included.
             // What may run stays the same: restricted Git is still run restricted.
-            let verdict = after_outside(verdict, run.outside.as_deref());
+            let verdict = after_outside(verdict, run.outside.as_ref());
             (verdict, workspace, safe_git)
         };
 

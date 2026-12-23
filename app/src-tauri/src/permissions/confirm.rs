@@ -73,6 +73,8 @@ pub enum RaiseAction {
         name: String,
         tool: String,
         kind: crate::mcp::config::Kind,
+        /// The start of what the plug-in says about it.
+        description: String,
         /// The tool's definition, so a changed one needs a new confirmation.
         fingerprint: String,
     },
@@ -691,14 +693,24 @@ impl RaiseAction {
                 )
             }
             Self::McpToolAllow {
-                name, tool, kind, ..
+                name,
+                tool,
+                kind,
+                description,
+                fingerprint,
+                ..
             } => (
                 "Run this plug-in tool without asking?".to_owned(),
                 format!(
-                    "In chats where you switch this plug-in on, the model may use this tool without asking you first:\n  Plug-in: {}\n  Tool: {}\n  You marked it as: {}\n\nThe plug-in runs as you, and Observatory can't limit what its tools do. {ONLY_IF_YOU}",
+                    "In chats where you switch this plug-in on, the model may use this tool without asking you first:\n  Plug-in: {}\n  Tool: {}\n  Treated as: {}\n  The plug-in's own words: {}\n  Definition (SHA-256): {fingerprint}\n\nThis window may not show all the plug-in says about the tool. \"Show everything sent to the model\" in Library › Plug-ins does, with the same SHA-256. If the definition changes, the tool is switched off.\n\nThe plug-in runs as you, and Observatory can't limit what its tools do. {ONLY_IF_YOU}",
                     dialog_text(name),
                     command_rule_text(serde_json::json!(tool)),
-                    kind.label()
+                    kind.label(),
+                    if description.is_empty() {
+                        "(none)".to_owned()
+                    } else {
+                        serde_json::json!(dialog_text(description)).to_string()
+                    }
                 ),
                 "Don't ask for this tool".to_owned(),
             ),

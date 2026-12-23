@@ -2016,7 +2016,8 @@ Each resolves the plug-in state below. `chatId` null is the next new chat.
 | `mcp_pick` | `kind`: `program`, `script`, `folder` | The system's window. Resolves `{ path }`, null when cancelled. A program or script path is only accepted by `mcp_save` when it was chosen here or is already stored |
 | `mcp_save` | `chatId`, `plugin`: `{ id?, name, path, script?, args, env, timeoutSecs? }` | New: saved switched off. A change to what runs switches it off, and tools that ran without asking go back to asking |
 | `mcp_action` | `chatId`, `id`, `action`: `enable`, `disable`, `stop`, `check`, `resetTools`, `remove` | `enable` is a raise (native window), then starts it once to list its tools. `remove` also deletes `<data>/plugins/<id>`; the state then has `notice` when that failed |
-| `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure` | `allow` is a raise, and refused for `notSure`. Another kind turns `allow` into `ask` |
+| `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure`; `fingerprint?` | `allow` is a raise, also when it was allowed as another kind, and refused for `notSure`. Another kind alone turns `allow` into `ask`. `fingerprint` is the one the page showed: anything but switching off is refused when it is missing or not the stored one |
+| `mcp_tool_definition` | `id`, `tool` | What each request carries about the tool: `{ fingerprint, name, description, parameters }`, `parameters` as JSON text. Starts the plug-in if needed. The texts are raw; the page writes unseen characters as `\u{…}` |
 | `mcp_set_chat` | `chatId`, `id`, `on` | Kept in memory per chat, never in a chat file |
 
 State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered, chat:
@@ -2024,7 +2025,7 @@ State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, m
 sha256, script: { path, sha256 } | null, args, env, enabled, timeoutSecs, unverified (why, or
 null), changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
 failed, reason?, pid?, memoryBytes?, processes? }, folder, onHere, tools: [{ name, setting, kind,
-description, changed, saysChanges, tokens, tooBig }] }`.
+description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }`.
 
 ### Storage
 
@@ -2056,10 +2057,15 @@ Rules: `pluginOff`, `pluginToolOff`, `pluginRemote`, `planReadOnly`, `pluginNotS
 `pluginAsk`, `pluginAllowed`. Bypass, chat approvals and saved allow rules never remove a plug-in
 tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every later command,
 change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
-replies get the earlier reply's own text, not the plug-in's result.
+replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
+(`approvesPlan`) whose reply ran a plug-in call saves `planAfterPlugin` (the plug-in's name) on the
+approving message, and every reply to that message starts with the gate closed, also when it is
+answered again or edited.
 
 The ask card's `scope` has `kind: "plugin"` with `plugin: { serverId, server, program, unverified,
-tool, kind }`, and `outside` (the plug-in's name) when the rule is `afterPlugin`. Only `once` and `deny`
+tool, kind, args }`, where `args` is a list of `[name, value as the exact JSON text sent]`. After a
+plug-in's result it has `outside` (the plug-in's name), and `outsidePlan: true` when the result came in with the
+approved plan. Only `once` and `deny`
 are accepted for a plug-in call.
 
 ### Events and records

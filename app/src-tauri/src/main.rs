@@ -273,6 +273,7 @@ fn main() {
             mcp::bridge::mcp_save,
             mcp::bridge::mcp_action,
             mcp::bridge::mcp_set_tool,
+            mcp::bridge::mcp_tool_definition,
             mcp::bridge::mcp_set_chat,
             permissions::bridge::permissions_get,
             permissions::bridge::permission_set_mode,
