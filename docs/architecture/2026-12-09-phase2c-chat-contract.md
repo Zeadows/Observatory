@@ -1179,7 +1179,7 @@ its version number are unchanged.
 
 | Command | Args | Returns | Errors |
 |---|---|---|---|
-| `chat_branches` | `{ chatId, full }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
+| `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
 | `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
 | `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest). Changes nothing | invalid id, chat not found |
 | `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
