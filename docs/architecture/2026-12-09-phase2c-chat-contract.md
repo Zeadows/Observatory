@@ -2000,3 +2000,74 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 While `unsaved` is true, a close of the main window is held back and the main window gets the
 `close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
+
+## Stage D20: plug-ins, local MCP servers (added 2026-12-24)
+
+Design: `2026-12-09-d20-mcp-design.md`. A plug-in is an ordinary program running as me; nothing
+here confines it.
+
+### Commands
+
+Each resolves the plug-in state below. `chatId` null is the next new chat.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `mcp_get` | `chatId` | |
+| `mcp_pick` | `kind`: `program`, `script`, `folder` | The system's window. Resolves `{ path }`, null when cancelled. A program or script path is only accepted by `mcp_save` when it was chosen here or is already stored |
+| `mcp_save` | `chatId`, `plugin`: `{ id?, name, path, script?, args, env, timeoutSecs? }` | New: saved switched off. A change to what runs switches it off, and tools that ran without asking go back to asking |
+| `mcp_action` | `chatId`, `id`, `action`: `enable`, `disable`, `stop`, `check`, `resetTools`, `remove` | `enable` is a raise (native window), then starts it once to list its tools. `remove` also deletes `<data>/plugins/<id>`; the state then has `notice` when that failed |
+| `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure` | `allow` is a raise, and refused for `notSure`. Another kind turns `allow` into `ask` |
+| `mcp_set_chat` | `chatId`, `id`, `on` | Kept in memory per chat, never in a chat file |
+
+State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered, chat:
+{ id, coding, plan }, confirm: { available, note }, notice? }`. A server: `{ id, name, path,
+sha256, script: { path, sha256 } | null, args, env, enabled, timeoutSecs, unverified (why, or
+null), changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
+failed, reason?, pid?, memoryBytes?, processes? }, folder, onHere, tools: [{ name, setting, kind,
+description, changed, saysChanges, tokens, tooBig }] }`.
+
+### Storage
+
+`settings.json` `mcpServers`: the servers with their confirmed hashes and, per tool, `setting`,
+`kind`, the fingerprint of the definition I looked at, and the start of its description. Every entry
+is checked each time it is read; a wrong one is left out and an unknown value counts as the
+strictest. `settings_save` refuses the key. A restore keeps this PC's own entries.
+
+### Starting and calling
+
+- Before every start: absolute path on a local disk, no link or junction in it, no shell or batch
+  file, and the hash of the opened file equals the confirmed one. The files stay held until the
+  handshake is done. A different hash disables the plug-in and fills `changedFile`.
+- The process gets an almost empty environment, its own folder, and its own job, which it is
+  in before it runs. JSON-RPC, one message per line, protocol 2025-06-18. Handshake 10 s, a call
+  20 s (5 to 120), then `notifications/cancelled` and 2 s, then the whole tree is ended. Messages
+  over 4 MiB end it. Stopped after 10 idle minutes and on exit. Requests from the plug-in are
+  refused.
+- A reply starts the plug-ins of its chat before its first request and fixes its tools then: at
+  most 32, a definition at most 8 KiB, named `mcp__<plug-in>__<tool>`. One that fails is left out
+  with a note. A tool that was not offered, was switched off or changed since is refused. Calls count
+  as lookups. A result is cut to 6,000 characters and sent as untrusted data.
+- Needs the Coding profile; no workspace folder is needed. Never for a model on another
+  computer. Plan mode offers only `read` and `network` tools.
+
+### Decisions
+
+Rules: `pluginOff`, `pluginToolOff`, `pluginRemote`, `planReadOnly`, `pluginNotSure`,
+`pluginAsk`, `pluginAllowed`. Bypass, chat approvals and saved allow rules never remove a plug-in
+tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every later command,
+change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
+replies get the earlier reply's own text, not the plug-in's result.
+
+The ask card's `scope` has `kind: "plugin"` with `plugin: { serverId, server, program, unverified,
+tool, kind }`, and `outside` (the plug-in's name) when the rule is `afterPlugin`. Only `once` and `deny`
+are accepted for a plug-in call.
+
+### Events and records
+
+- `plugin_start { name }` before a plug-in starts, `plugin_note { note }` when something was left
+  out; the note is stored on the message as `pluginNote`.
+- A call is a lookup record with `plugin`: the fields above and, when it ran, `durationMs`, `bytes`
+  and `outcome` (`ok`, `error`, `timeout`, `cancelled`, `killed`, `failed`). The round's `results`
+  entry carries the same `plugin`.
+- The log and the events (`mcp_server`, `mcp_call`) hold names, the decision, the outcome, the
+  time and the size, never arguments or results.

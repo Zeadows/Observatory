@@ -5,12 +5,41 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Plug-ins (local MCP servers), first version
+
+Built and tested against a fake plug-in only: no real one has been run, and none of it has been
+seen in the real window yet.
+
+- **Library › Plug-ins.** I can add programs on this PC that give the model more tools. A
+  plug-in runs as me and can do anything I can do; Observatory says so and doesn't call it
+  sandboxed. Enabling one opens a system window with the program, its hash and signer, the
+  arguments and the environment. The file is checked again before every start: if it changed,
+  the plug-in is switched off and I'm shown the old and the new hash.
+- **Off unless I say so.** Every tool starts off, then asks on each call. I say what a tool does
+  (reads, changes, runs programs, uses the network, not sure) and may let one run without
+  asking; "Not sure" always asks. A plug-in is used only in the chats I switch it on in, with
+  the Plug-ins button in the message box, until Observatory closes. With none on, requests are
+  exactly what they were before.
+- **Commands and changes ask after a plug-in's result.** Once a reply has read one, every later
+  command and file change in it needs my approval in every permission mode, Bypass and trusted
+  projects included, and the card says why.
+- **Seen and stoppable.** "What was sent" shows the plug-in, tool, arguments and result of each
+  call; the log and the event list never hold arguments or results. A plug-in starts when a chat
+  needs it, stops after 10 idle minutes, and ends with everything it started when Observatory
+  closes.
+- **Package runners** such as `npx` and `uvx` work but are marked "Unverified" everywhere: they
+  download code that can't be checked. A plug-in that needs a key or password can't be set up
+  yet, and a model on another computer never gets plug-ins.
+- **A suggestion for an offline library:** the form for OpenZIM MCP (MIT), which reads `.zim`
+  files. Nothing is downloaded by Observatory, and I haven't run it yet.
+- Restoring a backup keeps this PC's plug-ins and never adds one.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
+- Web search; chat branching, replay, quick-ask hotkey.
 - Knowledge collections; a connection to any compatible local server; project memory.
 - Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.

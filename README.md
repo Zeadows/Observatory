@@ -44,7 +44,7 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills. Custom instructions are in Settings › General. **Labs** is
+- **Library** manages skills and plug-ins (local MCP servers, off by default). Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
@@ -137,6 +137,7 @@ see main chat" choice for each computer.
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
+| Plug-ins you added, and each one's own folder | `settings.json`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |

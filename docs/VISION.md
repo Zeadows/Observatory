@@ -142,8 +142,8 @@ Agents, Create, Lab, Library, Settings); see the architecture review §6.*
 
 ## Not now
 
-Plugin systems, web access for the model (designed in D18), MCP (designed in D20) and
-external agent harnesses. These are not rejected; they wait their turn in the roadmap. Paid
-cloud model services are out of scope: Observatory stays local and open source. Already
+Plugin systems, web access for the model (designed in D18), MCP servers on another computer
+(local ones are the plug-ins of D20) and external agent harnesses. These are not rejected;
+they wait their turn in the roadmap. Paid cloud model services are out of scope: Observatory stays local and open source. Already
 decided and built: read-only GPU/VRAM telemetry, file changes and
 commands behind approvals, Ollama on another computer, and the licence (MIT or Apache-2.0).
