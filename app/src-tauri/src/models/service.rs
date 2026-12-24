@@ -536,6 +536,7 @@ impl ModelLibrary {
             });
             if let Some(error) = local_error {
                 v["localError"] = json!(error);
+                v["localReachable"] = json!(false);
             }
             v
         };
@@ -545,7 +546,10 @@ impl ModelLibrary {
         let models = match self.models() {
             Ok(models) => models,
             Err(e) if e.kind == ErrorKind::NotRunning => {
-                return Ok(without_local(connected, None));
+                // Another connection may answer, so this PC's Ollama being off is said on its own.
+                let mut v = without_local(connected, None);
+                v["localReachable"] = json!(false);
+                return Ok(v);
             }
             Err(e)
                 if settings
@@ -606,6 +610,7 @@ impl ModelLibrary {
         }
         Ok(json!({
             "reachable": true,
+            "localReachable": true,
             "models": rows,
             "remoteError": connected.remote_error,
             "serverError": connected.server_error,

@@ -197,7 +197,7 @@ export function buildDevTab(panel, settings, { details }) {
   embedding.setAttribute('aria-label', 'Local embedding model');
   const embeddingReset = resetButton('Reset embedding model', () => save({ workspaceEmbeddingModel: '' }));
   row(contextCard, 'Local embedding model',
-    'Automatic uses nomic-embed-text when installed. Enter another installed Ollama model name, or enter off for keyword search alone.')
+    'Automatic uses nomic-embed-text when installed. Enter another installed Ollama model name, or enter off for keyword search alone. It always runs in this PC’s Ollama, also when you chat with your own server.')
     .control.append(embedding, embeddingReset.el);
   embedding.addEventListener('change', () => save({ workspaceEmbeddingModel: embedding.value.trim() }));
   embedding.addEventListener('keydown', (event) => { if (event.key === 'Enter') embedding.blur(); });

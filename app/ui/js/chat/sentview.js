@@ -102,7 +102,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
     // S5: the estimate made before sending, next to what the server counted.
     const ctxSection = section(body, 'Context', view.server === 'Ollama'
       ? 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.'
-      : 'Checked before sending. Your server decides what happens to a request that does not fit; most refuse it.');
+      : 'Checked before sending. If it does not fit: your server decides what happens; some cut the start of the chat.');
     facts(ctxSection, view.estimate);
   }
 

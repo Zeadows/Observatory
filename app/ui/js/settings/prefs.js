@@ -232,6 +232,7 @@ export function thinkingHelp(name, details, { server = false } = {}) {
   if (!details) return 'Shown once the model’s details are read.';
   if (!details.thinking && server) return 'Unavailable: your server doesn’t report a thinking switch for this model. Thinking it does on its own is still shown.';
   if (!details.thinking) return 'This model has no thinking mode, so this switch does nothing for it.';
+  if (server) return 'The model writes private notes before its answer. Off is faster, but some models think whatever this says; on may help with harder questions.';
   return THINKING_TESTED.has(name)
     ? 'The model writes private notes before its answer. Off is faster; in testing on 8 Dec 2026 it was also as accurate for this model.'
     : 'The model writes private notes before its answer. Off is faster; on may help with harder questions.';

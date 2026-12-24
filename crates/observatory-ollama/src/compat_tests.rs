@@ -537,7 +537,10 @@ fn a_server_without_props_is_not_guessed_at() {
         // Something else that happens to answer /props.
         listed(json!([{"id": "m", "context_length": 16384,
                        "architecture": {"input_modalities": ["text", "image"]}}])),
-        json_reply(200, &json!({"default_generation_settings": {"n_ctx": 5}})),
+        json_reply(
+            200,
+            &json!({"chat_template": "enable_thinking", "status": "fine"}),
+        ),
         listed(json!([])),
     ]);
     let provider = CompatibleProvider::new(addr, 10_000).unwrap();
@@ -549,13 +552,219 @@ fn a_server_without_props_is_not_guessed_at() {
         (10_000, ContextSource::Setting)
     );
     let details = provider.model_details("m").unwrap();
-    assert!(details.vision);
+    assert!(details.vision && !details.thinking);
     assert_eq!(
         provider.context_limits(&details, &Map::new()).effective,
         16384
     );
     let gone = provider.model_details("m").unwrap_err();
     assert_eq!(gone.kind, ErrorKind::Http(404));
+    server.join().unwrap();
+}
+
+/// KoboldCpp's `/props` has llama-server's shape without `build_info`.
+#[test]
+fn a_context_size_any_server_reports_is_used() {
+    let (addr, server) = serve(vec![
+        listed(json!([{"id": "koboldcpp/m"}])),
+        json_reply(
+            200,
+            &json!({"chat_template": "{% if enable_thinking %}", "n_ctx": 12288,
+                    "default_generation_settings": {"n_ctx": 12288},
+                    "modalities": {"vision": true, "audio": false}}),
+        ),
+        listed(json!([{"id": "vllm", "max_model_len": 24576}])),
+        json_reply(404, &json!({"detail": "Not Found"})),
+    ]);
+    let provider = provider(addr);
+    let details = provider.model_details("koboldcpp/m").unwrap();
+    assert!(details.vision && details.thinking);
+    assert_eq!(details.format, None, "not called llama-server's");
+    let limits = provider.context_limits(&details, &Map::new());
+    assert_eq!(
+        (limits.effective, limits.source),
+        (12288, ContextSource::Server)
+    );
+    let details = provider.model_details("vllm").unwrap();
+    let limits = provider.context_limits(&details, &Map::new());
+    assert_eq!(
+        (limits.effective, limits.source),
+        (24576, ContextSource::Server)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn an_untouched_default_context_counts_as_assumed_not_known() {
+    let (addr, server) = serve(vec![
+        listed(json!([{"id": "m"}])),
+        json_reply(404, &json!({})),
+    ]);
+    let untouched = provider(addr);
+    let details = untouched.model_details("m").unwrap();
+    let source = |p: &CompatibleProvider| p.context_limits(&details, &Map::new()).source;
+    assert_eq!(source(&untouched), ContextSource::Default);
+    let chosen = CompatibleProvider::new(addr, 8192).unwrap();
+    assert_eq!(source(&chosen), ContextSource::Setting);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_template_with_levels_but_no_switch_offers_the_levels() {
+    let some = |levels: Value| {
+        let (addr, server) = serve(vec![
+            listed(json!([{"id": "m"}])),
+            json_reply(
+                200,
+                &props("plain", json!({"reasoning_effort_levels": levels})),
+            ),
+        ]);
+        let details = provider(addr).model_details("m").unwrap();
+        server.join().unwrap();
+        (
+            details.thinking,
+            details.capabilities.iter().any(|c| c == "thinking_levels"),
+        )
+    };
+    assert_eq!(some(json!(["low", "medium", "high"])), (true, true));
+    assert_eq!(some(json!(["high"])), (false, false));
+}
+
+/// A server that writes the whole reply before it sends any of it, as KoboldCpp does with tools.
+#[test]
+fn a_server_may_be_quiet_for_longer_once_it_has_answered() {
+    let config = StreamConfig {
+        first_byte_timeout: Duration::from_millis(200),
+        stall_timeout: Duration::from_millis(100),
+        ..fast_config()
+    };
+    let (addr, server) = serve(vec![
+        Box::new(|s| {
+            sse_head(s);
+            std::thread::sleep(Duration::from_millis(500));
+            chunk(s, &delta(json!({"content": "late"})));
+            chunk(s, &finish("stop"));
+            chunk(s, DONE);
+        }),
+        Box::new(|s| {
+            sse_head(s);
+            silent_until_the_client_leaves()(s);
+        }),
+    ]);
+    let (outcome, events) = run_with(addr, &config, &CancelToken::new());
+    assert_eq!(outcome.reason, FinishReason::Completed);
+    assert_eq!(text(&events), "late");
+
+    let (outcome, _) = run_with(addr, &config, &CancelToken::new());
+    let error = failure(&outcome);
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(
+        error
+            .message
+            .contains("accepted the request, then sent nothing"),
+        "{error}"
+    );
+    assert!(outcome.retries.is_empty());
+    server.join().unwrap();
+}
+
+#[test]
+fn a_servers_own_error_words_are_shown_whatever_their_shape() {
+    let plain = |status: u16, body: &'static str| -> Handler {
+        Box::new(move |s| {
+            write!(
+                s,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        })
+    };
+    let said = |handler: Handler| {
+        let (addr, server) = serve(vec![handler]);
+        let (outcome, _) = run(addr);
+        server.join().unwrap();
+        failure(&outcome).message.clone()
+    };
+    let text = said(plain(400, "  Unknown model\n  'x'  "));
+    assert!(text.contains("Unknown model 'x'"), "{text}");
+    let html = said(plain(
+        400,
+        "<html><body><h1>Bad\nGateway</h1><p>proxy</p></body></html>",
+    ));
+    assert!(html.contains("Bad Gateway proxy"), "{html}");
+    assert!(!html.contains('<'), "{html}");
+    let list = said(json_reply(
+        422,
+        &json!({"detail": [
+            {"loc": ["body", "messages", 0], "msg": "Field required", "input": "my secret"},
+            {"loc": ["body", "top_p"], "msg": "Too big"}]}),
+    ));
+    assert!(
+        list.contains("body.messages.0: Field required; body.top_p: Too big"),
+        "{list}"
+    );
+    assert!(!list.contains("secret"), "what was sent is not repeated");
+    let long: &'static str = Box::leak("word ".repeat(5_000).into_boxed_str());
+    assert!(said(plain(400, long)).chars().count() < 1_000);
+}
+
+#[test]
+fn a_reply_the_server_ends_with_an_error_failed_and_runs_no_tool() {
+    let (addr, server) = serve(vec![reply(vec![
+        delta(json!({"content": "half"})),
+        delta(json!({"tool_calls": [{"index": 0, "id": "a",
+                     "function": {"name": "one", "arguments": "{}"}}]})),
+        finish("error"),
+        DONE.to_vec(),
+    ])]);
+    let (outcome, events) = run(addr);
+    assert_eq!(outcome.reason, FinishReason::Failed);
+    assert!(failure(&outcome).message.contains("because of an error"));
+    assert_eq!(text(&events), "half");
+    assert!(calls(&events).is_empty());
+    server.join().unwrap();
+}
+
+#[test]
+fn small_departures_from_the_format_are_tolerated() {
+    let whole = |id: &str, name: &str| {
+        delta(json!({"tool_calls": [{"index": 0, "id": id,
+                     "function": {"name": name, "arguments": "{}"}}]}))
+    };
+    let (addr, server) = serve(vec![reply(vec![
+        event(&json!({"choices": [{"delta": {"content": "a"}, "finish_reason": ""}]})),
+        // One event over several `data:` lines.
+        b"data: {\"choices\": [{\"delta\":\ndata:  {\"content\": \"b\"},\n".to_vec(),
+        b"data: \"finish_reason\": null}]}\n\n".to_vec(),
+        // Two whole calls that share an index.
+        whole("x", "one"),
+        whole("y", "two"),
+        finish("tool_calls"),
+        DONE.to_vec(),
+    ])]);
+    let (outcome, events) = run(addr);
+    assert_eq!(outcome.reason, FinishReason::Completed);
+    assert_eq!(outcome.stats.done_reason.as_deref(), Some("tool_calls"));
+    assert_eq!(text(&events), "ab");
+    assert_eq!(
+        calls(&events),
+        [("one".into(), json!({})), ("two".into(), json!({}))]
+    );
+    server.join().unwrap();
+
+    // The same id again is still the same call.
+    let piece = |name: &str, arguments: &str| {
+        delta(json!({"tool_calls": [{"index": 0, "id": "x",
+                     "function": {"name": name, "arguments": arguments}}]}))
+    };
+    let (addr, server) = serve(vec![reply(vec![
+        piece("one", "{\"n\":"),
+        piece("", "1}"),
+        finish("tool_calls"),
+        DONE.to_vec(),
+    ])]);
+    assert_eq!(calls(&run(addr).1), [("one".into(), json!({"n": 1}))]);
     server.join().unwrap();
 }
 
@@ -644,11 +853,13 @@ fn ollamas_body_goes_out_byte_for_byte() {
         think: true,
         supports_thinking: true,
         options,
+        tools: vec![json!({"type": "function", "function": {"name": "now"}})],
         ..Default::default()
     });
     let expected = concat!(
         r#"{"messages":[{"content":"hi","images":["iVBORAA"],"role":"user"}],"model":"m:7b","#,
-        r#""options":{"num_ctx":8192},"stream":true,"think":true,"truncate":false}"#
+        r#""options":{"num_ctx":8192},"stream":true,"think":true,"#,
+        r#""tools":[{"function":{"name":"now"},"type":"function"}],"truncate":false}"#
     );
     let sent = String::from_utf8(ollama.wire_bytes(&body)).unwrap();
     assert_eq!(serde_json::from_str::<Value>(expected).unwrap(), body);

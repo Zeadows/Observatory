@@ -19,6 +19,15 @@ export const SOURCE_TEXT = {
   setting: 'the context length set in Settings › Model',
 };
 
+/** What is known about a chat that doesn't fit your own server: unlike Ollama, which is asked to
+ * refuse it, each server does as it likes (KoboldCpp drops the start). */
+export const SERVER_DECIDES = 'Your server decides what happens; some cut the start of the chat.';
+
+/** `source` in words, for a model on your own server (`server`) or in Ollama. */
+export const sourceText = (source, server = false) => (server && source === 'default'
+  ? 'assumed, because your server doesn’t report its own; set it in Settings › Model'
+  : SOURCE_TEXT[source] ?? 'unknown source');
+
 /** The parts of the request, in the order the dialog lists them (characters each). */
 export const PART_LABELS = [
   ['system', 'System prompt, instructions and skills'],
@@ -40,9 +49,10 @@ export const OVERFLOW_ACTIONS = [
 /**
  * The meter's figures from a `chat_estimate` reply, or null when there is none:
  * { used, reserve, limit, trained, pct, level, source, method, perToken, summaries, excluded }.
+ * `server`: the model is on your own server, so what Ollama promises does not hold.
  * `pct` counts the reply allowance too (what must fit); `level` is the core's 'ok' | 'warn' | 'over'.
  */
-export function estimateUsage(reply) {
+export function estimateUsage(reply, { server = false } = {}) {
   const e = reply?.estimate;
   if (!e || !finite(e.tokens) || !finite(e.effective) || e.effective <= 0) return null;
   const reserve = finite(e.reserve) ? e.reserve : 0;
@@ -52,6 +62,7 @@ export function estimateUsage(reply) {
     canAutoCompact: reply.canAutoCompact === true,
     reserve,
     limit: e.effective,
+    server,
     trained: finite(e.trained) ? e.trained : null,
     pct: Math.round(((e.tokens + reserve) / e.effective) * 100),
     level: e.level === 'over' || e.level === 'warn' ? e.level : 'ok',
@@ -100,7 +111,7 @@ export function methodText(u) {
 /** The dialog's rows: [label, value]. */
 export function estimateRows(u) {
   const rows = [
-    ['Effective context', `${fmt(u.limit)} tokens: ${SOURCE_TEXT[u.source] ?? 'unknown source'}`],
+    ['Effective context', `${fmt(u.limit)} tokens: ${sourceText(u.source, u.server)}`],
   ];
   if (u.trained) rows.push(['Model supports up to', `${fmt(u.trained)} tokens (only used if you set the context that high)`]);
   rows.push(['Next request', `about ${fmt(u.used)} tokens, ${methodText(u)}`]);
@@ -130,7 +141,8 @@ export function estimateBanner(u) {
     return {
       level: 'over',
       text: `This will not fit the model’s context: about ${fmt(u.used)} tokens plus ${fmt(u.reserve)} for the reply, `
-        + `and the model has room for ${fmt(u.limit)} (estimate). Ollama would refuse it; nothing is ever cut without telling you.`,
+        + `and the model has ${u.server && u.source === 'default' ? 'an assumed' : 'room for'} ${fmt(u.limit)} (estimate). `
+        + (u.server ? SERVER_DECIDES : 'Ollama would refuse it; nothing is ever cut without telling you.'),
     };
   }
   if (u.level === 'warn') {
@@ -149,9 +161,20 @@ export function overBlocker(u, overridden = false) {
   return 'Too long for the model’s context (estimate): summarise older messages, start a new chat, or use Send anyway';
 }
 
-/** The error box's text for a refused chat (`errorDetail` / the stream's `overflow`). */
-export function overflowLine(detail) {
-  if (!detail || typeof detail !== 'object') return 'Ollama refused the request: the chat no longer fits the model’s context.';
+/** The tooltip of "Send anyway". */
+export const sendAnywayTitle = (server) => (server
+  ? `Send it once, though it may not fit. ${SERVER_DECIDES}`
+  : 'Send it once: Ollama will refuse it if it does not fit, and nothing is cut');
+
+/** The dialog's line on what happens to a request that doesn't fit. */
+export const notFittingText = (server) => (server
+  ? `If a request does not fit: ${SERVER_DECIDES[0].toLowerCase()}${SERVER_DECIDES.slice(1)}`
+  : 'Observatory asks Ollama to refuse a request that does not fit rather than quietly losing the oldest messages.');
+
+/** The error box's text for a refused chat (`errorDetail` / the stream's `overflow`). `server`: it
+ * was your own server that refused, so nothing was cut this time. */
+export function overflowLine(detail, server = false) {
+  if (!detail || typeof detail !== 'object') return `${server ? 'Your server' : 'Ollama'} refused the request: the chat no longer fits the model’s context.`;
   const parts = [];
   if (finite(detail.needed)) parts.push(`needs about ${fmt(detail.needed)} tokens`);
   if (finite(detail.available)) parts.push(`the model has room for ${fmt(detail.available)}`);

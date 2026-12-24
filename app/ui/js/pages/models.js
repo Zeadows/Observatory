@@ -6,7 +6,7 @@ import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolpr
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
 import { buildPcFit } from './pcfit.js';
-import { deleteMessage, measuredPlacement, memoryText, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
+import { deleteMessage, measuredPlacement, memoryText, ollamaHere, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
 import { embeddingOnly, sourceName } from '../chat/modelpick.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
@@ -410,7 +410,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       inventoryError = reply.localError ?? null;
       // Another connection can answer while this PC's Ollama is off: Local AI can still be turned
       // on then, and there is nothing to download into or to ask what is loaded.
-      reachable = reply.reachable && !reply.localError;
+      reachable = ollamaHere(reply);
       installedOrder = reply.models.map((model) => model.name);
       const names = new Set(installedOrder);
       for (const [name, card] of cards) {

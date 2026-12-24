@@ -68,7 +68,7 @@ export function buildServerCard(parent, settings, { catalog }) {
   addressRow.control.append(address);
 
   const contextRow = row(form, 'Context length',
-    'How many tokens the server’s models can see at once. Only used when the server doesn’t report it (llama-server does).');
+    'How many tokens the server’s models can see at once. Only used when the server doesn’t report it (llama-server does). Until you set it, it is only assumed, so Observatory summarises older messages later.');
   const context = el('input', 'set-number num');
   context.type = 'number';
   context.min = String(CONTEXT_MIN);
@@ -93,10 +93,12 @@ export function buildServerCard(parent, settings, { catalog }) {
   status.setAttribute('role', 'status');
   const access = buildWorkspaceAccess(box, (workspaceCapability, allow) => update({ address: saved.address, workspaceCapability, allow }));
   const result = note(box);
-  box.append(el('p', 'set-help', 'Observatory uses the server as it is. It can’t download, load, unload, delete or test its models, and Game mode can’t free its memory. Some servers can pass requests on to an online service. Observatory can’t see that, so check how yours is set up.'));
+  box.append(el('p', 'set-help', 'Observatory uses the server as it is. It can’t download, load, unload, delete or test its models, and Game mode can’t free its memory. Coding search and Knowledge indexing don’t use it either: they need an embedding model in this PC’s Ollama, and search by keywords without one. Some servers can pass requests on to an online service. Observatory can’t see that, so check how yours is set up.'));
 
   let saving = false;
   let saved = { address: '', context: '' };
+  /** The model list from before the last save: it says nothing about the server saved since. */
+  let outdated = null;
   const config = () => settings.current?.compatibleServer ?? null;
   const defaultContext = () => config()?.defaultContextLength ?? CONTEXT_DEFAULT;
 
@@ -122,7 +124,7 @@ export function buildServerCard(parent, settings, { catalog }) {
     save.disabled = !ready || !address.value.trim() || Boolean(typed.problem) || (!changed && now?.approved !== false);
     setText(save, saving ? 'Saving…' : now?.approved === false ? 'Confirm server' : 'Save server');
     context.setAttribute('aria-invalid', String(Boolean(typed.problem)));
-    const line = typed.problem ? { text: typed.problem, level: 'error' } : serverStatus(now, catalog());
+    const line = typed.problem ? { text: typed.problem, level: 'error' } : serverStatus(now, catalog() === outdated ? null : catalog());
     showNote(status, line?.text ?? null, line?.level ?? 'info');
     access.sync(now, saving);
   }
@@ -133,7 +135,9 @@ export function buildServerCard(parent, settings, { catalog }) {
     showNote(result, null);
     sync();
     try {
-      settings.adopt(await api.saveCompatibleServer(value));
+      const stored = await api.saveCompatibleServer(value);
+      if (!value?.workspaceCapability) outdated = catalog();
+      settings.adopt(stored);
       fill(); // the address as it was saved (without a trailing /v1, for example)
       if (value?.workspaceCapability) {
         showNote(result, value.allow ? 'Workspace access updated.' : 'Workspace access revoked.');

@@ -2059,10 +2059,10 @@ is saved without a trailing `/v1`, and `localhost` as `127.0.0.1`. `settings_sav
 |---|---|
 | `settings_get` | `compatibleServer`: null, or `{ address, private, thisPc, contextLength, defaultContextLength, approved, workspace }` |
 | `chat_models` | `server_error` (why its models are missing; absent when they aren't). Its models have `server: true`, `display_name` and `machine` (the address), and `remote` when on another computer |
-| `models_installed` | `serverError`; rows have `server`, and `displayName` and `machine` as above |
+| `models_installed` | `serverError`; `localReachable`, whether this PC's Ollama answered (`reachable` is true when any connection did; left out when only another computer's models are used); rows have `server`, and `displayName` and `machine` as above |
 | `models_details` | Works. `configuredContext` is what the server reports, `parameters` is empty and `shape` holds nothing |
 | `models_delete`, `models_unload`, `models_test`, `models_fit_save` | Refuse these ids before anything is contacted |
-| `chat_estimate` and a record's `estimate` | `source` can also be `server` (reported) or `setting` (`contextLength`) |
+| `chat_estimate` and a record's `estimate` | `source` can also be `server` (reported) or `setting` (`contextLength`). `default` is the untouched 4,096: assumed, not known |
 | A reply's `request` | `api: "openai"` when it went to such a server (absent for Ollama), with `destination` |
 | A reply's `request.rounds[]` | `cachedTokens` when the server reports it. `promptTokens` includes them. Counts and timings a server leaves out are null or absent, never 0. `ollamaTotalMs` holds the server's prompt and writing time |
 | `chat_request_body` | Rebuilds the `/v1/chat/completions` body for these replies |

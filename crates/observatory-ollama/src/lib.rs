@@ -38,7 +38,9 @@ pub use chat::{
     filter_options, overflow_detail,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient, SelfHostedTransport};
-pub use compat::{COMPATIBLE_DEFAULT_CONTEXT, CompatibleProvider, wire as compatible_wire};
+pub use compat::{
+    COMPATIBLE_DEFAULT_CONTEXT, CompatibleProvider, compatible_quiet_limit, wire as compatible_wire,
+};
 pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text, server_overflow_text};
 pub use http::CancelToken;
 pub use models::{

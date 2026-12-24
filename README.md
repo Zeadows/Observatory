@@ -43,7 +43,8 @@ only in these cases:
   an address it can't verify as local or private.
 - **Your own server**, if you add its address in Settings › Model: a program that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`. It must be on this PC or your own network;
-  internet addresses and cloud services are refused, and API keys aren't supported yet. A server on
+  internet addresses and cloud services are refused, and API keys aren't supported yet. It has only
+  been tested with stand-in servers so far. A server on
   another computer follows the same rules as Ollama there. Observatory can't see whether a server
   passes requests on to an online service, so check how yours is set up.
 - **Model search** (Models › Discover) asks ollama.com and huggingface.co, only when you search.

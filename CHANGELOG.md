@@ -27,15 +27,22 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   Japanese and Thai sentences.
 - **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off
-  until I add an address. Streaming, Stop, retries, tool calls with their checks, thinking text,
-  images (when the server says the model sees them), Side Chat, summaries and Coding work as with
-  Ollama.
+  until I add an address. It is built for streaming, Stop, retries, tool calls with their checks,
+  thinking text, images (when the server says the model sees them), Side Chat, summaries and Coding.
+  - **So far I have only tested it with stand-in servers, not a real one.** `llama-server` was
+    built against its documentation. KoboldCpp and TabbyAPI are expected to work, untested. How
+    well tool calls, images and thinking work depends on the server and the model.
   - Internet addresses and known cloud services are refused, also when a host name points to one.
     API keys aren't supported yet, and a server that wants one says so.
   - A server on another computer follows the rules of Ollama on another computer, with an approval
     of its own: the earlier-messages question, and workspace access that starts off.
-  - llama-server's own details are used when it offers them: context length, tools, images and
-    whether thinking can be switched. For other servers the context length is a setting.
+  - What the server reports is used: context length, tools, images, whether thinking can be
+    switched and its effort levels. When it doesn't report a context length, the setting for it
+    counts. Until I set that, 4,096 is shown as assumed, and older messages are only summarised
+    when a request would not fit it.
+  - A chat that is too long: Observatory asks Ollama to refuse it, but a server of my own decides
+    for itself, and some cut the start of the chat. The context meter says so.
+  - A server that sends a reply only once all of it is written has 10 minutes to do so.
   - The model picker and Models page say which server a model is on. "What was sent" names the
     server and API, shows the exact request, and shows how many prompt tokens came from the
     server's cache. Counts a server leaves out show as unavailable, never as 0.

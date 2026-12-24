@@ -65,7 +65,7 @@ export function buildKnowledgeTab(panel, settings, { pulls = null, extract = ext
   box.append(bar, empty, listEl);
 
   // ---- search by meaning ------------------------------------------------------------------
-  const embedCard = card(panel, 'Search by meaning', 'An embedding model on this PC finds passages that mean the same in other words. It is never a cloud model.');
+  const embedCard = card(panel, 'Search by meaning', 'An embedding model on this PC finds passages that mean the same in other words. It is never a cloud model. It runs in this PC’s Ollama, also when you chat with your own server; without it, search uses keywords.');
   const embedRow = row(embedCard, 'Embedding model', 'Checking…');
   const embedBtn = button('Install', 'btn btn-small');
   embedRow.control.append(embedBtn);

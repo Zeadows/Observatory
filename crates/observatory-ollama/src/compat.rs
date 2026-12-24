@@ -31,6 +31,17 @@ pub const COMPATIBLE_DEFAULT_CONTEXT: u64 = 4096;
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// The longest wait for the token counts and `[DONE]` once the reply itself has finished.
 const AFTER_FINISH: Duration = Duration::from_secs(5);
+/// How many stall limits a server may stay quiet between accepting a request and its first text
+/// (10 minutes as set). KoboldCpp sends nothing of a reply with tools until all of it is written,
+/// so a shorter wait would fail every long one. Stop works throughout.
+const QUIET_START: u32 = 10;
+/// How long that is. A transport with a limit of its own must allow more.
+pub fn compatible_quiet_limit(config: &StreamConfig) -> Duration {
+    config
+        .stall_timeout
+        .saturating_mul(QUIET_START)
+        .max(config.first_byte_timeout)
+}
 /// The most of a server's own error text that is shown.
 const MAX_ERROR_CHARS: usize = 600;
 /// The most models taken from one server's list, in the server's own order.
@@ -46,10 +57,12 @@ pub struct CompatibleProvider {
     timeout: Duration,
 }
 
-/// What llama-server's `/props` says about one model.
+/// What `/props` says about one model: llama-server's, or another server's of that shape
+/// (KoboldCpp's has the context, the template and images, and no `build_info`).
 #[derive(Debug, Default)]
 struct Props {
-    build: String,
+    /// Only llama-server has one, so it is what names it.
+    build: Option<String>,
     context: Option<u64>,
     vision: Option<bool>,
     tools: Option<bool>,
@@ -151,27 +164,36 @@ impl CompatibleProvider {
 
 impl Props {
     fn read(v: &Value) -> Option<Self> {
-        let build = v.get("build_info")?.as_str()?.to_owned();
+        let build = v.get("build_info").and_then(Value::as_str);
+        let context = v
+            .pointer("/default_generation_settings/n_ctx")
+            .and_then(context);
+        let modalities = v.get("modalities").filter(|m| m.is_object());
+        if build.is_none() && context.is_none() && modalities.is_none() {
+            return None; // something else that happens to answer here
+        }
         let template = v
             .get("chat_template")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let caps = v.get("chat_template_caps").unwrap_or(&Value::Null);
-        let thinking = template.contains("enable_thinking");
         let level = |name: &str| {
             caps.get("reasoning_effort_levels")
                 .and_then(Value::as_array)
                 .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(name)))
         };
+        // The levels the template tells apart. The app offers these three, so it needs them all.
+        let levels = ["low", "medium", "high"].into_iter().all(level);
         Some(Self {
-            build,
-            context: v
-                .pointer("/default_generation_settings/n_ctx")
-                .and_then(context),
-            vision: v.pointer("/modalities/vision").and_then(Value::as_bool),
+            build: build.map(str::to_owned),
+            context,
+            vision: modalities
+                .and_then(|m| m.get("vision"))
+                .and_then(Value::as_bool),
             tools: caps.get("supports_tools").and_then(Value::as_bool),
-            thinking,
-            levels: thinking && ["low", "medium", "high"].into_iter().all(level),
+            // Some templates have no on/off switch, only levels.
+            thinking: levels || template.contains("enable_thinking"),
+            levels,
             quantization: v
                 .get("model_ftype")
                 .and_then(Value::as_str)
@@ -249,7 +271,8 @@ impl InferenceProvider for CompatibleProvider {
             .get("/props?autoload=false", &cancel)
             .ok()
             .and_then(|v| Props::read(&v))
-            .map(|p| format!("llama-server {}", p.build));
+            .and_then(|p| p.build)
+            .map(|build| format!("llama-server {build}"));
         Ok(Health {
             provider: self.id(),
             version,
@@ -293,7 +316,6 @@ impl InferenceProvider for CompatibleProvider {
                 )
             })?;
         let props = self.props(name, cancel)?;
-        let llama_server = props.is_some();
         let props = props.unwrap_or_default();
         let sees_images = entry
             .pointer("/architecture/input_modalities")
@@ -321,13 +343,18 @@ impl InferenceProvider for CompatibleProvider {
                 .and_then(positive)
                 .map(parameter_size),
             quantization: props.quantization,
-            format: llama_server.then(|| "gguf".to_owned()),
+            format: props.build.is_some().then(|| "gguf".to_owned()),
             max_context: entry.pointer("/meta/n_ctx_train").and_then(context),
             // What the server says it runs the model at; `context_limits` reads it.
             configured_context: props
                 .context
                 .or_else(|| entry.pointer("/meta/n_ctx").and_then(context))
-                .or_else(|| entry.get("context_length").and_then(context)),
+                .or_else(|| {
+                    // vLLM and TabbyAPI say `max_model_len`.
+                    ["context_length", "max_model_len"]
+                        .iter()
+                        .find_map(|key| entry.get(key).and_then(context))
+                }),
             parameters: Map::new(),
             capabilities,
             vision,
@@ -341,7 +368,8 @@ impl InferenceProvider for CompatibleProvider {
         Err(not_managed("Your server doesn't say what is loaded."))
     }
 
-    /// The server's own context, else the setting. `num_ctx` is Ollama's and never counts.
+    /// The server's own context, else the setting. The setting's default is only a guess about
+    /// the server, so it counts as one. `num_ctx` is Ollama's and never counts.
     fn context_limits_cancellable(
         &self,
         details: &ModelDetails,
@@ -350,6 +378,9 @@ impl InferenceProvider for CompatibleProvider {
     ) -> ContextLimits {
         let (effective, source) = match details.configured_context {
             Some(n) => (n, ContextSource::Server),
+            None if self.fallback_context == COMPATIBLE_DEFAULT_CONTEXT => {
+                (COMPATIBLE_DEFAULT_CONTEXT, ContextSource::Default)
+            }
             None => (self.fallback_context, ContextSource::Setting),
         };
         ContextLimits {
@@ -515,22 +546,75 @@ fn image_url(data: &str) -> String {
 
 /// An answer with an error status, in plain words.
 fn refusal(status: u16, body: &[u8]) -> OllamaError {
-    let parsed = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let parsed = serde_json::from_slice::<Value>(body)
+        .unwrap_or_else(|_| Value::String(plain_text(&String::from_utf8_lossy(body))));
     let error = parsed.get("error").unwrap_or(&parsed);
     error_from(status, error)
+}
+
+/// The words of an error that is not JSON: a line of text, or a proxy's HTML page.
+fn plain_text(body: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    let html = body.trim_start().starts_with('<');
+    for c in body.chars() {
+        match c {
+            '<' if html => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if in_tag => {}
+            c if c.is_control() => text.push(' '),
+            c => text.push(c),
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What an error object says: `message`, or FastAPI's `detail`, which is text or a list of
+/// `{ loc, msg }`. The list's `input` is what was sent, so it is left out.
+fn error_words(error: &Value) -> String {
+    if let Some(text) = error.as_str() {
+        return text.to_owned();
+    }
+    for key in ["message", "detail"] {
+        match error.get(key) {
+            Some(Value::String(text)) if !text.trim().is_empty() => return text.clone(),
+            Some(Value::Array(list)) => {
+                let said: Vec<String> = list.iter().filter_map(detail_line).collect();
+                return said.join("; ");
+            }
+            Some(inner @ Value::Object(_)) => return error_words(inner),
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+fn detail_line(item: &Value) -> Option<String> {
+    let said = item.as_str().or_else(|| item.get("msg")?.as_str())?;
+    let place: Vec<String> = item
+        .get("loc")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|part| {
+            part.as_str()
+                .map_or_else(|| part.to_string(), str::to_owned)
+        })
+        .collect();
+    Some(if place.is_empty() {
+        said.to_owned()
+    } else {
+        format!("{}: {said}", place.join("."))
+    })
 }
 
 /// `error` is OpenAI's error object, or just its text.
 fn error_from(status: u16, error: &Value) -> OllamaError {
     let field = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
-    let said: String = error
-        .as_str()
-        .or_else(|| {
-            ["message", "detail"]
-                .iter()
-                .find_map(|k| error.get(k).and_then(Value::as_str))
-        })
-        .unwrap_or_default()
+    let said: String = error_words(error)
         .trim()
         .chars()
         .take(MAX_ERROR_CHARS)
@@ -572,6 +656,10 @@ fn error_from(status: u16, error: &Value) -> OllamaError {
     OllamaError::new(ErrorKind::Http(status), message)
 }
 
+fn not_json() -> OllamaError {
+    OllamaError::protocol("Your server sent a piece of the reply that is not JSON")
+}
+
 /// One tool call, arriving in pieces.
 #[derive(Default)]
 struct PartialCall {
@@ -608,29 +696,55 @@ struct Reader<'a> {
     done: bool,
     streamed_text: bool,
     first_token_ms: Option<u64>,
+    /// An event whose JSON goes on over more `data:` lines, up to the blank line that ends it.
+    pending: Vec<u8>,
+    max_event_bytes: usize,
     on_event: &'a mut dyn FnMut(ChatEvent),
 }
 
 impl Reader<'_> {
     fn line(&mut self, line: &[u8]) -> Result<()> {
         let line = line.trim_ascii();
+        if line.is_empty() {
+            return self.end_event();
+        }
         // A server that failed, or ignored `stream`, may send bare JSON instead of events.
         let data = match line.strip_prefix(b"data:") {
             Some(data) => data.trim_ascii(),
             None if line.first() == Some(&b'{') => line,
-            None => return Ok(()), // blank lines, comments, `event:`, `id:`, `retry:`
+            None => return Ok(()), // comments, `event:`, `id:`, `retry:`
         };
         if self.done || data.is_empty() {
             return Ok(());
         }
         if data == b"[DONE]" {
+            self.end_event()?;
             self.done = true;
             return Ok(());
         }
-        let chunk: Value = serde_json::from_slice(data).map_err(|_| {
-            OllamaError::protocol("Your server sent a piece of the reply that is not JSON")
-        })?;
-        self.chunk(&chunk)
+        if self.pending.is_empty() {
+            // Nearly every event is one line.
+            match serde_json::from_slice(data) {
+                Ok(chunk) => return self.chunk(&chunk),
+                Err(_) if line.starts_with(b"data:") => {}
+                Err(_) => return Err(not_json()),
+            }
+        }
+        if self.pending.len() + data.len() >= self.max_event_bytes {
+            return Err(not_json());
+        }
+        self.pending.extend_from_slice(data);
+        self.pending.push(b'\n');
+        Ok(())
+    }
+
+    /// Reads an event that came in several lines, once it is over.
+    fn end_event(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let event = std::mem::take(&mut self.pending);
+        self.chunk(&serde_json::from_slice(&event).map_err(|_| not_json())?)
     }
 
     fn chunk(&mut self, chunk: &Value) -> Result<()> {
@@ -657,7 +771,12 @@ impl Reader<'_> {
         {
             self.delta(delta)?;
         }
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        // Some servers send "" until the end.
+        if let Some(reason) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+        {
             self.finish.get_or_insert_with(|| reason.to_owned());
         }
         Ok(())
@@ -700,9 +819,23 @@ impl Reader<'_> {
     fn tool_call(&mut self, call: &Value) -> Result<()> {
         let index = call.get("index").and_then(Value::as_u64);
         let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
+        let named = call
+            .pointer("/function/name")
+            .or_else(|| call.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(|n| !n.is_empty());
         // `index` says which call a piece belongs to. Without one, a new id starts a new call.
+        // Some servers number every whole call 0: another id with a name is another call.
         let at = match index {
-            Some(_) => self.calls.iter().position(|c| c.index == index),
+            Some(_) => self
+                .calls
+                .iter()
+                .rposition(|c| c.index == index)
+                .filter(|at| {
+                    let open = &self.calls[*at];
+                    !(named && !open.name.is_empty() && !id.is_empty() && !open.id.is_empty())
+                        || open.id == id
+                }),
             None => self
                 .calls
                 .len()
@@ -808,19 +941,24 @@ fn read_events(
         done: false,
         streamed_text: false,
         first_token_ms: None,
+        pending: Vec::new(),
+        max_event_bytes: config.max_line_bytes,
         on_event,
     };
-    let mut first_piece = true;
+    // The server has answered. It may now be quiet until its first text, or its whole reply.
+    let quiet_start = compatible_quiet_limit(config);
+    conn.set_idle_limit(quiet_start);
+    let mut started_writing = false;
     let mut closing = false;
     let result = loop {
         match conn.next_body_piece() {
             Ok(Some(piece)) => {
-                if first_piece {
-                    conn.set_idle_limit(config.stall_timeout);
-                    first_piece = false;
-                }
                 if let Err(e) = lines.push(&piece, |line| reader.line(line)) {
                     break Err(e);
+                }
+                if !started_writing && (reader.streamed_text || !reader.calls.is_empty()) {
+                    conn.set_idle_limit(config.stall_timeout);
+                    started_writing = true;
                 }
                 if reader.done {
                     break Ok(());
@@ -832,9 +970,20 @@ fn read_events(
                     conn.set_deadline(Instant::now() + AFTER_FINISH.min(config.stall_timeout));
                 }
             }
-            Ok(None) => break reader.line(&lines.rest()),
+            Ok(None) => break reader.line(&lines.rest()).and_then(|()| reader.end_event()),
             // Whatever goes wrong after the end of the reply takes nothing from it.
             Err(e) if reader.finish.is_some() && e.kind != ErrorKind::Cancelled => break Ok(()),
+            Err(e) if e.kind == ErrorKind::Timeout && !started_writing => {
+                break Err(OllamaError::new(
+                    ErrorKind::Timeout,
+                    format!(
+                        "Your server accepted the request, then sent nothing for {} minutes. Some \
+                         servers send a reply only once all of it is written. Try again, or ask \
+                         for something shorter.",
+                        quiet_start.as_secs().div_ceil(60)
+                    ),
+                ));
+            }
             Err(e) => break Err(e),
         }
     };
@@ -843,6 +992,12 @@ fn read_events(
     if reader.finish.is_none() && !reader.done {
         return Err(OllamaError::protocol(
             "Your server ended the reply before finishing it",
+        ));
+    }
+    if reader.finish.as_deref() == Some("error") {
+        // What it wrote so far stays; a tool call that may be half written is not run.
+        return Err(OllamaError::protocol(
+            "Your server stopped this reply because of an error. Its own window or log may say why.",
         ));
     }
     for call in std::mem::take(&mut reader.calls) {

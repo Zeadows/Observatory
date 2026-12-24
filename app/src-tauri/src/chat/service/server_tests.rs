@@ -502,6 +502,36 @@ fn ollamas_request_body_is_the_same_with_a_server_connected() {
     );
 }
 
+/// The Models page offers Local AI (and no downloads) by `localReachable`, so a server that
+/// answers must not hide that Ollama is off.
+#[test]
+fn with_the_server_up_ollama_being_off_is_still_said() {
+    let local = ollama();
+    let data = TempDir::new();
+    let svc = service(&local, &data);
+    connect(&svc, &here(&server(llama_props(), |_| Vec::new())));
+    let installed = |addr| {
+        crate::models::service::ModelLibrary::new(
+            OllamaClient::new(addr).unwrap(),
+            data.0.join("model-tests.json"),
+        )
+        .with_settings(Arc::clone(&svc.settings))
+        .installed()
+        .unwrap()
+    };
+    let on = installed(local.addr);
+    assert_eq!(
+        (&on["reachable"], &on["localReachable"]),
+        (&json!(true), &json!(true))
+    );
+    let off = installed("127.0.0.1:9".parse().unwrap());
+    assert_eq!(
+        (&off["reachable"], &off["localReachable"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(off["models"].as_array().unwrap().len(), 1, "the server's");
+}
+
 /// The Models page and Settings: a server's model is never managed as Ollama's.
 #[test]
 fn a_servers_model_cannot_be_unloaded_deleted_tested_or_fitted() {

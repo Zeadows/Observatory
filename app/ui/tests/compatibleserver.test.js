@@ -3,6 +3,7 @@
 // labels its models carry, and everything that must not treat them as Ollama's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   chooseModel, isRemoteId, isServerId, modelDisplayName, modelLabel, modelTitle, modelsFromReply, ollamaStatus,
   remoteCodingNotice, statsLine,
@@ -12,9 +13,15 @@ import { summaryDestination } from '../js/chat/compactfmt.js';
 import { suggestFit } from '../js/chat/fit.js';
 import { startFitCheck } from '../js/chat/fitpicker.js';
 import { sentView } from '../js/chat/sentfmt.js';
-import { estimateRows, estimateUsage } from '../js/chat/estimatefmt.js';
+import {
+  estimateBanner, estimateRows, estimateUsage, notFittingText, overflowLine, sendAnywayTitle,
+} from '../js/chat/estimatefmt.js';
+import { bannerText, contextDetails, lastReplyLabel } from '../js/chat/context.js';
+import { modelRows } from '../js/settings/datafmt.js';
+import { buildServerCard } from '../js/settings/servercard.js';
+import { installDom } from './fixtures/dom.js';
 import { FIELDS, cleanOptionInput, inputBounds, recLine, recommended, formatOption, sameAsRecommended, thinkingHelp } from '../js/settings/prefs.js';
-import { contextInput, serverContextText, serverFactsText, serverStatus } from '../js/settings/serverfmt.js';
+import { contextInput, serverContextText, serverFactsText, serverFieldNote, serverStatus } from '../js/settings/serverfmt.js';
 import { modelCatalogKey, settingsApi } from '../js/settings/store.js';
 import { statusPanelLines } from '../js/statuschipfmt.js';
 
@@ -128,6 +135,73 @@ test('the context meter names both context sources a server can have', () => {
   const rows = (source) => estimateRows(estimateUsage({ estimate: { tokens: 1, effective: 4096, source } }))[0][1];
   assert.match(rows('server'), /what your server reports/);
   assert.match(rows('setting'), /set in Settings › Model/);
+  const [assumed] = estimateRows(estimateUsage({ estimate: { tokens: 1, effective: 4096, source: 'default' } }, { server: true }));
+  assert.match(assumed[1], /assumed, because your server doesn’t report its own/);
+  assert.match(contextDetails({ limit: 1, used: 1, pct: 1, source: 'server' }).rows[0][1], /reported by your server/);
+});
+
+test('a chat that does not fit: Ollama’s promise is never made for your own server', () => {
+  const said = /[Yy]our server decides what happens; some cut the start of the chat\./;
+  const promise = /nothing is (?:ever )?cut|Ollama/;
+  const over = (server) => estimateBanner(estimateUsage(
+    { estimate: { tokens: 5000, effective: 4096, level: 'over', source: 'default' } }, { server })).text;
+  const texts = (server) => [over(server), sendAnywayTitle(server), notFittingText(server)];
+  for (const text of texts(true)) {
+    assert.match(text, said);
+    assert.doesNotMatch(text, promise);
+  }
+  assert.match(over(true), /an assumed 4,096/);
+  for (const text of texts(false)) {
+    assert.match(text, /Ollama/);
+    assert.doesNotMatch(text, said);
+  }
+  assert.match(bannerText({ pct: 80, source: 'server' }, true), /some cut the start of the chat/);
+  assert.match(lastReplyLabel({ source: 'server' }, true), /from your server/);
+  assert.match(overflowLine(null, true), /^Your server refused/);
+  const sent = sentView({ model: 'm', api: 'openai', delivery: 'answered', rounds: [],
+    estimate: { tokens: 1, effective: 4096, source: 'default' } });
+  assert.match(sent.estimate.find(([label]) => label === 'Context')[1], /assumed; your server did not report/);
+});
+
+test('the meter asks which kind of server the chosen model is on', () => {
+  const meter = readFileSync(new URL('../js/chat/meter.js', import.meta.url), 'utf8');
+  assert.match(meter, /estimateUsage\(estimate\.reply, \{ server: isServerId\(state\.selectedModel\) \}\)/);
+  assert.match(meter, /sendAnywayTitle\(isServerId\(state\.selectedModel\)\)/);
+  assert.match(meter, /notFittingText\(isServerId\(state\.selectedModel\)\)/);
+});
+
+test('Usage names a server’s model without its id and does not call its requests Ollama’s', () => {
+  const m = { model: HERE, replies: 2, requests: 3, counted: 2, input_unmeasured: 1 };
+  assert.ok(!modelRows(m).some((row) => /Ollama/.test(row.join(' '))));
+  assert.ok(modelRows(m).some(([label]) => label === 'Requests to your server'));
+  const usage = readFileSync(new URL('../js/settings/usage.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(usage.replaceAll('modelDisplayName(m.model)', ''), /m\.model\b/, 'every name goes through modelDisplayName');
+});
+
+test('repetition penalty says TabbyAPI ignores it', () => {
+  assert.match(serverFieldNote('repeat_penalty'), /TabbyAPI uses another name/);
+  assert.equal(serverFieldNote('top_k'), '');
+});
+
+test('right after saving, the card waits for the new list instead of judging by the old one', async (t) => {
+  t.after(installDom());
+  const old = { reachable: true, models: [local] };
+  let models = old;
+  const settings = { current: {}, adopt(s) { this.current = s; },
+    api: { saveCompatibleServer: async (c) => ({ compatibleServer: { ...c, approved: true, thisPc: true, contextLength: 4096 } }) } };
+  const parent = document.createElement('div');
+  const card = buildServerCard(parent, settings, { catalog: () => models });
+  card.sync();
+  const address = parent.querySelectorAll('input').find((i) => i.getAttribute('aria-label') === 'Server address');
+  address.value = 'http://127.0.0.1:8080';
+  address.dispatchEvent(new Event('input', { bubbles: true }));
+  parent.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await new Promise((done) => setTimeout(done, 5));
+  const status = () => parent.querySelector('[role="status"]').textContent;
+  assert.match(status(), /Asking your server/);
+  models = { reachable: true, models: [local, here] };
+  card.sync();
+  assert.match(status(), /Connected\. 1 model/);
 });
 
 test('generation settings: the server’s own defaults are not guessed, and can be put back', () => {
@@ -175,7 +249,7 @@ test('the settings card says how the connection went', () => {
 test('Generation says where the context comes from', () => {
   assert.match(serverContextText({ configuredContext: 8192 }, null), /^8,192 tokens, as your server reports it/);
   assert.match(serverContextText({}, { contextLength: 16384 }), /^16,384 tokens, from Settings › Model/);
-  assert.match(serverContextText({}, null), /^4,096 tokens/);
+  assert.match(serverContextText({}, null), /^4,096 tokens, assumed: your server doesn’t report its own/);
   assert.match(serverFactsText({ parameterSize: '8.2B', maxContext: 40960 }), /^8\.2B parameters · trained for up to 40,960 tokens\. There is no memory estimate/);
   assert.match(serverFactsText({}), /^There is no memory estimate/);
 });

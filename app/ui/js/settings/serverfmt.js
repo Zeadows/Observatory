@@ -42,7 +42,18 @@ export function serverContextText(details, config) {
   if (details?.configuredContext) {
     return `${formatInt(details.configuredContext)} tokens, as your server reports it. To change it, start the server with a different context.`;
   }
-  return `${formatInt(config?.contextLength ?? CONTEXT_DEFAULT)} tokens, from Settings › Model › Your own server, because the server doesn’t report its own.`;
+  const context = config?.contextLength ?? CONTEXT_DEFAULT;
+  if (context === (config?.defaultContextLength ?? CONTEXT_DEFAULT)) {
+    return `${formatInt(context)} tokens, assumed: your server doesn’t report its own. If you know it, set it in Settings › Model › Your own server.`;
+  }
+  return `${formatInt(context)} tokens, from Settings › Model › Your own server, because the server doesn’t report its own.`;
+}
+
+/** What a generation setting's help adds for a model on your own server, or ''. */
+export function serverFieldNote(key) {
+  return key === 'repeat_penalty'
+    ? ' On your own server this is sent as repeat_penalty, llama-server’s name for it. TabbyAPI uses another name (repetition_penalty), so there it does nothing.'
+    : '';
 }
 
 /** The facts line under it: only what the server said, and why there is no memory estimate. */

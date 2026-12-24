@@ -154,7 +154,7 @@ export function estimateRows(est, promptTokens, server = 'Ollama') {
   if (num(est.reserve)) rows.push(['Kept for the reply', `${fmt(est.reserve)} tokens`]);
   if (num(est.effective)) {
     const trained = num(est.trained) && est.trained > est.effective ? `; the model supports up to ${fmt(est.trained)}` : '';
-    rows.push(['Context', `${fmt(est.effective)} tokens (${SOURCE_SHORT[est.source] ?? 'source unknown'}${trained})`]);
+    rows.push(['Context', `${fmt(est.effective)} tokens (${server !== 'Ollama' && est.source === 'default' ? 'assumed; your server did not report its own' : SOURCE_SHORT[est.source] ?? 'source unknown'}${trained})`]);
   }
   return rows;
 }

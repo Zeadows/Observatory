@@ -29,9 +29,10 @@ IDs (F1…F22) used below.
     computer now run for both kinds of connection (`test_support.rs`: `both_kinds`,
     `connect_elsewhere`), so a new consent test should use them too.
   - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
-    run, no second computer was used, and nothing was looked at in the real window (the new
+    run (the latter two are expected to work, from reading their source), no second computer was used, and nothing was looked at in the real window (the new
     card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
-    tool calls, the thinking switch, the cached-token row and a request that is too long.
+    tool calls, the thinking switch, the cached-token row and a request that is too long. Then
+    KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
   - Not built: API keys, more than one saved server, and the later options in the design note.
 - **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the

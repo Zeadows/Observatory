@@ -39,7 +39,7 @@ import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
 import { buildServerCard, buildWorkspaceAccess } from '../settings/servercard.js';
-import { serverContextText, serverFactsText } from '../settings/serverfmt.js';
+import { serverContextText, serverFactsText, serverFieldNote } from '../settings/serverfmt.js';
 import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
 import { createCatalogRefresh, modelCatalogKey } from '../settings/store.js';
@@ -202,7 +202,7 @@ export function startSettings(settings, {
   const generalSwitches = [
     ['autoCompact', 'Automatically compact older messages', 'Before a local request uses more than about 80% of the context, summarise older turns. The two newest turns and all original messages are kept.', contextPrefs],
     ['workspaceEmbeddingCpu', 'Run workspace embeddings on the CPU', 'Leave graphics memory available to the chat model during workspace search.', contextPrefs],
-    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. Detection is available on Windows.'],
+    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. While a server of your own on this PC writes a reply, only a full-screen app or the program in front counts, because the server itself keeps the graphics card busy. Detection is available on Windows.'],
     ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed. Only Ollama\'s models can be unloaded.'],
   ].map(([key, label, description, group = monitorPrefs]) => {
     const setting = row(group, label, description);
@@ -556,7 +556,7 @@ export function startSettings(settings, {
     // Per-row reset, only while this value differs from the recommended one.
     const reset = resetButton('Reset', () => resetOption(f));
     r.control.append(reset.el, input);
-    const entry = { row: r.row, rec, input, reset, warn: null, last: null };
+    const entry = { row: r.row, help: r.help, rec, input, reset, warn: null, last: null };
     if (f.key === 'num_ctx') {
       entry.warn = note(r.text);
       input.addEventListener('input', () => syncContextNote(Number(input.value)));
@@ -728,6 +728,7 @@ export function startSettings(settings, {
     for (const f of FIELDS) {
       const entry = fieldRows.get(f.key);
       entry.input.disabled = !ready;
+      setText(entry.help, f.help + (server ? serverFieldNote(f.key) : ''));
       if (!rec) {
         setText(entry.rec, 'Recommended: …');
         if (document.activeElement !== entry.input) entry.input.value = '';

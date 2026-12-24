@@ -6,6 +6,11 @@ KoboldCpp, TabbyAPI and others. It opens abilities Ollama doesn't pass through (
 placement, a draft model of my choice, a cache type per launch) without Observatory managing an
 engine. It is off until I add an address, and one connection can be saved.
 
+**Tested only against stand-in servers so far.** No real server has been connected. `llama-server`
+is built from its documentation and source. KoboldCpp and TabbyAPI are expected to work, untested.
+Everything under "What works" is what the code does and its tests show, not what I have seen a real
+server do.
+
 ## How it fits the provider boundary (D21)
 
 `InferenceProvider` (`crates/observatory-ollama/src/provider.rs`) gets its second real
@@ -18,7 +23,7 @@ trait straight to the Ollama client; now the main chat, Side Chat and summaries 
   the bytes sent. For Ollama that is the body unchanged, byte for byte, and a test holds it there.
   For a compatible server it is a pure translation to `/v1/chat/completions`. "What was sent"
   runs the same translation, so its JSON is what the server received.
-- **Shared machinery.** The HTTP reader, cancel, first-byte and stall timeouts, the retry loop
+- **Shared machinery.** The HTTP reader, cancel, first-byte and stall limits, the retry loop
   (at most three visible attempts, never after the first byte), reply size and tool-call limits
   are the same code for both. Only reading the stream differs (server-sent events, not NDJSON).
 - **Never mistaken for Ollama.** A model of this connection has its own id:
@@ -59,8 +64,26 @@ llama.cpp, MIT, read at commit `122db2b140d0c1e6d151844e1f643ecc513ea252`:
 | Last chunks: `finish_reason`, then `choices: []` with `usage`, then `[DONE]` | `server-task.cpp` `to_json_oaicompat_chat_stream` |
 | Errors: `error.{code,message,type}`, `exceed_context_size_error` with `n_prompt_tokens` and `n_ctx`, 401 `authentication_error`, 503 while loading | `README.md`, "API errors" and "GET /health"; `server-common.cpp`, `server-task.cpp`, `server-http.cpp` |
 
-A server is treated as llama-server only when `/props` answers with `build_info`. Without
-`/props`, nothing about it is assumed.
+A server is called llama-server only when `/props` answers with `build_info`. The context length,
+image support and template are read from any `/props` of that shape (KoboldCpp's has no
+`build_info`). The context length can also come from `/v1/models`: `meta.n_ctx`, `context_length`
+or `max_model_len` (vLLM, TabbyAPI).
+
+## Where servers differ
+
+Read in KoboldCpp's, TabbyAPI's and llama.cpp's own source or documentation; no code was copied.
+
+- **A chat that is too long.** llama-server refuses it. KoboldCpp drops the start of the prompt.
+  So no text about a compatible server says that nothing is cut.
+- **Quiet replies.** KoboldCpp answers with headers at once, and with tools sends nothing more until
+  the whole reply is written. After the headers a server may be quiet for ten stall limits (10
+  minutes); after its first text, for one (60 seconds).
+- **Errors.** Plain text, an HTML page and FastAPI's `detail` list are shown as text. What was sent
+  (`input`) is left out. A `finish_reason` of `error` is a failed reply, and its tool calls don't run.
+- **The stream.** An empty `finish_reason` is not an end. Two whole tool calls that share index 0 but
+  have different ids are two calls. An event may spread its JSON over several `data:` lines.
+- **Repetition penalty.** TabbyAPI wants `repetition_penalty`. llama-server's documentation doesn't
+  say unknown fields are ignored, so only its own `repeat_penalty` is sent, and the setting says so.
 
 ## Trust model
 
@@ -99,17 +122,17 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 
 | Feature | On a compatible server |
 |---|---|
-| Streaming, Stop, timeouts, retries, error text | Same as Ollama |
-| Tool calls, with the same checks and corrections | Works. With no `/props` the tools are offered and the server decides |
+| Streaming, Stop, timeouts, retries, error text | The code Ollama uses, with a longer wait before the first text |
+| Tool calls, with the same checks and corrections | Sent and read. How well depends on the server's parser for the model. With no `/props` the tools are offered and the server decides |
 | Thinking text | Shown from `reasoning_content` |
-| Thinking switch | llama-server with a template that has `enable_thinking`; otherwise shown as unavailable |
+| Thinking switch | When `/props` gives a template with `enable_thinking`, or reports the levels low, medium and high; otherwise shown as unavailable. With levels alone, off may not stop a model that always thinks |
 | Images | When the server says the model sees images; otherwise unavailable |
-| Context meter | The server's `n_ctx`; otherwise the "Context length" setting (512 to 1,048,576, default 4,096, with a reset) |
+| Context meter | What the server reports; otherwise the "Context length" setting (512 to 1,048,576, with a reset). Its default, 4,096, counts as assumed: the meter says so, and automatic compaction waits until 100% as it does for Ollama's default |
 | Tokens and speed | The server's counts and timings; missing ones are unavailable, never 0 |
 | Prompt tokens reused from the cache | Shown per request in "What was sent" when reported |
 | Summaries, Side Chat, skills, Coding | Work, with another computer's limits when it is one |
 | Knowledge | With a server on this PC. On another computer the message is refused, as with Ollama there |
-| Branches, Try again on any reply, Replay | Same as Ollama |
+| Branches, Try again on any reply, Replay | The same code; nothing in them is Ollama's |
 | Usage | Counted like any reply |
 
 ## What doesn't
@@ -120,7 +143,7 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 | Changing the context per model, "while gaming" context | Set when the server starts |
 | Fit to this PC and the fit dots | The file, placement and memory aren't reported |
 | The local model test | It reads Ollama's placement |
-| Game mode's unload | It pauses replies and says the server's model was not unloaded. While a server on this PC writes a reply, heavy graphics use alone doesn't start Game mode, since it is probably that server; a full-screen game still does |
+| Game mode's unload | It pauses replies and says the server's model was not unloaded. While a server on this PC writes a reply, only a full-screen game or the program in front counts, since the server itself keeps the graphics card busy. A game in a window behind another one is missed until the reply ends |
 | Local AI On/Off | It is Ollama's switch |
 | Embeddings for Coding context and Knowledge | They stay on this PC's Ollama, else keyword search |
 | Model load time | Not reported |

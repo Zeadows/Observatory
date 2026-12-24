@@ -1482,6 +1482,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'models_installed':
         return {
           reachable: MODE !== 'offline' || Boolean(settings.remoteOllama || settings.compatibleServer),
+          localReachable: MODE !== 'offline',
           models: modelCatalog().map((model) => ({
             name: model.name, sizeBytes: model.size_bytes, quantization: model.quantization,
             displayName: model.display_name, machine: model.machine ?? 'This computer', remote: Boolean(model.remote), server: Boolean(model.server),

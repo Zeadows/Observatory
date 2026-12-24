@@ -7,7 +7,8 @@ use crate::permissions::model::Capability;
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_ollama::{
     COMPATIBLE_DEFAULT_CONTEXT, CancelToken, CompatibleProvider, ErrorKind, InferenceProvider,
-    ModelSummary, OllamaClient, OllamaError, OllamaProvider, SelfHostedTransport,
+    ModelSummary, OllamaClient, OllamaError, OllamaProvider, SelfHostedTransport, StreamConfig,
+    compatible_quiet_limit,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Method, Url};
@@ -268,7 +269,7 @@ impl Address {
                 .is_some_and(|host| host != "localhost" && self.ip().is_none())
     }
 
-    fn client_builder() -> reqwest::ClientBuilder {
+    fn client_builder(kind: Kind) -> reqwest::ClientBuilder {
         Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -277,7 +278,7 @@ impl Address {
             // The request's own port overrides the resolver's port.
             .resolve("localhost", SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .connect_timeout(Duration::from_secs(3))
-            .read_timeout(Duration::from_secs(120))
+            .read_timeout(Self::read_timeout(kind))
             .timeout(Duration::from_secs(30 * 60))
     }
 
@@ -287,27 +288,40 @@ impl Address {
             .map_err(|_| "Could not start the connection to the other server.".to_owned())
     }
 
-    fn http_client() -> Result<Client, String> {
-        static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-        CLIENT
-            .get_or_init(|| Self::build(Self::client_builder()))
+    /// The crate's own limits decide how long a reply may be quiet. This one is only a backstop,
+    /// and a compatible server may be quiet for longer (`compatible_quiet_limit`).
+    fn read_timeout(kind: Kind) -> Duration {
+        match kind {
+            Kind::Ollama => Duration::from_secs(120),
+            Kind::Compatible => {
+                compatible_quiet_limit(&StreamConfig::default()) + Duration::from_secs(60)
+            }
+        }
+    }
+
+    fn http_client(kind: Kind) -> Result<Client, String> {
+        static CLIENTS: [OnceLock<Result<Client, String>>; 2] = [OnceLock::new(), OnceLock::new()];
+        CLIENTS[usize::from(kind == Kind::Compatible)]
+            .get_or_init(|| Self::build(Self::client_builder(kind)))
             .clone()
     }
 
     /// H4: a pinned host name always connects to the machine approved for it, whatever
     /// its name resolves to later. The transport also checks the name before each request.
     fn pinned_client(&self, ip: IpAddr) -> Result<Client, String> {
-        static LAST: Mutex<Option<(String, IpAddr, Client)>> = Mutex::new(None);
+        static LAST: Mutex<Option<(Kind, String, IpAddr, Client)>> = Mutex::new(None);
         let host = self.url.host_str().unwrap_or_default().to_owned();
         let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some((h, i, client)) = last.as_ref()
+        if let Some((k, h, i, client)) = last.as_ref()
+            && *k == self.kind
             && *h == host
             && *i == ip
         {
             return Ok(client.clone());
         }
-        let client = Self::build(Self::client_builder().resolve(&host, SocketAddr::new(ip, 0)))?;
-        *last = Some((host, ip, client.clone()));
+        let client =
+            Self::build(Self::client_builder(self.kind).resolve(&host, SocketAddr::new(ip, 0)))?;
+        *last = Some((self.kind, host, ip, client.clone()));
         Ok(client)
     }
 
@@ -377,7 +391,7 @@ impl Address {
         let peer = Peer::default();
         let client = Transport {
             address: self.clone(),
-            client: Self::http_client().ok()?,
+            client: Self::http_client(self.kind).ok()?,
             peer: peer.clone(),
             observe_path: "/api/version",
             // Only while approving: this finds which machine answers, and sends no chat data.
@@ -714,7 +728,7 @@ impl Config {
             let pin = Pin::Host(peer, Arc::new(system_lookup));
             let client = match peer {
                 Some(ip) => self.address.pinned_client(ip)?,
-                None => Address::http_client()?,
+                None => Address::http_client(kind)?,
             };
             Destination::with_transport(&self.address, client, peer, pin)
         } else {
@@ -1239,7 +1253,7 @@ impl Destination {
     fn remote(address: &Address, approved_peer: Option<IpAddr>) -> Result<Self, String> {
         Ok(Self::with_transport(
             address,
-            Address::http_client()?,
+            Address::http_client(address.kind)?,
             approved_peer,
             Pin::Unchecked,
         ))
@@ -1723,6 +1737,18 @@ impl Drop for ResponseReader {
 mod tests {
     use super::*;
     use crate::test_support::{FakeOllama, TempDir, json_reply};
+
+    /// Past it, the crate's own wait for a server that writes its whole reply first is cut off.
+    #[test]
+    fn the_transport_outlasts_the_wait_for_a_quiet_server() {
+        let wait = compatible_quiet_limit(&StreamConfig::default());
+        assert_eq!(wait, Duration::from_secs(600));
+        assert!(Address::read_timeout(Kind::Compatible) > wait);
+        assert_eq!(
+            Address::read_timeout(Kind::Ollama),
+            Duration::from_secs(120)
+        );
+    }
 
     #[test]
     fn addresses_are_normalised_and_classified_before_approval() {

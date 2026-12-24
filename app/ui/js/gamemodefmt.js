@@ -3,12 +3,12 @@
 
 const DETAIL = {
   active: 'Chat work pauses between steps and resumes automatically.',
-  unloaded: 'Local models were unloaded. Paused work resumes automatically.',
+  unloaded: 'No local models are loaded now. Paused work resumes automatically.',
   unload_failed: 'Some local models could not be unloaded. Paused work resumes automatically.',
 };
 // With a server of one's own on this PC: its memory was not freed, so never say it was.
 const KEPT = {
-  unloaded: "Ollama's models were unloaded. Your own server's model was not, and still uses its memory. Paused work resumes automatically.",
+  unloaded: "None of Ollama's models is loaded now. Your own server's model was not unloaded, and still uses its memory. Paused work resumes automatically.",
   unload_failed: "Some of Ollama's models could not be unloaded, and your own server's model was left loaded. Paused work resumes automatically.",
 };
 const IDLE = {
