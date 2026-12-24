@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tray-first-close"
+description = "Enables the tray_first_close command without any pre-configured scope."
+commands.allow = ["tray_first_close"]
+
+[[permission]]
+identifier = "deny-tray-first-close"
+description = "Denies the tray_first_close command without any pre-configured scope."
+commands.deny = ["tray_first_close"]

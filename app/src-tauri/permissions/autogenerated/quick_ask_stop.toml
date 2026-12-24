@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-ask-stop"
+description = "Enables the quick_ask_stop command without any pre-configured scope."
+commands.allow = ["quick_ask_stop"]
+
+[[permission]]
+identifier = "deny-quick-ask-stop"
+description = "Denies the quick_ask_stop command without any pre-configured scope."
+commands.deny = ["quick_ask_stop"]

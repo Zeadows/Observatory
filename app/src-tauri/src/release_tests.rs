@@ -64,6 +64,7 @@ fn version_is_written_once_in_the_workspace() {
         "crates/observatory-core",
         "crates/observatory-ollama",
         "crates/observatory-chats",
+        "crates/observatory-tray-icon",
         "app/src-tauri",
     ] {
         assert!(members.contains(&member), "{member} is a workspace member");
@@ -83,6 +84,30 @@ fn version_is_written_once_in_the_workspace() {
             "{manifest} must take its version from the workspace"
         );
     }
+}
+
+/// tauri-cli copies the desktop's indicator library, which needs GPL-3.0-only ones, into the
+/// AppImage when the app's own manifest names Tauri's tray feature (see `observatory-tray-icon`).
+#[test]
+fn the_tray_icon_is_not_switched_on_in_the_apps_own_manifest() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| fs::read_to_string(root.join(path)).expect(path);
+    let tauri = |text: &str| {
+        text.lines()
+            .find(|l| l.starts_with("tauri = "))
+            .expect("a tauri dependency")
+            .to_owned()
+    };
+    let app = tauri(&read("app/src-tauri/Cargo.toml"));
+    let tray = tauri(&read("crates/observatory-tray-icon/Cargo.toml"));
+    assert!(!app.contains("tray-icon"), "{app}");
+    assert!(tray.contains("\"tray-icon\""), "{tray}");
+    let version = |line: &str| {
+        line.split('"')
+            .find(|p| p.starts_with('='))
+            .map(str::to_owned)
+    };
+    assert_eq!(version(&app), version(&tray), "one version of Tauri");
 }
 
 fn files_below(dir: &Path, skip_top: &[&str]) -> BTreeSet<String> {

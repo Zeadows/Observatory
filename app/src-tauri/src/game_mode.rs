@@ -2,7 +2,7 @@
 use observatory_chats::{JsonValue, Settings, SettingsStore};
 use observatory_ollama::{CancelToken, ErrorKind, OllamaClient};
 use serde::Serialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, mpsc};
 use std::time::Duration;
 
@@ -161,6 +161,11 @@ pub struct Steady {
 }
 
 impl Steady {
+    /// Whether the last reading saw the game Game mode is on for.
+    fn playing(&self) -> bool {
+        self.on.is_some() && self.clear == 0
+    }
+
     /// Takes one reading and returns what Game mode is on for, if it is on.
     pub fn sample(&mut self, reading: Option<Trigger>) -> Option<&Trigger> {
         match (self.on.is_some(), reading) {
@@ -235,6 +240,8 @@ pub struct GameMode {
     inference: RwLock<()>,
     /// Replies now being written by a compatible server on this PC (see [`Self::serving`]).
     serving: AtomicUsize,
+    /// S18a: the quick ask box has the focus (see [`Self::set_overlay`]).
+    overlay: AtomicBool,
     stop: Mutex<Option<mpsc::Sender<()>>>,
 }
 
@@ -248,6 +255,22 @@ impl Drop for Serving<'_> {
 }
 
 impl GameMode {
+    /// S18a: the quick ask box is in front, so what is behind it can't be read. A game that was
+    /// running still is: Game mode doesn't end, and no model loads, because a question was asked.
+    /// One that had already gone when the box opened goes on being counted out.
+    pub fn set_overlay(&self, on: bool) {
+        self.overlay.store(on, Ordering::SeqCst);
+    }
+
+    /// One reading, or none counted while the box hides a game from the detector.
+    fn judge<'a>(&self, steady: &'a mut Steady, reading: Option<Trigger>) -> Option<&'a Trigger> {
+        if reading.is_none() && self.overlay.load(Ordering::SeqCst) && steady.playing() {
+            steady.on.as_ref()
+        } else {
+            steady.sample(reading)
+        }
+    }
+
     /// Held while a compatible server on this PC writes a reply. Its program can have any name
     /// (often just `python.exe`), so its own heavy graphics use would look like a game and
     /// pause the very replies causing it.
@@ -425,7 +448,7 @@ impl GameMode {
                         None
                     };
                     let next = match reading {
-                        Some(reading) => match steady.sample(reading) {
+                        Some(reading) => match game.judge(&mut steady, reading) {
                             Some(_) if previous.active() => previous,
                             Some(trigger) => {
                                 game.set_trigger(trigger);
@@ -814,5 +837,29 @@ mod tests {
             }
         };
         assert!(!game.wait(&cancel, on_pause));
+    }
+
+    /// S18a: asking a quick question over a game neither ends Game mode nor starts it.
+    #[test]
+    fn the_quick_ask_box_over_a_game_does_not_end_game_mode() {
+        let game = GameMode::default();
+        let trigger = || full_screen_trigger(&full_screen(GAME));
+        let mut steady = Steady::default();
+        game.set_overlay(true);
+        assert_eq!(game.judge(&mut steady, None), None);
+        for _ in 0..ENTER_SAMPLES {
+            game.judge(&mut steady, trigger());
+        }
+        for _ in 0..LEAVE_SAMPLES * 3 {
+            assert!(game.judge(&mut steady, None).is_some());
+        }
+        // The box closed: the usual count.
+        game.set_overlay(false);
+        for _ in 0..LEAVE_SAMPLES - 1 {
+            assert!(game.judge(&mut steady, None).is_some());
+        }
+        // Opened again after the game was gone: it still ends.
+        game.set_overlay(true);
+        assert_eq!(game.judge(&mut steady, None), None);
     }
 }

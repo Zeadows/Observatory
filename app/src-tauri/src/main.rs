@@ -8,6 +8,8 @@
 //! used from Rust only for folder pickers (none of its permissions is granted to the webview),
 //! and since S8b the official updater plugin, also called from Rust only (`updates/`; the
 //! webview gets our narrow `updates_*` commands, never an `updater:*` permission).
+//! Since S18a the official global-shortcut plugin, added only once quick ask is turned on and also
+//! called from Rust only (`quick_ask/`).
 //! No shell, filesystem or HTTP plugin is registered.
 //!
 //! Lifecycle (`lifecycle/`, review stage S1b): one running instance (a second launch focuses
@@ -54,6 +56,7 @@ mod monitor_window;
 mod paths;
 mod permissions;
 mod preview;
+mod quick_ask;
 #[cfg(test)]
 mod release_tests;
 mod remote_ollama;
@@ -66,6 +69,7 @@ mod skills;
 mod telemetry;
 #[cfg(test)]
 mod test_support;
+mod tray;
 mod updates;
 mod uploads;
 mod win_fs;
@@ -96,6 +100,8 @@ fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
         return;
     }
     applog::event(applog::Level::Info, "app", "shutdown", &[]);
+    // An update's installer ends the process at once, which would leave the icon behind.
+    tray::bridge::remove(app);
     let chat = app.try_state::<chat::bridge::ChatState>();
     let side = app.try_state::<side_chat::bridge::SideChatState>();
     let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
@@ -325,6 +331,22 @@ fn main() {
             // Polish C: unsaved text holds a close of the main window.
             close_guard::close_guard_set,
             close_guard::close_guard_close,
+            // S18a: the tray, Quit, and quick ask (settings and opening it).
+            tray::bridge::tray_status,
+            tray::bridge::tray_set,
+            tray::bridge::tray_first_close,
+            tray::bridge::app_quit,
+            quick_ask::bridge::quick_ask_settings,
+            quick_ask::bridge::quick_ask_set,
+            quick_ask::bridge::quick_ask_shortcut,
+            quick_ask::bridge::quick_ask_open,
+            // S18a: for the quick ask box only (capabilities/quick-ask.json).
+            quick_ask::bridge::quick_ask_state,
+            quick_ask::bridge::quick_ask_send,
+            quick_ask::bridge::quick_ask_stop,
+            quick_ask::bridge::quick_ask_hide,
+            quick_ask::bridge::quick_ask_fit,
+            quick_ask::bridge::quick_ask_open_chat,
         ])
         .manage(close_guard::CloseGuard::default())
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
@@ -339,6 +361,10 @@ fn main() {
             // S10: the pop-out Monitor (its size and position, and it closes with the main
             // window); telemetry pauses again once it is gone and the main window can't be seen.
             monitor_window::bridge::on_window_event(window, event);
+            // S18a: the quick ask box hides when it is left; it and the tray icon go with the
+            // main window.
+            quick_ask::window::on_window_event(window, event);
+            tray::bridge::on_window_event(window, event);
             // S12a: the Snap Layouts overlay follows the main window's maximise button.
             #[cfg(windows)]
             if window.label() == "main"
@@ -566,6 +592,15 @@ fn main() {
                 app.manage(monitor_window::MonitorWindow::new(Arc::clone(
                     &services.settings,
                 )));
+                app.manage(quick_ask::window::QuickBox::default());
+                app.manage(quick_ask::QuickAsk::new(
+                    Arc::clone(&services.settings),
+                    Box::new(quick_ask::system::System(handle.clone())),
+                ));
+                app.manage(tray::bridge::Tray::<tauri::Wry>::new(
+                    Arc::clone(&services.settings),
+                    client.clone(),
+                ));
                 app.manage(services.chat);
                 app.manage(services.settings_state);
                 app.manage(services.side);
@@ -593,6 +628,15 @@ fn main() {
             });
             match &selftest_out {
                 None => {
+                    // S18a: the quick ask shortcut and the tray icon, each only when it was
+                    // turned on. Both wait for this thread, so they have their own.
+                    let starter = handle.clone();
+                    std::thread::spawn(move || {
+                        if let Some(quick) = starter.try_state::<quick_ask::QuickAsk>() {
+                            quick.start();
+                        }
+                        tray::bridge::apply(&starter);
+                    });
                     // Shown even after a fatal fault: the page then explains it.
                     if let Some(window) = app.get_webview_window("main") {
                         window.show()?;

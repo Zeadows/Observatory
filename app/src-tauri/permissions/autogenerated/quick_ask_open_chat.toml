@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-ask-open-chat"
+description = "Enables the quick_ask_open_chat command without any pre-configured scope."
+commands.allow = ["quick_ask_open_chat"]
+
+[[permission]]
+identifier = "deny-quick-ask-open-chat"
+description = "Denies the quick_ask_open_chat command without any pre-configured scope."
+commands.deny = ["quick_ask_open_chat"]

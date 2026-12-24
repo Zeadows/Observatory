@@ -3,7 +3,7 @@
 # it is kept on the branches `master` and `telemetry-stages-0-3` and at the tag
 # `rollback/pre-egui-removal`. Build the app with `-p observatory-app`.
 [workspace]
-members = ["crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "app/src-tauri"]
+members = ["crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "crates/observatory-tray-icon", "app/src-tauri"]
 # Disposable bench packages resolve as standalone projects, including newly written manifests.
 exclude = ["bench/work"]
 resolver = "3"
