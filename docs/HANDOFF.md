@@ -34,7 +34,9 @@ IDs (F1…F22) used below.
     tool calls, the thinking switch, the cached-token row and a request that is too long. Then
     KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
   - Not built: API keys, more than one saved server, and the later options in the design note.
-- **H7 project memory is built on `t3/project-memory`, not merged or reviewed** (2026-12-24).
+- **H7 project memory is built on `t3/project-memory`, not merged** (2026-12-24).
+  An independent review found 14 things: 11 are fixed, 2 are known limits in the design note, and
+  1 (missing tests) is filled in. The fixes have not been reviewed again.
   Design: `docs/architecture/2026-12-24-project-memory.md`; commands and record fields: the contract
   doc, "Stage H7". Rust: `app/src-tauri/src/memory/` (`store`, `select`, `text`, `settings`,
   `service`, `bridge`), `chat/service/memory.rs` (notes in a reply, the `remember` tool), the
