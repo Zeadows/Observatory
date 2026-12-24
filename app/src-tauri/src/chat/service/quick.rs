@@ -177,15 +177,19 @@ impl ChatService {
                 self.quick_chat(id)?;
                 Some(id.to_owned())
             }
-            None => match remembered(&settings, day) {
-                Some(id) => self
-                    .store
-                    .get(&id)
-                    .map_err(store_error)?
-                    .is_some_and(|c| is_quick_chat(&c) && c.read_only_reason().is_none())
-                    .then_some(id),
-                None => None,
-            },
+            None => {
+                // Read under the lock: a question just before this one may have made the chat.
+                let settings = self.settings.get().map_err(store_error)?;
+                match remembered(&settings, day) {
+                    Some(id) => self
+                        .store
+                        .get(&id)
+                        .map_err(store_error)?
+                        .is_some_and(|c| is_quick_chat(&c) && c.read_only_reason().is_none())
+                        .then_some(id),
+                    None => None,
+                }
+            }
         };
         let start = self
             .send_message(
