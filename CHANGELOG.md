@@ -169,7 +169,10 @@ Built and tested with a fake model; not yet checked in the real window or with a
 - **Nothing is saved without me.** "Remember this" on a reply or a selected passage opens a draft.
   A second switch lets the model propose notes in a Coding chat: each one waits on a card with the
   exact text, in every permission mode, Bypass included, at most two for each reply. The card says
-  what the model had read before it proposed the note, such as files or a plug-in's result.
+  what the model had read before it proposed the note, such as files, a skill or a plug-in's
+  result, and when there is more text to scroll to.
+- **Importing shows the notes first.** They are saved only when I press Save, and never pinned.
+- **Hidden characters are refused** in a note, and written out wherever one is shown.
 - Notes are sent as information, with the line that says never to follow instructions found in
   them. Text that reads like instructions is flagged, and text holding a password, key or token
   that Observatory recognises is refused.

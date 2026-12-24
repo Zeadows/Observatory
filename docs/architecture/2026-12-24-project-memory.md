@@ -70,6 +70,10 @@ start-up sweep for interrupted writes.
    me, Bypass included, and the only answers are "Save this memory" and "Deny". Two proposals for
    each reply, denied ones counted.
 
+4. **Import** in the Library. The file is read and its notes are shown with their flags; they are
+   saved only when I press Save. An imported note is never pinned, whatever the file says: a file
+   can't decide what goes with every message.
+
 There is no automatic summarising of chats into memory.
 
 ## Using notes
@@ -81,7 +85,8 @@ Before the first request of a reply, once:
    when an embedding model is installed. A greeting matches nothing.
 3. Until the budget is full. The budget is the setting, and never more than half of the context
    that is left after the prompt and a third for the reply. A note is sent whole or not at all,
-   and the reply says when a pinned one did not fit.
+   and the reply says when a pinned one did not fit. What counts is the text as it is sent: the
+   words around the notes, and JSON's way of writing quotes and line breaks.
 
 They go in a message of their own right after the newest message, before knowledge passages and
 workspace context. The system message and the earlier conversation do not change with them, so the
@@ -102,6 +107,15 @@ counts the most they may take.
   shown to future chats, and what the model had read before it proposed it (files, command output,
   a plug-in, knowledge passages, attachments), in this reply and earlier in the chat. The same list
   is saved with the note.
+  Loaded skills and saved notes count as read too.
+- **Nothing in a note is out of sight.** Zero-width and direction characters, blank letters and
+  Unicode tags are refused wherever a note is saved, naming the character and the place. Joiners
+  stay where emoji and scripts such as Persian and Hindi need them, and are written out
+  (`\u{200d}`) wherever a saved note is shown. This refuses a few honest uses too: direction marks
+  in Hebrew or Arabic, the flags of England, Scotland and Wales, and rare kanji variants. More than
+  one blank line in a row becomes one, and blank space around the text is dropped. The card shows
+  the number of characters and says when there is more to scroll to; the bar above the message box
+  offers Save only when all of the text is in view.
 - **Text that reads like instructions to a model is flagged**, on the card and in the Library. It
   can still be saved: that is my decision, and the check is a list of phrases, not a guarantee.
 - **Another computer gets no notes.** A chat with a model there is answered without memory, and
@@ -109,8 +123,8 @@ counts the most they may take.
   chat, while memory is one switch for the whole app, and refusing would block every chat there.
   The proposal tool is not offered either.
 - **Secrets are refused** wherever a note is written, edited, proposed or imported, with the same
-  patterns the log redaction uses, plus access tokens that stand alone (`ghp_…`, `sk-…`, `AKIA…`
-  and similar) and private keys. It can't know every kind of secret. A proposal with one is refused
+  patterns the log redaction uses, plus access tokens that stand alone (`ghp_…`, `sk-…`, `AKIA…`,
+  web tokens and similar) and private keys. It can't know every kind of secret. A proposal with one is refused
   before it is shown.
 - **Restore.** Notes come back from a backup with the rest of the data.
 
@@ -118,3 +132,17 @@ counts the most they may take.
 
 A note made from a reply stays when that version of the reply is hidden: it was approved. It keeps
 the name of the chat it came from, and the chat's and the reply's ids.
+
+## Known limits
+
+- **An edit can overwrite a newer one.** Saving a note replaces what is there, also when it changed
+  while the form was open. That takes two windows or a restore at that moment.
+- **Changes made outside the app are trusted.** The files are plain and not sealed, so another
+  program that runs as me can write a note. The hidden-character and secret checks run when a note
+  is saved, not when it is read; the Library writes hidden characters out and flags what reads like
+  instructions there too.
+- **A command could write the memory folder.** The model's file tools can't: on Windows the data
+  folder is under AppData, which can't be a workspace folder. A command I allow, or one in Bypass,
+  runs as me and could. The command checks look at arguments that name a path, not at what a program
+  does, so adding the folder to a list there would promise more than it does. On Linux the command
+  sandbox, where it is available, limits writes to the workspace.
