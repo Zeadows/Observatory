@@ -1557,6 +1557,7 @@ mod evidence;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
 mod from_workflow;
+pub use from_workflow::model_copy as workflow_text;
 /// S16: which knowledge collections a chat may search, and the passages for a question.
 mod knowledge;
 /// S12b: theme and profile files are named the same way as chat exports.

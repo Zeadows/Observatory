@@ -8,7 +8,8 @@ import { dirname, join } from 'node:path';
 import {
   ESTIMATE, listRows, estimateRow, offsetsOf, rowAt, windowOf, rangesWith, anchorAt, scrollFor, moveIndex,
 } from '../js/chat/virtualfmt.js';
-import { WINDOW_MIN, estimateHeight, readsFiles, tailStart, stubLabel } from '../js/chat/msgwindow.js';
+import { chatMarkdown } from '../js/chat/exportfmt.js';
+import { WINDOW_MIN, estimateHeight, readsFiles, tailStart, stubLabel, workflowOrigin } from '../js/chat/msgwindow.js';
 import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from '../js/chat/versionfmt.js';
 import { messagePieces, countMatches, findMatches } from '../js/chat/findfmt.js';
 import { newTurn, applyEvent } from '../js/chat/stream.js';
@@ -279,4 +280,14 @@ test('saved versions that could not be read show one line; dropped views stop ob
   const view = read('js/chat/view.js');
   assert.ok(view.includes('this.io?.disconnect();') && view.includes('if (this.disposed) return null;'));
   assert.ok(view.includes("div('chat-versions-notice-text', String(text))"), 'the notice is text, never HTML');
+});
+
+test('S17: text a workflow put in the chat says so, and its links ask first', () => {
+  const msg = { role: 'assistant', content: 'x', fromWorkflow: { name: ' Weekly\nnotes ' } };
+  assert.equal(workflowOrigin(msg), 'From the workflow “Weekly notes”');
+  assert.equal(workflowOrigin({ fromWorkflow: {} }), 'From a workflow');
+  assert.equal(workflowOrigin({ role: 'assistant' }), '');
+  assert.equal(readsFiles(msg), true);
+  assert.match(stubLabel(msg, 2), /from a workflow/);
+  assert.match(chatMarkdown({ title: 'T', messages: [msg] }), /## From the workflow “Weekly notes”/);
 });

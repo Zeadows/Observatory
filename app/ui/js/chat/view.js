@@ -23,7 +23,7 @@ import { sendKeyNow } from '../settings/interface.js';
 import { setHidden, setText } from '../dom.js';
 import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
-import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
+import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub, workflowOrigin } from './msgwindow.js';
 import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from './versionfmt.js';
 import { canReplay } from './replayfmt.js';
 import { plainError } from '../errorfmt.js';
@@ -447,6 +447,12 @@ export class ChatView {
     const el = document.createElement('article');
     el.className = 'msg msg-assistant';
     if (msg.id) el.dataset.id = msg.id;
+    // S17: a workflow put this text here. It may hold what a file or a model said, so its links ask
+    // first, and there is no question to answer again.
+    if (msg.fromWorkflow) {
+      el.dataset.readFiles = '1';
+      el.append(div('set-help msg-context-note msg-from-workflow', workflowOrigin(msg)));
+    }
     // Only a message read back from the core carries `createdAt`: one the page assembled from
     // the live stream (an interrupted reply) does not. The self-test looks for this.
     if (msg.createdAt) el.dataset.stored = 'true';
@@ -739,7 +745,7 @@ export class ChatView {
     setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
     // S15: any reply to a question can be answered again; what follows an earlier one is kept.
     const answers = i > 0 && this.rows[i - 1].msg.role === 'user';
-    setHidden(row.regen, !(idle && answers && this.chat.id));
+    setHidden(row.regen, !(idle && answers && this.chat.id && !row.msg.fromWorkflow));
     if (row.regen) {
       row.regen.title = last ? 'Try again (this reply is kept as a version)'
         : 'Try again from here (this reply and what follows are kept as a version)';

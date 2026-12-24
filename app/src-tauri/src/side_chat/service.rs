@@ -147,7 +147,8 @@ fn main_chat_copy(chat: &observatory_chats::Chat, skip: usize) -> Vec<HistoryMes
         if role != "user" && role != "assistant" {
             continue;
         }
-        let mut content = m.content().to_owned();
+        let mut content =
+            crate::chat::service::workflow_text(m).unwrap_or_else(|| m.content().to_owned());
         if role == "user" && !m.attachments().is_empty() {
             let names: Vec<String> = m
                 .attachments()

@@ -351,6 +351,14 @@ pub fn describe_messages(
                     Value::from("its reasoning is not sent again"),
                 );
             }
+            if m.role() == "assistant" && m.get("fromWorkflow").is_some() {
+                o.insert(
+                    "note".into(),
+                    Value::from(
+                        "a workflow put it here, so it goes marked as data, not as a reply",
+                    ),
+                );
+            }
             if m.role() == "user" && !m.attachments().is_empty() {
                 let files: Vec<Value> = m
                     .attachments()

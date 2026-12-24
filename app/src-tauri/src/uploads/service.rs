@@ -307,7 +307,8 @@ pub fn expand_history(store: &UploadStore, chat: &Chat, vision: bool) -> Vec<His
     chat.messages()
         .iter()
         .map(|m| {
-            let mut content = m.content().to_owned();
+            let mut content = crate::chat::service::workflow_text(m)
+                .unwrap_or_else(|| m.content().to_owned());
             let mut images = Vec::new();
             if m.role() == "user" && !m.attachments().is_empty() {
                 let mut blocks = Vec::new();
