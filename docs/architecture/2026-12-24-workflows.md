@@ -1,0 +1,138 @@
+# Workflows, part 1 (Labs)
+
+A node graph built into Observatory: boxes joined by wires, run on this PC. The canvas is
+litegraph.js (MIT), so it handles the way people who use node graphs expect. The boxes, their
+rules, the engine, the menus and the page are my own. ComfyUI and its frontend are GPL-3.0: I
+looked at how they behave, and copied no code, styles, node definitions or text.
+
+Part 1 is text work: models, knowledge, logic, asking me, files and chats. Part 2 adds images.
+
+## Where things are
+
+| Part | Place |
+|---|---|
+| Document, limits, reading and writing the format | `app/src-tauri/src/workflows/model.rs` |
+| Box catalogue: sockets, settings, defaults, help | `workflows/catalogue.rs` |
+| Socket types, wires, loops, order | `workflows/graph.rs` |
+| Engine: order, cache, loops, pauses, live state | `workflows/run.rs` |
+| What each box does | `workflows/boxes/` |
+| Files on disk | `workflows/store.rs` |
+| What a workflow can do, and the question before its first run | `workflows/review.rs` |
+| Starter workflows | `workflows/templates/*.json` |
+| Page and editor | `app/ui/js/workflows/`, `app/ui/css/workflows.css` |
+| Canvas library | `app/ui/vendor/litegraph/` |
+
+A box is three things: an entry in the catalogue (data), a small Rust function, and at most a small
+piece of drawing. The page gets the catalogue from Rust, so sockets, settings and limits are written
+once.
+
+## The file format
+
+One JSON object, the same on disk and in an export:
+
+```
+{ "format": "observatory-workflow", "version": 1,
+  "id", "name", "description", "createdAt", "updatedAt",
+  "boxes":  [{ "id", "type", "x", "y", "w", "h", "title", "collapsed", "color", "settings": {} }],
+  "wires":  [{ "id", "from": ["<box>", "<socket>"], "to": ["<box>", "<socket>"], "point" }],
+  "points": [{ "id", "x", "y", "parent" }],
+  "groups": [{ "id", "title", "color", "x", "y", "w", "h" }],
+  "view":   { "x", "y", "zoom", "snap", "minimap" } }
+```
+
+- Sockets are named, not numbered, so a new socket in a later version moves no wire.
+- `points` are the bends I put in wires. They change nothing about the run.
+- A half-finished graph can be saved. It is checked when it runs, and the boxes at fault are marked.
+- A box of an unknown type is kept as it was read and shown as "Not available here". It can't run,
+  and nothing about it is lost by saving. That is how a file from part 2 opens in part 1.
+- A newer `version` is shown in the list and never changed.
+- Limits: 5 MiB, 2,000 boxes, 8,000 wires, 500 groups, 200,000 characters in one setting, 8 levels
+  of nesting. Numbers must be finite, ids short and plain. A file over a limit is refused whole.
+
+### Values and socket types
+
+`text`, `number`, `toggle`, `list`, `data` (JSON), and `any`. A text input accepts anything and
+shows it as text. A data input accepts a list. `any` joins with everything, and is checked when the
+value arrives. Everything else must match.
+
+Some boxes have sockets that depend on their settings: `{{name}}` in a template or a prompt makes
+an input called `name`, a switch has one output per case, structured output has one per field. The page
+works those out as I type, with a small copy of the Rust rule. One fixture tests both, and Rust
+decides.
+
+## Running
+
+- **Run** works from the output boxes backwards. Boxes that lead to no output are not run.
+- Order follows the wires. One box runs at a time: one graphics card holds about one model.
+- **Cache.** Each box has a key: its type, its settings, the hashes of what came in, and what it
+  reads outside the graph (a file's size and time, a collection's last change). The same key gives
+  the same outputs without running. It is kept in memory, bounded, and gone when the app closes. A
+  box that asks me something is never cached.
+- **Run from here** runs that box and what follows it again. What comes before it uses the cache.
+- **Branches.** A box after If, Switch or Classify whose branch was not taken is *skipped*, and so
+  is all that needs it. Merge takes the first input that arrived.
+- **Loop.** Wires may not go in a circle, except back into a Loop box's `result`. What is reachable
+  from its `item` is its body, and runs once per item, up to its limit (20 unless changed). Loops can
+  nest. Two loops that share boxes without one being inside the other are refused.
+- One run at a time. It has its own thread and does not need the page. Coming back shows its state.
+  Closing the app stops it. Game mode pauses it before the next request, as it does the agent.
+- Each box shows waiting, running, done, reused, skipped or failed. Text streams into the box.
+
+## Safety
+
+A workflow file is data from somewhere I may not trust.
+
+- **Opening or importing runs nothing.** Importing drops every chosen file and folder: a path never
+  comes from a workflow file.
+- **Before the first run** of a workflow that was imported, or whose abilities changed, the app says
+  what it can do: which models and on which computer, which files, folders and collections it reads,
+  where it writes, whether it adds to chats. I say yes once. The answer is kept on this PC outside
+  the workflow, covers exactly that list, and is not in backups or exports. Changing words in
+  a prompt asks nothing; reading another folder does.
+- **Paths.** A box stores the id of a choice. The system dialog runs in Rust, and the path stays there
+  (`picks.json`). The workspace rules check it when chosen and again at each use: no secrets files,
+  links, system or network folders, cloud placeholders. Reads and writes go through checked handles.
+- **Save to file** writes only to the file I chose for that box. Each run replaces it, adds to it, or makes a
+  numbered copy beside it.
+- **Text that came through a wire is data, not instructions.** Every value knows whether I typed it.
+  Typed text is put into the prompt. Text from a file, a collection or a model is not: the prompt
+  names it, and the text follows in one marked block, in the same words the chat uses for passages.
+- **Another computer.** Boxes use the connection approved in Settings, checked again before every
+  attempt. Text from files, folders and collections is never sent there. A workflow that would is
+  refused before anything runs, by following its wires, and again at the request by the value's
+  own mark. Consent for files goes by folder and capability in a chat, and does not fit a graph yet.
+- **What was sent.** Every request is kept with its exact text, model, computer and counts, and can
+  be read from the box that made it.
+- Nothing goes online.
+
+## Stored on this PC
+
+`<data>/workflows/<id>/workflow.json`, `run-<id>.json` for the last runs (20, bounded in size),
+and `<data>/workflows/picks.json`. Atomic writes; a file that can't be read is renamed to
+`*.damaged-<time>.json` and never replaced by an empty one. In backups, restores and Settings › Usage. The
+page has "Delete all workflows". The answers to the first-run question are in
+`<data>/workflow-reviews.json`, which is not backed up, so a restore asks again.
+
+## Not in part 1
+
+- **The coding agent as a box.** The agent's loop is part of a chat turn: its checkpoints, approval
+  cards, undo and records all name a chat and a message. Running it from a box needs a chat of
+  its own for each run, with the cards shown in both places. That is a stage of its own, and a
+  shortcut would weaken the approvals. The engine is ready for it: a box may wait for an
+  answer, stream, and list "runs the coding agent" as an ability.
+- **PDFs in File and Folder.** The page's PDF reader does that work for Knowledge, and a run must not
+  need the page. Put PDFs in a collection and use Search knowledge.
+- Script, MCP, OSC and ComfyUI boxes, sub-agents, and running on a timer.
+
+## What part 2 adds
+
+A socket type `image` (a file in the run's folder, never bytes in JSON), boxes for stable-diffusion.cpp,
+a picture in the Show box, and the MIT templates mapped to those boxes. The catalogue, wires,
+cache and page need no change for that: a new type name, new entries, new functions.
+
+## The canvas library
+
+`@comfyorg/litegraph` 0.17.2, the last release of the MIT library before its work moved into a
+GPL program. Later versions are not usable here. It loads only when the page opens. Its own search
+box, context menu, dialogs, panels and clipboard are not used: they build HTML from strings, use
+`eval` for numbers or browser storage. The page replaces them.

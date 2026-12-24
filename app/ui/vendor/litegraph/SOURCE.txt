@@ -1,0 +1,25 @@
+litegraph for Observatory: the canvas of Labs > Workflows (app/ui/js/workflows/).
+
+Package   @comfyorg/litegraph 0.17.2 (MIT, Copyright (C) 2013 by Javi Agenjo; LICENSE here)
+Source    https://registry.npmjs.org/@comfyorg/litegraph/-/litegraph-0.17.2.tgz
+Integrity sha512-6O+PSu80Tycj4NkYyLv/r7tS5V1JDVnSZLUglXCwDTPDJbjqyyNWjSUuLTFpvNOMuK+iPYMmuOWazBcYx/Rd6w==
+          (the registry's dist.integrity; the downloaded tarball matched it on 2026-12-24)
+Commit    a7aa83b96c85b268a2c046565437be34d6f3e7c2 (tag v0.17.2), github.com/Comfy-Org/litegraph.js,
+          a fork of github.com/jagenjo/litegraph.js, both MIT. LICENSE in the package is the same
+          file as in the repository at that commit.
+Advisories npm's advisory service lists none for this package (checked 2026-12-24).
+
+This is the last release of the MIT library. Its work then moved into a GPL-3.0 program, so later
+versions must not be taken from there.
+
+Taken from the package, unchanged: dist/litegraph.es.js (a self-contained ES module) and LICENSE.
+Left out: its stylesheet, type files, source map and the UMD copy.
+
+Not used, and replaced by the page's own (app/ui/js/workflows/editor.js turns them off): its search
+box, context menu, dialogs, panels, clipboard and script loading. They build HTML from strings, use
+eval, browser storage or requests. The app's content security policy blocks eval and requests too.
+
+SHA-256 of every shipped file (app/ui/tests/workflows-vendor.test.js checks them, and that nothing
+else is in this folder):
+1b38cc30fe774bcc77538ab99eb460f4e1c8a47c4fddc6e991ee3b5cc2a96bb9  LICENSE
+cf179195f2613ab4ccad7718ca32c28eaf3df4118b9a2195dc422c67ffdf4d60  litegraph.es.js
