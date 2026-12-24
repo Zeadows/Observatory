@@ -212,6 +212,22 @@ fn only_sensible_combinations_are_allowed_and_each_has_one_spelling() {
     assert!(Shortcut::parse(&"Ctrl+".repeat(1000)).is_err());
 }
 
+#[test]
+fn shortcuts_most_programs_use_are_refused_with_the_reason() {
+    for text in [
+        "Ctrl+Shift+C",
+        "ctrl+shift+v",
+        "Ctrl+Shift+T",
+        "Ctrl+F4",
+        "Ctrl+Shift+Left",
+        "Ctrl+F5",
+    ] {
+        let error = Shortcut::parse(text).unwrap_err();
+        assert!(error.contains("many programs"), "{text}: {error}");
+        assert!(error.contains("Choose another"), "{error}");
+    }
+}
+
 /// The list the page's shortcut help shows; a new one there must be refused here too.
 #[test]
 fn observatorys_own_shortcuts_are_refused() {

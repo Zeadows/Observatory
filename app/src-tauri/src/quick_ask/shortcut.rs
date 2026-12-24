@@ -16,6 +16,31 @@ const NAMED: [&str; 11] = [
 /// Observatory's own shortcuts (`settings/interfacefmt.js`), which a global one would swallow.
 const OWN: [&str; 3] = ["Ctrl+Shift+O", "Ctrl+Shift+F", "Ctrl+Shift+S"];
 
+/// Shortcuts many programs use: copy and paste in terminals, tabs and windows in browsers, redo,
+/// selecting by word or line, reloading. A global one would take them away everywhere.
+const COMMON: [&str; 20] = [
+    "Ctrl+Shift+C",
+    "Ctrl+Shift+V",
+    "Ctrl+Shift+T",
+    "Ctrl+Shift+N",
+    "Ctrl+Shift+P",
+    "Ctrl+Shift+W",
+    "Ctrl+Shift+R",
+    "Ctrl+Shift+Z",
+    "Ctrl+Shift+I",
+    "Ctrl+Shift+B",
+    "Ctrl+Shift+Up",
+    "Ctrl+Shift+Down",
+    "Ctrl+Shift+Left",
+    "Ctrl+Shift+Right",
+    "Ctrl+Shift+Home",
+    "Ctrl+Shift+End",
+    "Ctrl+F4",
+    "Ctrl+Shift+F4",
+    "Ctrl+F5",
+    "Ctrl+Shift+F5",
+];
+
 const TWO_KEYS: &str = "Use Ctrl, Alt or Shift together with a letter, a digit, Space, an arrow or a key such as F9, for example Ctrl+Alt+Space.";
 
 /// A combination that may be registered.
@@ -116,6 +141,9 @@ impl Shortcut {
         }
         if OWN.contains(&name.as_str()) {
             return taken("does something in Observatory");
+        }
+        if COMMON.contains(&name.as_str()) {
+            return taken("does something in many programs");
         }
         if cfg!(target_os = "linux") && self.ctrl && self.alt && function {
             return taken("switches to a text console");
