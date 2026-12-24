@@ -9,10 +9,12 @@ const GAPS = {
   emptyFiles: 'empty files elsewhere (this Linux version can’t stop that)',
   devices: 'send commands to devices it can open for reading',
   processes: 'send signals to your other programs',
-  services: 'ask another program that is already running, such as Docker or your desktop’s service manager, to do something for it',
+  services: 'ask another program that is already running, such as Docker or your desktop’s service manager, to change files or use the network for it',
 };
 const BLOCKED = {
   localServers: 'Servers on this PC, so tests that start or use one fail',
+  namespaces: 'Making a container or sandbox of its own, so a browser that a test starts may refuse to run',
+  services: 'Local connections between programs, its own helpers included. Programs report this as “Operation not permitted”. It is always so for Observatory’s own Git checks; for other commands it is a setting under Settings › Developer › Command limits',
   moves: 'Moving files from one folder to another (this Linux version refuses every such move)',
 };
 const NETWORK = {
@@ -27,11 +29,16 @@ export function sandboxLine(sandbox) {
     return `Not limited by the system: ${sandbox.reason || 'the reason was not recorded.'}`;
   }
   const folders = list(sandbox.writable);
-  if (!folders.length) return 'The system stopped it from changing any files.';
+  const gaps = list(sandbox.gaps);
+  const all = !gaps.includes('emptyFiles');
+  const except = gaps.includes('services')
+    ? ', unless it asked another running program to make them' : '';
+  const more = all ? '' : ' See the details for what this Linux version can’t stop.';
+  if (!folders.length) {
+    return `The system stopped it from making ${all ? 'any' : 'most'} changes to files${except}.${more}`;
+  }
   const where = folders.length === 1 ? 'the project folder' : 'your workspace folders';
-  return list(sandbox.gaps).includes('emptyFiles')
-    ? `The system kept most of its changes inside ${where}. See the details for what it can’t stop.`
-    : `The system kept its changes inside ${where}.`;
+  return `The system kept ${all ? 'its' : 'most of its'} changes inside ${where}${except}.${more}`;
 }
 
 /** The details behind [sandboxLine]: `[label, [lines], isPath]`. */
@@ -43,6 +50,7 @@ export function sandboxFacts(sandbox) {
   if (limited) {
     add('Could change files in', list(sandbox.writable), true);
     add('Its own temporary files and caches', list(sandbox.ownFolders), true);
+    add('Memory shared with every program', list(sandbox.sharedFolders), true);
     add('Folders left out', (Array.isArray(sandbox.skipped) ? sandbox.skipped : [])
       .filter((s) => typeof s?.folder === 'string')
       .map((s) => (s.reason ? `${s.folder}: ${s.reason}` : s.folder)));
@@ -50,7 +58,9 @@ export function sandboxFacts(sandbox) {
     add('Could change files in', ['Any folder your account can']);
   }
   add('Could read', [sandbox.readsLimited === true ? 'Only some files' : 'Any file your account can']);
-  add('Network', [NETWORK[sandbox.network] ?? 'Not recorded']);
+  const network = NETWORK[sandbox.network] ?? 'Not recorded';
+  add('Network', [sandbox.network === 'kernel' && list(sandbox.gaps).includes('services')
+    ? `${network}, unless it asked another running program to connect for it` : network]);
   add('Also blocked', list(sandbox.alsoBlocked).map((name) => BLOCKED[name] ?? name));
   if (limited) {
     add('Could still', [

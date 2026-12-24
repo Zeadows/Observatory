@@ -49,7 +49,7 @@ test('command facts show ordinary Windows paths', () => {
 });
 
 const LIMITED = {
-  writesLimited: true, writable: ['/home/me/app'], ownFolders: ['/data/sandbox/t/1'], skipped: [], gaps: ['services'],
+  writesLimited: true, writable: ['/home/me/app'], ownFolders: ['/data/sandbox/t/1'], sharedFolders: ['/dev/shm'], skipped: [], gaps: ['services'],
   alsoBlocked: ['localServers'], redirected: ['TMPDIR'], readsLimited: false, network: 'kernel',
   mechanism: 'Landlock ABI 6 + seccomp', reason: null,
 };
@@ -59,10 +59,19 @@ const OPEN = {
 };
 
 test('a command says in plain words what the system limited', () => {
-  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder.');
-  assert.equal(sandboxLine({ ...LIMITED, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders.');
-  assert.equal(sandboxLine({ ...LIMITED, writable: [] }), 'The system stopped it from changing any files.');
-  assert.match(sandboxLine({ ...LIMITED, gaps: ['emptyFiles', 'services'] }), /kept most of its changes/);
+  const whole = { ...LIMITED, gaps: [] };
+  assert.equal(sandboxLine(whole), 'The system kept its changes inside the project folder.');
+  assert.equal(sandboxLine({ ...whole, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders.');
+  assert.equal(sandboxLine({ ...whole, writable: [] }), 'The system stopped it from making any changes to files.');
+  // What it can't stop is in the line itself, not only in the details.
+  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder, unless it asked another running program to make them.');
+  for (const writable of [[], ['/a']]) {
+    const line = sandboxLine({ ...LIMITED, writable, gaps: ['emptyFiles', 'services'] });
+    assert.match(line, /most/);
+    assert.match(line, /unless it asked another running program/);
+    assert.match(line, /See the details/);
+    assert.doesNotMatch(line, /any changes/);
+  }
   assert.equal(sandboxLine(OPEN), 'Not limited by the system: Windows has no safe way yet that also keeps common tools working.');
   // The main line never needs the mechanism's name; the details have it.
   assert.doesNotMatch(sandboxLine(LIMITED), /Landlock|seccomp|ABI/);
@@ -80,7 +89,12 @@ test('the details never claim a limit that was not there', () => {
   const limited = facts(LIMITED);
   assert.equal(limited['Could change files in'], '/home/me/app');
   assert.equal(limited['Could read'], 'Any file your account can');
-  assert.equal(limited.Network, 'Blocked by the system');
+  assert.equal(limited.Network, 'Blocked by the system, unless it asked another running program to connect for it');
+  assert.equal(facts({ ...LIMITED, gaps: [] }).Network, 'Blocked by the system');
+  assert.equal(limited['Its own temporary files and caches'], '/data/sandbox/t/1');
+  assert.equal(limited['Memory shared with every program'], '/dev/shm');
+  const blocking = facts({ ...LIMITED, gaps: [], alsoBlocked: ['localServers', 'namespaces', 'services'] });
+  assert.match(blocking['Also blocked'], /Operation not permitted/);
   assert.match(limited['Also blocked'], /Servers on this PC/);
   assert.match(limited['Could still'], /Docker/);
   assert.match(limited['Could still'], /permissions and dates/);
@@ -108,7 +122,7 @@ test('command details show the line, with the rest folded away', () => {
   try {
     const command = { program: 'cargo', args: ['test'], launched: true, exitCode: 0 };
     const [note] = commandStep({ ...command, sandbox: LIMITED }).all('details');
-    assert.equal(note.children[0].textContent, 'The system kept its changes inside the project folder.');
+    assert.equal(note.children[0].textContent, sandboxLine(LIMITED));
     assert.ok(!note.open);
     assert.ok(note.all('dd').some((dd) => dd.textContent === '/home/me/app' && dd.className === 'mono'));
     assert.equal(commandStep(command).all('details').length, 0);

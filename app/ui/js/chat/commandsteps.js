@@ -1,7 +1,7 @@
 import { el } from '../dom.js';
 import { sandboxFacts, sandboxLine } from './sandboxfmt.js';
 
-export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can read any file your account can. On Windows they can also change other files and use the network. On Linux the system keeps their changes inside your workspace folders and blocks the network where it can. Each command’s details say what was limited.';
+export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can read any file your account can. On Windows they can also change other files and use the network. On Linux the system keeps their changes inside your workspace folders and blocks the network where it can, but on most systems they can still ask a program that is already running to do something for them. Each command’s details say what was limited.';
 
 /**
  * Review step 4: the ask for a trusted project that a model on another computer changed
