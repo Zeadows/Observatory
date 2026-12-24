@@ -12,6 +12,10 @@
 //! copy of the chat and "Summarise older messages…" obey the same choice. Earlier tool results, file contents and folder paths live in those
 //! messages, so this is checked where the request is built, not only in the page. Moving back
 //! to this PC needs no choice.
+//!
+//! S18a: a quick ask leaves earlier messages out as well, for another reason: each question
+//! asked from the quick ask box starts fresh, although the day's questions share one chat. Its
+//! message carries [`QUICK`], and a request on this PC starts at the last one ([`quick_start`]).
 
 use super::*;
 use crate::chat::context::{self, Active};
@@ -24,6 +28,13 @@ pub const KEY: &str = "historyChoices";
 /// The role given to a withheld message in the model's copy: `build_chat_request` sends only
 /// user and assistant turns, and "What was sent" lists it as not sent.
 pub const WITHHELD: &str = "withheld";
+/// [`WITHHELD`] for messages before the last quick ask (S18a).
+pub const WITHHELD_QUICK: &str = "withheld-quick";
+/// The user-message key (`true`) of a question that starts fresh: one asked from the quick ask
+/// box that is not a follow-up there.
+pub const QUICK: &str = "quickAsk";
+/// The `historyChoice.choice` recorded when messages before a quick ask were left out.
+pub const QUICK_CHOICE: &str = "quick";
 /// Ends the refusal text, so the page can offer the choice:
 /// `(historyChoice <message id> <connection id>)`. The answer names that connection, so a
 /// choice made while the connection changed is refused, not saved for the new one.
@@ -114,6 +125,8 @@ pub enum Plan {
     Included { through: String },
     /// You chose to start fresh: the first `count` messages are left out.
     Withhold { count: usize, through: String },
+    /// This PC, and the conversation has a quick ask: the `count` messages before it are left out.
+    QuickAsk { count: usize, through: String },
     /// No choice yet for the messages up to `through`: nothing may be sent.
     Ask { through: String },
 }
@@ -274,11 +287,27 @@ fn unchosen_summary(
         .max()
 }
 
+/// Where the conversation a request on this PC carries starts: the last quick ask, else 0.
+pub fn quick_start(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .rposition(|m| {
+            m.role() == "user" && m.get(QUICK).and_then(JsonValue::as_bool) == Some(true)
+        })
+        .unwrap_or(0)
+}
+
 /// The plan for a request to `destination` whose conversation is `messages` (the chat's
 /// messages as they will be sent, without the reply being written).
 pub fn plan(chat: &Chat, messages: &[Message], destination: &Destination) -> Plan {
     if !destination.remote {
-        return Plan::All;
+        return match quick_start(messages) {
+            0 => Plan::All,
+            count => Plan::QuickAsk {
+                count,
+                through: messages[count - 1].id().to_owned(),
+            },
+        };
     }
     let entry = saved(chat, destination);
     let summary = unchosen_summary(&context::active(chat), entry.as_ref(), messages);
@@ -331,14 +360,15 @@ pub fn refusal(destination: &Destination, through: &str) -> String {
 
 /// How many of `messages` (from the start) may not go to `destination`, and whether that is
 /// because no choice is saved yet (`Some(through)`). For copies of a chat that go elsewhere:
-/// Side Chat's background and a summary's transcript.
+/// Side Chat's background and a summary's transcript. Messages before a quick ask are not for
+/// anyone else, so they are not counted: Side Chat may read the whole day's questions.
 pub fn left_out(
     chat: &Chat,
     messages: &[Message],
     destination: &Destination,
 ) -> (usize, Option<String>) {
     match plan(chat, messages, destination) {
-        Plan::All | Plan::Included { .. } => (0, None),
+        Plan::All | Plan::Included { .. } | Plan::QuickAsk { .. } => (0, None),
         Plan::Withhold { count, .. } => (count, None),
         Plan::Ask { through } => {
             let count = messages
@@ -521,7 +551,7 @@ pub fn plan_visible(chat: &Chat, plan_id: &str, destination: &Destination) -> Re
         return Err(PLAN_SUMMARISED.into());
     }
     match plan(chat, messages, destination) {
-        Plan::All | Plan::Included { .. } => Ok(()),
+        Plan::All | Plan::Included { .. } | Plan::QuickAsk { .. } => Ok(()),
         Plan::Withhold { count, .. } if count < messages.len() => Ok(()),
         Plan::Ask { through } => Err(ask(chat, destination, &through)),
         Plan::Withhold { .. } => Err(format!(
@@ -533,7 +563,13 @@ pub fn plan_visible(chat: &Chat, plan_id: &str, destination: &Destination) -> Re
 
 /// Leaves the first `count` messages out of the model's copy, with any summary that reaches
 /// into them (its text was written from them). Returns how many messages were left out.
-pub fn withhold(history: &mut [HistoryMessage], active: &mut Vec<Active>, count: usize) -> usize {
+/// `role` says why ([`WITHHELD`] or [`WITHHELD_QUICK`]).
+pub fn withhold(
+    history: &mut [HistoryMessage],
+    active: &mut Vec<Active>,
+    count: usize,
+    role: &str,
+) -> usize {
     let mut count = count.min(history.len());
     for summary in active.iter() {
         let span = summary.span();
@@ -543,7 +579,7 @@ pub fn withhold(history: &mut [HistoryMessage], active: &mut Vec<Active>, count:
     }
     active.retain(|summary| summary.span().first >= count);
     for message in history.iter_mut().take(count) {
-        message.role = WITHHELD.to_owned();
+        message.role = role.to_owned();
         message.content.clear();
         message.images.clear();
     }
@@ -553,12 +589,13 @@ pub fn withhold(history: &mut [HistoryMessage], active: &mut Vec<Active>, count:
 /// The record's note for "What was sent".
 pub fn record(plan: &Plan, destination: &Destination, withheld: usize) -> Option<Value> {
     let (choice, through) = match plan {
-        Plan::Included { through } => (Choice::Include, through),
-        Plan::Withhold { through, .. } => (Choice::Fresh, through),
+        Plan::Included { through } => (Choice::Include.id(), through),
+        Plan::Withhold { through, .. } => (Choice::Fresh.id(), through),
+        Plan::QuickAsk { through, .. } => (QUICK_CHOICE, through),
         Plan::All | Plan::Ask { .. } => return None,
     };
     Some(json!({
-        "choice": choice.id(),
+        "choice": choice,
         "through": through,
         "origin": destination.origin,
         "withheld": withheld,
@@ -587,7 +624,8 @@ impl ChatService {
             Plan::Withhold { through, .. } => {
                 field("choice") == Some("fresh") && field("through") == Some(through.as_str())
             }
-            Plan::Ask { .. } => false,
+            // A quick ask leaves messages out only on this PC, which asks for no choice.
+            Plan::Ask { .. } | Plan::QuickAsk { .. } => false,
         }
     }
 

@@ -523,7 +523,7 @@ fn withhold_drops_a_summary_that_reaches_back_before_the_switch() {
     let mut history: Vec<_> = (0..8).map(message).collect();
     let mut active = vec![summary(1, 3), summary(6, 7)];
     // The switch is after message 1, but the first summary covers up to message 3.
-    let withheld = switch::withhold(&mut history, &mut active, 2);
+    let withheld = switch::withhold(&mut history, &mut active, 2, switch::WITHHELD);
     assert_eq!(withheld, 4);
     assert_eq!(active.len(), 1);
     assert_eq!((active[0].first, active[0].last), (6, 7));

@@ -201,7 +201,8 @@ fn is_skipped(m: &Message, h: &HistoryMessage) -> bool {
 
 /// Review step 1: left out because it was written for another machine.
 fn is_withheld(h: &HistoryMessage) -> bool {
-    h.role == crate::chat::service::switch::WITHHELD
+    use crate::chat::service::switch::{WITHHELD, WITHHELD_QUICK};
+    h.role == WITHHELD || h.role == WITHHELD_QUICK
 }
 
 /// Marks the first `count` messages of a rebuilt history as left out, as the reply did.
@@ -210,8 +211,13 @@ pub fn mark_withheld(history: &mut [HistoryMessage], record: &Value) {
         .pointer("/historyChoice/withheld")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
+    use crate::chat::service::switch::{QUICK_CHOICE, WITHHELD, WITHHELD_QUICK};
+    let quick = record
+        .pointer("/historyChoice/choice")
+        .and_then(Value::as_str)
+        == Some(QUICK_CHOICE);
     for h in history.iter_mut().take(count) {
-        h.role = crate::chat::service::switch::WITHHELD.to_owned();
+        h.role = if quick { WITHHELD_QUICK } else { WITHHELD }.to_owned();
         h.content.clear();
         h.images.clear();
     }
@@ -317,9 +323,11 @@ pub fn describe_messages(
             if is_withheld(h) {
                 o.insert(
                     "skipped".into(),
-                    Value::from(
-                        "it was for another computer, and you chose to start fresh on this one",
-                    ),
+                    Value::from(if h.role == crate::chat::service::switch::WITHHELD_QUICK {
+                        "it came before a quick ask, and each quick ask starts fresh"
+                    } else {
+                        "it was for another computer, and you chose to start fresh on this one"
+                    }),
                 );
                 return Value::Object(o);
             }
