@@ -10,7 +10,8 @@
 //
 // Live-view rule: built once; `render()` only rewrites what changed.
 
-import { chatProfile, profileIcon, pickerWhere, settingsForChat, effectiveMode, REMOTE_BYPASS_NOTE } from './permfmt.js';
+import { commandAccess } from '../platform.js';
+import { bypassText, chatProfile, profileIcon, pickerWhere, settingsForChat, effectiveMode, REMOTE_BYPASS_NOTE } from './permfmt.js';
 import { toolIcon } from './toolchips.js';
 import { openPopover } from '../popover.js';
 import { toast } from './dialog.js';
@@ -42,7 +43,7 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
   headTools.append(chip); // S12a: after the attach button, in the message box
   let picker = null;
   chip.addEventListener('click', () => (picker?.isOpen() ? picker.close() : openPicker()));
-  const banner = el('div', 'bypass-banner', 'Bypass permissions is on. Commands can access outside files and the network.');
+  const banner = el('div', 'bypass-banner', bypassText(commandAccess()));
   banner.setAttribute('role', 'status');
   headTools.closest('form')?.prepend(banner);
   let iconKey = null;

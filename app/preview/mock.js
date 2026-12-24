@@ -555,7 +555,7 @@ window.__WORKFLOW_MOCK__ = (() => {
     localDataFolder: '',
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\alex\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
-    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
+    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20, blockServices: false },
     knowledgeLimits: { ...KNOWLEDGE_LIMITS },
     workspaceEmbeddingModel: '',
     workspaceCodeCheck: { mode: 'automatic' },
@@ -1163,7 +1163,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         scope: { profile: 'coding', capability: 'write', folders: [root], canAlways: false, canChat: false, canTask: true, kind: 'change', rule: 'askOnce' } };
     const answered = (allow) => {
       if (useCommand) {
-        const command = { ...args, status: allow ? 'exited' : 'refused', launched: allow, ...(allow ? { exitCode: 0, durationMs: 4200, stderr: 'Finished', stdout: '' } : {}) };
+        const command = { ...args, status: allow ? 'exited' : 'refused', launched: allow, ...(allow ? { exitCode: 0, durationMs: 4200, stderr: 'Finished', stdout: '',
+          sandbox: { writesLimited: false, writable: [], ownFolders: [], sharedFolders: [], skipped: [], gaps: [], alsoBlocked: [], redirected: [], readsLimited: false, network: 'settings', mechanism: null, reason: 'Windows has no safe way yet that also keeps common tools working.' } } : {}) };
         return { id: asking.id, tool: 'run_command', args, status: 'done', ok: allow, command, summary: allow ? 'Exited successfully' : 'Not run',
           output: allow ? 'exit code 0' : 'Refused: you chose Deny', permission };
       }
@@ -2327,6 +2328,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
       case 'usage_get': return usageData();
       case 'recovery_get': return recoveryData();
+      case 'command_caches_clear': return { cleared: true };
       case 'recovery_clean_checkpoints': {
         const w = recovery.checkpoints.find((x) => x.folder === (a.folder ?? ''));
         if (!w) throw 'There are no Undo records for that folder now.';

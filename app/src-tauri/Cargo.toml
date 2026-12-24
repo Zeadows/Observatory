@@ -45,6 +45,9 @@ reqwest = { version = "=0.13.5", default-features = false }
 # `statvfs` and the current user's id (`win_fs.rs`, `local_ai/trust.rs`). gtk: the permission
 # confirmation (`permissions/confirm.rs`), built on GTK's main thread with Cancel first and as
 # the default, because rfd's GTK message dialog maps custom buttons to OK and Cancel.
+# landlock (MIT OR Apache-2.0, from the Landlock project): builds the rules that keep a command's
+# changes inside the workspace (`dev/commands/sandbox/linux.rs`). It is the only new package;
+# enumflags2, libc and thiserror were already in Cargo.lock.
 # S12a, Windows only: already in Cargo.lock at this version (through Tauri and observatory-core),
 # so no new package. The main window's own title bar: a small child window over the page's
 # maximise button answers Windows' hit test with HTMAXBUTTON, so Snap Layouts work
@@ -66,6 +69,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.191"
+landlock = "=0.4.8"
 gtk = { version = "=0.19.0", features = ["v3_24"] }
 
 [dev-dependencies]

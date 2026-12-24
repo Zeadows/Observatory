@@ -28,6 +28,8 @@ fn plan(dir: &Temp, fixture: &str) -> Plan {
         args: ["--ignored", "--exact", "--nocapture", fixture]
             .map(str::to_owned)
             .to_vec(),
+        folders: vec![root.clone()],
+        remote: false,
         place: Allowed {
             abs: root.clone(),
             root,
@@ -160,6 +162,7 @@ fn command_caps_and_environment_are_validated() {
         json!({"outputBytes": 10241}),
         json!({"seconds": 2.5}),
         json!({"unknown": 1}),
+        json!({"blockServices": 1}),
         json!([]),
     ] {
         assert!(validate_limits(&bad).is_err(), "{bad}");
@@ -167,9 +170,11 @@ fn command_caps_and_environment_are_validated() {
     assert_eq!(
         limits(Some(&json!({"seconds": 2, "perReply": 500}))),
         json!({
-            "seconds": 2, "perReply": 20, "outputBytes": 8192
+            "seconds": 2, "perReply": 20, "outputBytes": 8192, "blockServices": false
         })
     );
+    let on = json!({"blockServices": true});
+    assert_eq!(validate_limits(&on).unwrap()["blockServices"], true);
     let names = environment()
         .into_iter()
         .map(|(name, _)| name)
@@ -479,6 +484,39 @@ fn command_captures_capped_output_and_its_exit_code() {
     assert!(output.model.contains("Output was shortened"));
 }
 
+/// Windows limits neither files nor the network for a command, and the record claims neither.
+/// A command that never started has no such record. (Linux: `sandbox/tests.rs`.)
+#[cfg(windows)]
+#[test]
+fn the_record_says_windows_did_not_limit_the_command() {
+    let dir = temp();
+    let candidate = plan(&dir, &fixture("output_fixture"));
+    let output = run(&candidate, &limits(None), &CancelToken::new());
+    assert!(output.launched);
+    let record = &output.details["sandbox"];
+    assert_eq!(record["writesLimited"], false);
+    assert_eq!(record["readsLimited"], false);
+    assert_eq!(record["network"], "settings");
+    assert_eq!(record["mechanism"], Value::Null);
+    for empty in [
+        "writable",
+        "ownFolders",
+        "sharedFolders",
+        "skipped",
+        "gaps",
+        "alsoBlocked",
+        "redirected",
+    ] {
+        assert_eq!(record[empty], json!([]), "{empty}");
+    }
+    assert!(record["reason"].as_str().unwrap().starts_with("Windows "));
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    let output = run(&candidate, &limits(None), &stopped);
+    assert!(!output.launched);
+    assert!(output.details.get("sandbox").is_none());
+}
+
 #[test]
 #[ignore = "spawned by the command cleanup tests"]
 fn descendant_fixture() {
@@ -741,6 +779,9 @@ fn h4_restricted_git_checks_repository_metadata_before_launch() {
     assert!(plan.readonly_git(), "the fixture must qualify");
     let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());
     assert_eq!(result.details["exitCode"], 0, "{}", result.details);
+    // Observatory's own arguments reached Git: plain `git status --short` lists README.txt as
+    // untracked, and the restricted one leaves untracked files out.
+    assert_eq!(result.details["stdout"], "", "{}", result.details);
     std::fs::write(meta.join("config"), b"[include]\npath = ../outside\n").unwrap();
     assert!(!plan.readonly_git(), "includes must fail preflight");
     let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());

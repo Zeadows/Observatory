@@ -386,3 +386,46 @@ test('after a late refusal the page shows what the file has', async (t) => {
   await settle();
   assert.deepEqual(page.log, ['truncate 0', 'restore']);
 });
+
+test('Replay shows what limited a command, and why it may have failed', async (t) => {
+  const saved = globalThis.document;
+  t.after(() => { globalThis.document = saved; });
+  class Node {
+    constructor(tag = 'div') {
+      Object.assign(this, { tag, children: [], on: {}, dataset: {}, style: {}, hidden: true });
+      this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+    }
+    append(...items) { this.children.push(...items); }
+    prepend(...items) { this.children.unshift(...items); }
+    replaceChildren(...items) { this.children = items; }
+    addEventListener(type, fn) { this.on[type] = fn; }
+    setAttribute() {}
+    removeAttribute() {}
+    scrollIntoView() {}
+    focus() {}
+    contains() { return false; }
+    querySelector() { return null; }
+    all() { return [this, ...this.children.flatMap((c) => (c instanceof Node ? c.all() : []))]; }
+  }
+  const byName = {};
+  globalThis.document = {
+    createElement: (tag) => new Node(tag), createElementNS: (_, tag) => new Node(tag),
+    querySelector: (sel) => (byName[sel] ??= new Node()), getElementById: () => null, addEventListener() {}, activeElement: null,
+  };
+  const sandbox = {
+    writesLimited: true, writable: ['.'], ownFolders: ['temp', 'cache'], sharedFolders: ['/dev/shm'], skipped: [], gaps: ['services'],
+    alsoBlocked: [], redirected: [], readsLimited: false, network: 'kernel', mechanism: 'Landlock ABI 4 + seccomp', reason: null, hint: 'The limits may be why.',
+  };
+  const message = {
+    id: 'r', role: 'assistant', content: '',
+    lookups: [{ id: 'l1', tool: 'run_command', ok: true, status: 'done', textAt: 0, summary: 'Exit code 1', command: { program: 'cargo', args: ['build'], launched: true, status: 'exited', exitCode: 1, sandbox } }],
+  };
+  const { startBranchPanel } = await import('../js/chat/branchpanel.js');
+  const panel = startBranchPanel({ api: { replay: async () => ({ message, undo: { state: 'none' } }) }, state: { current: null } });
+  await panel.openReplay({ chat: { id: 'c' }, ensure: () => null }, message);
+  const body = byName['#branch-body'];
+  const texts = () => body.all().map((n) => n.textContent);
+  body.all().find((n) => n.className?.includes('replay-command')).on.click();
+  assert.ok(texts().some((x) => x?.startsWith('The system kept its changes inside the project folder')));
+  assert.ok(texts().includes('The limits may be why.'));
+});

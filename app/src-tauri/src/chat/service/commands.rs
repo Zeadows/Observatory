@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 /// H9: why a command card answered after another computer's change was refused.
 const CHANGED_WHILE_WAITING: &str = "Files may have changed on another computer while this waited, so it was not run. Try again for a fresh approval.";
 
+/// A workspace folder was removed between the decision and the program's start.
+const FOLDERS_CHANGED: &str =
+    "The workspace folders changed just before the command started, so it was not run.";
+
 pub(super) struct CommandOutcome {
     pub id: String,
     pub verdict: Verdict,
@@ -41,7 +45,8 @@ impl ChatService {
         let chat = run.chat_id.as_str();
         let destination = run.setup.destination();
         let (used, max) = budget;
-        let decide = |plan: Option<&Plan>| {
+        // The folders a command may use right now, with what they were read from.
+        let current = || {
             let settings = self.settings.get().ok();
             let state = self.turn_policy(chat, &run.setup, settings.as_ref());
             let workspace = if destination.remote {
@@ -49,6 +54,10 @@ impl ChatService {
             } else {
                 state.workspace.clone()
             };
+            (settings, state, workspace)
+        };
+        let decide = |plan: Option<&Plan>| {
+            let (settings, state, workspace) = current();
             let scope = call_scope(&workspace, NAME, args);
             let mut verdict = evaluate(
                 &state,
@@ -308,8 +317,9 @@ impl ChatService {
                 .get()
                 .ok()
                 .map(|s| crate::permissions::mode::change_generation(&s));
-            let safe_git;
-            (verdict, _, safe_git) = decide(Some(&plan));
+            let (fresh, workspace_now, safe_git) = decide(Some(&plan));
+            verdict = fresh;
+            let plan = plan.within(&workspace_now, destination.remote);
             if answer == Some("once") && decided_at != answered_at {
                 answer = Some("revoked");
                 verdict.decision = Decision::Deny;
@@ -334,7 +344,8 @@ impl ChatService {
             // runs if that cannot be saved) and again once it has finished, in case trust was
             // given while it ran.
             // F5: explicit Bypass and restricted read-only Git are the documented exceptions
-            // to the check at launch.
+            // to the approval check at launch. (Bypass still has its folders checked there;
+            // read-only Git may change none.)
             let checked_launch = !safe_git && verdict.rule != "bypass";
             let remote_run = destination.remote && !safe_git;
             let changed = [plan.place.root.to_string_lossy().into_owned()];
@@ -369,18 +380,30 @@ impl ChatService {
             sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
             let refused_at_launch = std::cell::RefCell::new(None);
             let still_approved = || -> Result<(), String> {
-                let checked = self
-                    .settings
-                    .get()
-                    .map_err(|e| format!("Could not check the approval before starting: {e}"))
-                    .and_then(|s| {
-                        crate::permissions::mode::launch_still_approved(
-                            &s,
-                            approved_at,
-                            !destination.remote,
-                        )
-                        .map_err(str::to_owned)
-                    });
+                let checked = if !checked_launch {
+                    Ok(())
+                } else {
+                    self.settings
+                        .get()
+                        .map_err(|e| format!("Could not check the approval before starting: {e}"))
+                        .and_then(|s| {
+                            crate::permissions::mode::launch_still_approved(
+                                &s,
+                                approved_at,
+                                !destination.remote,
+                            )
+                            .map_err(str::to_owned)
+                        })
+                };
+                // What it may change was settled from this list, in every mode.
+                let checked = checked.and_then(|()| {
+                    let now = current().2;
+                    if workspace_now.iter().all(|folder| now.contains(folder)) {
+                        Ok(())
+                    } else {
+                        Err(FOLDERS_CHANGED.to_owned())
+                    }
+                });
                 if let Err(reason) = &checked {
                     *refused_at_launch.borrow_mut() = Some(reason.clone());
                 }
@@ -388,10 +411,8 @@ impl ChatService {
             };
             let output = if safe_git {
                 commands::run_readonly_git(&plan, limits, cancel)
-            } else if checked_launch {
-                commands::run_checked(&plan, limits, cancel, &still_approved)
             } else {
-                commands::run(&plan, limits, cancel)
+                commands::run_checked(&plan, limits, cancel, &still_approved)
             };
             // A failed save leaves the run recorded as in progress: launch ends trust again.
             if remote_run {

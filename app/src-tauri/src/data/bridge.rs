@@ -124,6 +124,16 @@ pub async fn recovery_clean_vectors(
     .await
 }
 
+/// Deletes the caches commands left (Linux), or leaves that for when the running command ends.
+/// Tools fill them again, so nothing is asked first.
+#[tauri::command]
+pub async fn command_caches_clear() -> Result<Value, String> {
+    blocking("command_caches_clear", TASK, || {
+        crate::dev::commands::sandbox::clear_caches().map(|now| json!({ "cleared": now }))
+    })
+    .await
+}
+
 /// Shows one of Observatory's own folders (or the measured models folder) in Explorer. Any
 /// other path is refused; see `data/folders.rs`.
 #[tauri::command]
