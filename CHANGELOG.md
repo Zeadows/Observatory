@@ -25,6 +25,22 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   with the file's name, as steps suggested by a tool result already were.
 - Keyword search, in collections and in the workspace context, finds words inside Chinese,
   Japanese and Thai sentences.
+- **Workflows** (Labs, experimental). Build a job from boxes joined by wires, and run it on this PC.
+  28 boxes: text, files and folders, asking a model, filling in fields, searching knowledge,
+  summarising, sorting, if, switch, loop, templates, waiting for my yes, showing, saving to a file and
+  sending to a chat. Five starters to begin from. Pictures come in a later part.
+- The editor has an endless canvas with zoom and a small map, coloured wires, a searchable list of boxes
+  (double-click, or let go of a wire), settings right in the boxes, groups, notes, folding, bends in
+  wires, copy and paste between workflows, undo for every edit, and saving by itself. Everything also
+  works from the keyboard; `?` shows the keys.
+- Each box shows how it is doing and streams what a model writes. Only what changed runs again.
+  Hovering over a wire shows what went through it, and "What was sent" shows every request a box made.
+  A run goes on when I leave the page, pauses in Game mode and stops when the app closes.
+- Importing a workflow file runs nothing and brings no paths along. Before the first run of an imported
+  workflow, or when a workflow can do something new, Observatory lists the models, files and folders it uses
+  and asks. Text from files and models goes to a model as marked data, never as instructions, and
+  text from files, folders and collections never goes to another computer.
+- Workflows are in backups, restores and Settings › Usage.
 
 ### Changed
 
@@ -41,7 +57,7 @@ Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-1
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
 - MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
 - A connection to any compatible local server; project memory.
-- Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
+- Pictures in Workflows, made in the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 
 ## 0.6.0 (2026-12-17)

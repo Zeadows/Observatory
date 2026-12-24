@@ -64,9 +64,9 @@ decides.
 
 - **Run** works from the output boxes backwards. Boxes that lead to no output are not run.
 - Order follows the wires. One box runs at a time: one graphics card holds about one model.
-- **Cache.** Each box has a key: its type, its settings, the hashes of what came in, and what it
-  reads outside the graph (a file's size and time, a collection's last change). The same key gives
-  the same outputs without running. It is kept in memory, bounded, and gone when the app closes. A
+- **Cache.** Each box has a key: its type, its settings and the hashes of what came in. The same key
+  gives the same outputs without running. File, Folder and Search knowledge look again in every run;
+  when they find the same, what follows them is reused. It is kept in memory, bounded, and gone when the app closes. A
   box that asks me something is never cached.
 - **Run from here** runs that box and what follows it again. What comes before it uses the cache.
 - **Branches.** A box after If, Switch or Classify whose branch was not taken is *skipped*, and so
@@ -77,6 +77,21 @@ decides.
 - One run at a time. It has its own thread and does not need the page. Coming back shows its state.
   Closing the app stops it. Game mode pauses it before the next request, as it does the agent.
 - Each box shows waiting, running, done, reused, skipped or failed. Text streams into the box.
+
+## The editor
+
+- The library's graph is the live state, drawn by my own subclasses (`wfgraph.js`). A document is
+  read from it after each edit; undo keeps whole documents, so a step back is exactly what was there.
+- Settings are drawn in the box. A click puts a real control over the drawn one (`wfinline.js`), so
+  hundreds of boxes stay smooth. The side panel has the same settings as ordinary controls, the rarer
+  ones, and a list for each input to choose what goes in: that is how to wire with the keyboard.
+- Numbers and sliders take a drag; a drag anywhere else moves the box, a drag on empty canvas the view.
+- The canvas is drawn when something changed, once per frame. An idle page draws nothing.
+- Zoomed far out, a box is its name and a strip in the colour of how its run went.
+- The Show box draws simple Markdown on the canvas; "Read all of it" shows it formatted.
+- Large type scales the canvas with it; 100% is 100% of the chosen text size.
+- Saving follows an edit by 0.8 s. Looking around is saved too, without changing the date. When
+  saving fails, the bar says so with "Try again", and leaving asks first.
 
 ## Safety
 
@@ -133,6 +148,6 @@ cache and page need no change for that: a new type name, new entries, new functi
 ## The canvas library
 
 `@comfyorg/litegraph` 0.17.2, the last release of the MIT library before its work moved into a
-GPL program. Later versions are not usable here. It loads only when the page opens. Its own search
+GPL program. Later versions are not usable here. It loads when a workflow is opened, not before. Its own search
 box, context menu, dialogs, panels and clipboard are not used: they build HTML from strings, use
 `eval` for numbers or browser storage. The page replaces them.

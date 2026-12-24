@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-24 (S16 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (S17 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -15,6 +15,24 @@ IDs (F1…F22) used below.
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
 ## Current state (2026-12-24)
+
+- **S17 Workflows part 1 is built on branch `t3/workflows-graph`, not reviewed and not merged.**
+  Labs › Workflows: a node graph with its own engine. Design and reasons:
+  `docs/architecture/2026-12-24-workflows.md`; commands, events and files: the contract doc,
+  "Stage S17". Rust: `app/src-tauri/src/workflows/`. Page: `app/ui/js/pages/workflows.js`,
+  `app/ui/js/workflows/`, `css/workflows.css`. Canvas: litegraph 0.17.2 (MIT), vendored
+  unchanged in `app/ui/vendor/litegraph/`; no later version may be taken, they are GPL.
+  - A new box is an entry in `catalogue.rs`, a function in `boxes/` and, only if it draws something
+    of its own, a few lines in `wffield.js`. After that, run the test
+    `the_pages_copy_of_the_catalogue_is_right` with `WRITE_FIXTURES=1`, and add a case to `workflow-sockets.json`.
+  - The library declares its hooks as class fields, which hide methods of a subclass: assign them in
+    `WfCanvas`'s constructor. It also stops `pointerup` before the canvas element hears it.
+  - Not verified: the real window (WebView2 and WebKitGTK), the system file dialogs, a real model, a
+    trackpad, a screen reader, a screen with scaling, Game mode with a real game, and Linux. The page was
+    only driven in a headless browser with mock data (`app/preview`, flags `wf…` in `mock.js`), where
+    400 boxes drew in about 6 ms a frame.
+  - Left out on purpose: the coding agent as a box, PDFs in File and Folder, pinch on a touch screen.
+    Part 2 is images (stable-diffusion.cpp) and the MIT templates.
 
 - **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the

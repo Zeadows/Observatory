@@ -72,6 +72,9 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
     looks and works like ComfyUI's, with templates and image generation in the app. Licences and
     the open GPL question are in `docs/architecture/2026-12-24-roadmap-research.md`. Other
     programs (TiXL, MCP tools) can still be driven from boxes.
+  - **Part 1 is built** (S17, `docs/architecture/2026-12-24-workflows.md`): the editor, the engine,
+    28 text boxes and five starters. Still to do: images (part 2), the coding agent as a
+    box, the engine boxes below, PDFs in File and Folder, pinch on touch screens.
   - **AI boxes:** prompt a model, run an agent, search knowledge, check with a vision model, loop,
     branch, ask the user to approve.
   - **Engine boxes:**
