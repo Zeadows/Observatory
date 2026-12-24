@@ -235,8 +235,8 @@ pub struct Server {
     pub tools: BTreeMap<String, Tool>,
     /// A file no longer matched its hash: which, and the hash found.
     pub changed_file: Option<Pinned>,
-    /// It said it was enabled (or a tool ran without asking) but had no valid seal, so it was
-    /// switched off until you confirm it again.
+    /// It said you had confirmed it (or let a tool run without asking) but had no valid seal, so
+    /// it is switched off until you confirm it here.
     pub unsealed: bool,
 }
 
@@ -278,16 +278,26 @@ impl Server {
         .to_string()
     }
 
-    /// Whether it claims anything only a confirmation can give.
+    /// Whether it claims anything only a confirmation can give: a hash too, which is shown as
+    /// the file confirmed before.
     fn claims(&self) -> bool {
-        self.enabled || self.tools.values().any(|t| t.setting == ToolSetting::Allow)
+        self.enabled
+            || !self.program.sha256.is_empty()
+            || self.script.as_ref().is_some_and(|s| !s.sha256.is_empty())
+            || self.tools.values().any(|t| t.setting == ToolSetting::Allow)
     }
 
-    /// The entry as it counts: with a claim and no valid seal it is off and every tool asks.
+    /// The entry as it counts: with a claim and no valid seal it is off, no file was confirmed
+    /// and every tool asks.
     fn checked(mut self, seal: &str, key: &SealKey) -> Self {
         if self.claims() && !key.holds(&self.confirmed(), seal) {
             self.enabled = false;
             self.unsealed = true;
+            self.changed_file = None;
+            self.program.sha256.clear();
+            if let Some(script) = &mut self.script {
+                script.sha256.clear();
+            }
             for tool in self.tools.values_mut() {
                 if tool.setting == ToolSetting::Allow {
                     tool.setting = ToolSetting::Ask;

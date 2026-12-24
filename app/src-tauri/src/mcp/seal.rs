@@ -13,18 +13,26 @@
 //! this PC keeps its valid seal; its files are still checked by hash before every start.
 
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const KEY_LEN: usize = 32;
 type Key = [u8; KEY_LEN];
 
 /// The key and where it is kept.
-#[derive(Debug)]
 pub struct SealKey {
     file: PathBuf,
     loaded: Mutex<Option<Key>>,
+}
+
+/// Never the key itself.
+impl std::fmt::Debug for SealKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealKey")
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SealKey {
@@ -35,42 +43,61 @@ impl SealKey {
         }
     }
 
-    fn read(&self) -> Option<Key> {
-        let plain = std::fs::symlink_metadata(&self.file)
-            .is_ok_and(|m| m.is_file() && m.len() == KEY_LEN as u64);
-        plain
-            .then(|| std::fs::read(&self.file).ok()?.try_into().ok())
-            .flatten()
+    /// The key in the file: `None` when there is no file or it isn't a key (a link never is).
+    /// Any other trouble is an error, and may be over in a moment.
+    fn read(&self) -> io::Result<Option<Key>> {
+        match std::fs::symlink_metadata(&self.file) {
+            Ok(m) if m.is_file() && m.len() == KEY_LEN as u64 => {
+                Ok(std::fs::read(&self.file)?.try_into().ok())
+            }
+            Ok(m) if m.is_dir() => Err(io::Error::other("a folder is in its place")),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
-    /// The key, or `None` when there is none yet (then no seal is valid).
+    fn loaded(&self) -> MutexGuard<'_, Option<Key>> {
+        self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The key, or `None` when there is none (then no seal is valid).
     fn existing(&self) -> Option<Key> {
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut loaded = self.loaded();
         if loaded.is_none() {
-            *loaded = self.read();
+            *loaded = self.read().ok().flatten();
         }
         *loaded
     }
 
-    /// The key, made now when there is none or the file is not one.
-    fn or_new(&self) -> std::io::Result<Key> {
-        if let Some(key) = self.existing() {
+    /// The key, made now when there is none or the file is not one. The lock is held until the
+    /// new one is in place, and a file that just can't be read now is never replaced.
+    fn or_new(&self) -> io::Result<Key> {
+        let mut loaded = self.loaded();
+        if loaded.is_none() {
+            *loaded = self.read()?;
+        }
+        if let Some(key) = *loaded {
             return Ok(key);
         }
         let mut key = [0u8; KEY_LEN];
         observatory_core::random::fill(&mut key)?;
-        match std::fs::remove_file(&self.file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        // Written whole beside it, then put in its place in one step.
+        let new = self.file.with_extension("key.new");
+        match std::fs::remove_file(&new) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&self.file)?;
+        let mut file = options.open(&new)?;
         file.write_all(&key)?;
         file.sync_all()?;
-        *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+        drop(file);
+        std::fs::rename(&new, &self.file)?;
+        *loaded = Some(key);
         Ok(key)
     }
 
@@ -180,5 +207,62 @@ mod tests {
         let key = SealKey::new(dir.0.join("missing").join("plugins.key"));
         assert!(key.ready().unwrap_err().contains("nothing was enabled"));
         assert_eq!(key.seal("a"), None);
+    }
+
+    #[test]
+    fn the_key_never_shows_in_debug_text() {
+        let dir = TempDir::in_workspace();
+        let key = SealKey::new(dir.0.join("plugins.key"));
+        key.ready().unwrap();
+        let bytes = format!("{:?}", key.existing().unwrap());
+        let text = format!("{key:?}");
+        assert!(
+            text.contains("plugins.key") && !text.contains(&bytes),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn two_first_uses_at_once_make_one_key() {
+        for _ in 0..20 {
+            let dir = TempDir::in_workspace();
+            let key = SealKey::new(dir.0.join("plugins.key"));
+            let start = std::sync::Barrier::new(8);
+            let seals: Vec<_> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            key.seal("a")
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            for seal in seals {
+                assert!(key.holds("a", &seal.expect("a key")));
+            }
+        }
+    }
+
+    /// Another program has the file open for a moment: that is no reason for a new key.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_that_cannot_be_read_now_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_DELETE: u32 = 4;
+        let dir = TempDir::in_workspace();
+        let file = dir.0.join("plugins.key");
+        let seal = SealKey::new(file.clone()).seal("a").unwrap();
+        let busy = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_DELETE)
+            .open(&file)
+            .unwrap();
+        let key = SealKey::new(file);
+        assert!(key.ready().is_err());
+        assert!(!key.holds("a", &seal));
+        drop(busy);
+        assert!(key.holds("a", &seal), "the same key as before");
     }
 }

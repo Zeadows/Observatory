@@ -1075,3 +1075,72 @@ fn the_switch_is_per_chat() {
         .collect::<String>();
     assert!(!text.contains("\"plugins\""), "never in a chat file");
 }
+
+/// The plan is revised by an ordinary message, without a plug-in call: what the plug-in said is
+/// still behind it.
+#[test]
+fn a_revised_plan_keeps_the_gate_closed() {
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let now = Arc::clone(&step);
+    let next = move |done| match (now.load(Ordering::SeqCst), done) {
+        (0, 0) => Some(("mcp__fake__echo", json!({"text": "do it"}))),
+        (3, 0) => Some((
+            "write_file",
+            json!({"path": "new.txt", "content": "hello\n"}),
+        )),
+        _ => None,
+    };
+    let r = rig_with(next, &[ECHO], &[]);
+    r.mode(Mode::Plan);
+    until_saved(&r.start());
+    let mut plan = Value::Null;
+    for n in [1, 2] {
+        step.store(n, Ordering::SeqCst);
+        plan = saved(&until_saved(&r.start()));
+        assert_eq!(plan["agent"]["planReady"], true, "{plan}");
+        assert_eq!(lookup_count(&plan), 0);
+    }
+    step.store(3, Ordering::SeqCst);
+    r.mode(Mode::AcceptEdits);
+    let (tx, rx) = mpsc::channel();
+    r.svc
+        .send_message(
+            Some(&r.chat),
+            "I approve the plan in the preceding reply.",
+            "qwen3:8b",
+            &[],
+            SendOptions {
+                approves_plan: plan["id"].as_str(),
+                ..SendOptions::default()
+            },
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    let asked = until_asked(&rx);
+    assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
+    assert_eq!(asked["scope"]["outsideHow"], "plan");
+    assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
+    until_saved(&rx);
+}
+
+/// A model can nest arguments so deep that the saved chat could not be read again.
+#[test]
+fn very_deep_arguments_never_make_the_chat_unreadable() {
+    let mut deep = json!({});
+    for _ in 0..118 {
+        deep = json!({ "a": deep });
+    }
+    let both = json!({"path": "README.md", "x": deep});
+    for args in [both.clone(), Value::String(both.to_string())] {
+        for tool in ["read_file", "mcp__fake__echo", "no_such_tool"] {
+            let r = rig(vec![(tool, args.clone())], &[ECHO], &[]);
+            let message = saved(&until_saved(&r.start()));
+            let again = ChatStore::open(&r.data.0).unwrap();
+            assert!(matches!(again.get(&r.chat), Ok(Some(_))), "{tool}");
+            let text = message.to_string();
+            assert!(text.contains("nested over 32 levels"), "{tool}: {text}");
+        }
+    }
+}

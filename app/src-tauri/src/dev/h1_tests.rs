@@ -1971,3 +1971,42 @@ fn custom_instructions_reach_the_request_in_every_profile_for_new_and_existing_c
         assert!(own >= 5 && own <= OWN.len() as u64, "{profile}: {own}");
     }
 }
+
+/// The calls of a reply that filled the context are recorded without running: a very deep one
+/// is left out there too.
+#[test]
+fn a_deep_call_in_a_clipped_reply_is_recorded_as_a_note() {
+    let p = project();
+    let mut deep = json!({});
+    for _ in 0..118 {
+        deep = json!({ "a": deep });
+    }
+    let fake = FakeOllama::start(move |req, stream| match req.path.as_str() {
+        "/api/show" => {
+            let mut model = show_reply_with(TOOL_CAPS);
+            model["parameters"] = json!("num_ctx 32768");
+            json_reply(stream, 200, &model);
+        }
+        "/api/chat" => stream_lines(
+            stream,
+            &[
+                tool_call_line("read_file", json!({"path": "README.md", "x": deep})),
+                json!({"done": true, "done_reason": "length", "prompt_eval_count": 31768, "eval_count": 1000}),
+            ],
+        ),
+        _ => json_reply(stream, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = run_coding_turn(&svc, "Read the README.", |_| true);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["agent"]["stop"], "contextFull");
+    let args = &message["request"]["rounds"][0]["toolCalls"][0]["args"];
+    assert!(
+        args["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("nested over 32 levels")),
+        "{args}"
+    );
+}

@@ -37,11 +37,32 @@ const REVOKED: &str = "Refused: permission for this plug-in call was withdrawn w
 pub(super) const PLAN_OUTSIDE: &str = "planAfterPlugin";
 
 /// The plug-in whose text the chat's last reply (the plan being approved) worked from: a call
-/// that ran in it, or the plan it carried out itself.
+/// that ran in it, the plan it carried out itself, or the same for a Plan mode reply right
+/// before it, which it revises.
 pub(super) fn plan_outside(chat: &Chat) -> Option<String> {
     let messages = chat.messages();
-    let (plan, before) = messages.split_last()?;
-    let ran = plan
+    let planned = |m: &observatory_chats::Message| {
+        m.role() == "assistant"
+            && m.get("agent")
+                .and_then(JsonValue::as_object)
+                .is_some_and(|a| {
+                    a.get("mode").and_then(JsonValue::as_str) == Some("plan")
+                        || a.get("planReady").and_then(JsonValue::as_bool) == Some(true)
+                })
+    };
+    let from = messages
+        .iter()
+        .rposition(|m| m.role() == "assistant" && !planned(m))
+        .map_or(0, |i| i + 1);
+    messages[from..]
+        .iter()
+        .rev()
+        .find_map(|m| ran_plugin(m).or_else(|| saved_outside(m)))
+}
+
+/// The plug-in a reply called, when a call ran.
+fn ran_plugin(reply: &observatory_chats::Message) -> Option<String> {
+    reply
         .get("lookups")
         .and_then(JsonValue::as_array)
         .into_iter()
@@ -53,8 +74,7 @@ pub(super) fn plan_outside(chat: &Chat) -> Option<String> {
                 .and_then(JsonValue::as_str)
                 .unwrap_or("a plug-in")
                 .to_owned()
-        });
-    ran.or_else(|| saved_outside(before.last()?))
+        })
 }
 
 fn saved_outside(message: &observatory_chats::Message) -> Option<String> {

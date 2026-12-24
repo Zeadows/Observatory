@@ -137,7 +137,7 @@ pub fn spawn_tree_suspended(command: &mut Command) -> io::Result<OwnedTree> {
         let mut child = command.spawn()?;
         let assigned = job.assign(&child);
         #[cfg(test)]
-        tests::before_resume(&child);
+        tests::before_resume(&child, job.handle());
         match assigned.and_then(|()| windows::resume(&child)) {
             Ok(()) => Ok(OwnedTree {
                 child,
@@ -562,31 +562,26 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::HANDLE;
 
-    type Look = Box<dyn FnOnce(&Child)>;
+    type Look = Box<dyn FnOnce(&Child, HANDLE)>;
     thread_local! {
         static BEFORE_RESUME: RefCell<Option<Look>> = const { RefCell::new(None) };
     }
 
     /// Called by `spawn_tree_suspended` when the process is made and not yet resumed.
-    pub(super) fn before_resume(child: &Child) {
+    pub(super) fn before_resume(child: &Child, job: HANDLE) {
         if let Some(look) = BEFORE_RESUME.take() {
-            look(child);
+            look(child, job);
         }
     }
 
-    fn in_a_job(child: &Child) -> bool {
+    fn in_job(child: &Child, job: HANDLE) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
         let mut inside = 0;
-        // SAFETY: the child's handle is open; a null job asks about any job.
-        let ok = unsafe {
-            IsProcessInJob(
-                child.as_raw_handle().cast(),
-                std::ptr::null_mut(),
-                &raw mut inside,
-            )
-        };
+        // SAFETY: both handles are open.
+        let ok = unsafe { IsProcessInJob(child.as_raw_handle().cast(), job, &raw mut inside) };
         ok != 0 && inside != 0
     }
 
@@ -728,9 +723,10 @@ mod tests {
         let looked = Rc::new(Cell::new(false));
         BEFORE_RESUME.set(Some(Box::new({
             let (looked, marker) = (Rc::clone(&looked), marker.clone());
-            move |child| {
+            move |child, job| {
                 std::thread::sleep(Duration::from_millis(700));
-                assert!(in_a_job(child), "it is in its job before it runs");
+                // Its own job: under cargo every process is in some job.
+                assert!(in_job(child, job), "it is in its job before it runs");
                 assert!(!marker.exists(), "it ran before it was resumed");
                 looked.set(true);
             }

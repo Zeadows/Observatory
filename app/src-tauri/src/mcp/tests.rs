@@ -303,6 +303,11 @@ fn links_shares_shells_and_relative_paths_are_refused() {
     fs::write(&script, "#!/usr/bin/python3\nprint()\n").unwrap();
     assert!(refuse(&script.display().to_string()).contains("names its interpreter"));
     assert!(launch::check_file(&script.display().to_string(), "script", false).is_ok());
+    // On Linux an executable text file without that line can end up in a shell.
+    assert!(launch::not_a_program(b"echo", true).is_some());
+    assert!(launch::not_a_program(b"", true).is_some());
+    assert_eq!(launch::not_a_program(b"\x7fELF", true), None);
+    assert_eq!(launch::not_a_program(b"MZ\x90\0", false), None);
     // One the confirmation could not show in full.
     let long = f.dir.0.join(format!("{}.exe", "é".repeat(100)));
     fs::copy(&f.program, &long).unwrap();
@@ -851,6 +856,7 @@ fn stored_entries_are_checked_every_time_and_unknown_values_are_the_strictest() 
     // Sealed, and still not enabled without a hash.
     let mut unhashed = a.clone();
     unhashed.enabled = true;
+    unhashed.program.sha256 = "a".repeat(64);
     let mut s = Settings::default();
     config::store(&mut s, &key, std::slice::from_ref(&unhashed));
     assert!(config::servers(&s, &key)[0].enabled);
@@ -1407,12 +1413,15 @@ fn a_copied_plugin_says_it_has_to_be_confirmed_again() {
             let mut entry = settings.get(config::KEY).unwrap().to_serde_json()[0].clone();
             entry["seal"] = Value::Null;
             entry["sha256"] = json!("a".repeat(64));
+            // Even switched off, a made-up hash is not one you confirmed.
+            entry["enabled"] = json!(false);
             settings.set(config::KEY, JsonValue::from(json!([entry])));
         })
         .unwrap();
     let server = &service::state(&s.svc, None).unwrap()["servers"][0];
     assert_eq!(server["enabled"], false);
     assert_eq!(server["unsealed"], true);
+    assert_eq!(server["sha256"], "");
     assert!(service::set_chat(&s.svc, None, "fake", true).is_err());
     let state = s.act("enable").unwrap();
     assert_eq!(state["servers"][0]["enabled"], true);

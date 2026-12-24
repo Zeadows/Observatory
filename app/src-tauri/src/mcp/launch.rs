@@ -100,6 +100,7 @@ impl Checked {
 }
 
 const SHELL: &str = "By its name, that program is a command shell or runs whatever it is given. Choose the plug-in’s own program. (Only a reminder: a renamed shell isn’t noticed.)";
+const NOT_ELF: &str = "That file isn’t a Linux program (ELF). For a script, choose its interpreter as the program and the file as its script, so both are checked.";
 const SCRIPT: &str = "That file is a script that names its interpreter in its first line. Choose the interpreter as the program and this file as its script, so both are checked.";
 
 /// Shells and hosts that would run whatever text or file they are given, by file name. It keeps
@@ -188,8 +189,11 @@ pub fn check_file(path: &str, what: &str, program: bool) -> Result<Checked, Stri
             path.display()
         ));
     }
-    if program && starts_with_interpreter(&file).map_err(missing)? {
-        return Err(SCRIPT.to_owned());
+    if program {
+        let start = first_bytes(&file).map_err(missing)?;
+        if let Some(why) = not_a_program(&start, cfg!(target_os = "linux")) {
+            return Err(why.to_owned());
+        }
     }
     let sha256 = hash(&file).map_err(missing)?;
     Ok(Checked {
@@ -199,13 +203,25 @@ pub fn check_file(path: &str, what: &str, program: bool) -> Result<Checked, Stri
     })
 }
 
-/// A `#!` script: Linux would start the interpreter it names, which nobody checked.
-fn starts_with_interpreter(file: &File) -> std::io::Result<bool> {
+/// Why a file that starts like this can't be the program. Linux starts the interpreter a `#!`
+/// script names, and can hand any other executable text file to `/bin/sh`: nobody checked those,
+/// so there it must be an ELF program.
+pub(super) fn not_a_program(start: &[u8], linux: bool) -> Option<&'static str> {
+    if start.starts_with(b"#!") {
+        Some(SCRIPT)
+    } else if linux && !start.starts_with(b"\x7fELF") {
+        Some(NOT_ELF)
+    } else {
+        None
+    }
+}
+
+fn first_bytes(file: &File) -> std::io::Result<Vec<u8>> {
     let mut file = file;
     file.rewind()?;
     let mut start = Vec::new();
-    file.take(2).read_to_end(&mut start)?;
-    Ok(start == b"#!")
+    file.take(4).read_to_end(&mut start)?;
+    Ok(start)
 }
 
 fn hash(file: &File) -> std::io::Result<String> {

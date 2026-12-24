@@ -14,7 +14,7 @@ const MAX_DESCRIPTION: usize = 1024;
 pub const MAX_DEFINITION: usize = 8 * 1024;
 /// The deepest input schema offered. A chat file holds what was sent, and can only be read back
 /// down to 128 levels.
-const MAX_DEPTH: usize = 32;
+pub const MAX_DEPTH: usize = 32;
 /// Why a tool can't be switched on.
 pub const CANNOT_SEND: &str = "This tool’s definition is over 8 KB or nested more than 32 levels deep, so it can’t be sent to a model or switched on.";
 
@@ -48,8 +48,8 @@ impl Offered {
     }
 }
 
-/// Whether an input schema is nested deeper than [`MAX_DEPTH`].
-pub fn too_deep(schema: &Value) -> bool {
+/// Whether a schema, or a call's arguments, are nested deeper than [`MAX_DEPTH`].
+pub fn too_deep(value: &Value) -> bool {
     fn within(v: &Value, left: usize) -> bool {
         match v {
             Value::Array(a) => left > 0 && a.iter().all(|v| within(v, left - 1)),
@@ -57,7 +57,7 @@ pub fn too_deep(schema: &Value) -> bool {
             _ => true,
         }
     }
-    !within(schema, MAX_DEPTH)
+    !within(value, MAX_DEPTH)
 }
 
 /// The words in a schema as plain text, like the description. Everything the plug-in needs

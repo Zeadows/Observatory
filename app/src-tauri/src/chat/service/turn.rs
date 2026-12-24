@@ -1049,7 +1049,7 @@ impl ChatService {
                     ChatEvent::TurnFinished { .. } => {}
                     ChatEvent::ToolCall { name, arguments } => {
                         energy.inferred = true;
-                        calls.push((name, arguments));
+                        calls.push((name, readable_arguments(arguments)));
                     }
                     _ => {
                         match &event {
@@ -3555,6 +3555,22 @@ pub(super) fn reply_too_long() -> String {
         "The reply was stopped: it passed {} MB of text, more than any real answer.",
         MAX_REPLY_BYTES / (1024 * 1024)
     )
+}
+
+/// A call's arguments as they arrive, or a note in their place when they are nested so deep that
+/// the chat file they are saved in could not be read again.
+fn readable_arguments(args: Value) -> Value {
+    use crate::mcp::offer::{MAX_DEPTH, too_deep};
+    let deep = match &args {
+        // As text they are parsed later; text too deep to parse becomes no arguments.
+        Value::String(text) => serde_json::from_str(text).is_ok_and(|v| too_deep(&v)),
+        other => too_deep(other),
+    };
+    if deep {
+        json!({ "note": format!("arguments left out: nested over {MAX_DEPTH} levels deep, over the limit") })
+    } else {
+        args
+    }
 }
 
 /// A tool call's arguments: an object, or JSON text holding one (else `{}`), as LOCAL.
