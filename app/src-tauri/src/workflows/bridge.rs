@@ -1,9 +1,9 @@
 //! The Workflows page's commands: thin wrappers over [`WorkflowService`], off the main thread.
 //! The page never sends a path. A run's progress goes to the page as `workflow-run` events.
 
+use super::catalogue;
 use super::service::{Start, WorkflowService};
 use super::store::PickKind;
-use super::catalogue;
 use crate::bridge_util::off_main;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
