@@ -264,6 +264,7 @@ pub async fn chat_send(
                 approves_plan: approves_plan.as_deref(),
                 check_only: check_only.unwrap_or(false),
                 knowledge: &knowledge.unwrap_or_default(),
+                quick: None,
             },
             sink(on_event),
         )

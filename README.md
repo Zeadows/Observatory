@@ -257,6 +257,7 @@ also add it to `ORDER` in `bundle.py`, with dependencies before the modules that
 | `crates/observatory-core` | Telemetry: the sampler, readings, history and the GPU loop |
 | `crates/observatory-ollama` | Ollama discovery, streaming chat and unload, using loopback by default |
 | `crates/observatory-chats` | Chat, settings and upload storage in LOCAL's format |
+| `crates/observatory-tray-icon` | No code: switches on Tauri's tray icon (its `Cargo.toml` says why) |
 | `app/src-tauri/src` | The app's Rust core. There is one folder per area (`chat`, `side_chat`, `settings`, `skills`, `dev`, `preview`, `uploads`, `data`, `diag`, `telemetry`). Each has a thin `bridge.rs` for the Tauri commands, and the logic sits beside it with its tests (`service.rs` in most areas) |
 | `app/ui` | The page: `index.html`, `css/`, `js/` (`pages/` for each page, `chat/` and `settings/` for their parts, `dom.js` for the shared DOM helpers) and `tests/` |
 | `docs/architecture/2026-12-09-phase2c-chat-contract.md` | Every command the page calls, with its shapes |

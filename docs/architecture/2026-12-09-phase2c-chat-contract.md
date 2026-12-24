@@ -2111,10 +2111,10 @@ only when changed. Ollama's request body is unchanged.
 | Command | Arguments | Returns | Errors |
 |---|---|---|---|
 | `close_guard_set` | `{ unsaved }` | nothing; also answers a held close | — |
-| `close_guard_close` | — | nothing; closes the main window | the window could not be closed |
+| `close_guard_close` | `{ quit?: boolean }` | nothing; closes the main window. `quit: true` (S18a) ends Observatory even when closing would hide the window in the tray | the window could not be closed |
 
 While `unsaved` is true, a close of the main window is held back and the main window gets the
-`close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
+`close-asked` event (`{ quit: true }` when Quit was chosen, else no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
 
 ## Stage D20: plug-ins, local MCP servers (added 2026-12-24)
@@ -2265,3 +2265,51 @@ sentences. A collection id has the same form as a chat id.
 | a lookup's `suggestedBy` | also `<collection> › <file>` for a passage, or a workspace excerpt's file. |
 | settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
 | `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |
+
+## Stage S18a: quick ask and the tray (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-quick-ask-and-tray.md`.
+
+Granted to the quick ask box only (window `quick`, `capabilities/quick-ask.json`):
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `quick_ask_state` | — | `{ models: [{ name, label }], model: name \| null, error: string \| null, gameMode: { status, serverKept } }`; models on this PC only | settings can't be read |
+| `quick_ask_send` | `{ content, model, day: "YYYY-MM-DD", followUp: chatId \| null, onEvent }` | the `start` event; the rest comes through `onEvent` as for `chat_send` | a model on another computer, the chat of a follow-up is gone, a reply is still being written there, and those of `chat_send` |
+| `quick_ask_stop` | `{ chatId }` | whether a reply was stopped | not a Quick asks chat, or it is gone |
+| `quick_ask_hide` | — | nothing; a running reply goes on | — |
+| `quick_ask_fit` | `{ height }` | nothing; CSS pixels, kept within the screen | — |
+| `quick_ask_open_chat` | `{ chatId }` | nothing; hides the box and opens the chat in the main window | chat not found |
+
+Granted to the main window only:
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `quick_ask_settings` | — | `Quick` | settings can't be read |
+| `quick_ask_set` | `{ on }` | `Quick`. `on: true` again retries a refused shortcut | not saved |
+| `quick_ask_shortcut` | `{ shortcut }` | `Quick`. `""`: no shortcut. An error leaves the old one in place | not allowed, or held by another program |
+| `quick_ask_open` | — | nothing; opens the box | quick ask is off |
+| `tray_status` | — | `Tray` | — |
+| `tray_set` | `{ on }` | `Tray`. `on: true` again retries a missing icon | not saved |
+| `tray_first_close` | `{ answer: "hide" \| "quit" \| "stay" }` | nothing | another answer |
+| `app_quit` | — | nothing; unsaved text is asked about first | — |
+
+- `Quick`: `{ on, shortcut, defaultShortcut, registered, problem, unsupported, note }`. `problem`: why
+  the saved shortcut isn't registered. `unsupported`: why none can be here (Wayland). `note`: a warning
+  about the combination.
+- `Tray`: `{ keepRunning, shown, problem }`.
+
+| Event | To | Payload |
+|---|---|---|
+| `quick-ask-shown` | the box | none; it was opened |
+| `quick-ask-chat` | main | `{ chatId }`; a quick ask was saved there |
+| `quick-ask-open-chat` | main | `{ chatId }` |
+| `tray-explain` | main | none; answer with `tray_first_close` |
+| `settings-changed` | main | none; a setting changed in the tray menu |
+
+| Existing | S18a additions |
+|---|---|
+| settings | `quickAsk: { on, shortcut, chat: { day, id } }`, `tray: { keepRunning, told }`; absent means off. Only the commands above change them. |
+| chat file | `quickAsk: "YYYY-MM-DD"` on a day's Quick asks chat. |
+| user message | `quickAsk: true` on a question that starts fresh. Requests to a model on this PC leave out what came before the last such question. |
+| `message.request` | `historyChoice: { choice: "quick", …, withheld }` when messages were left out for that reason. |

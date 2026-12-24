@@ -589,6 +589,12 @@ pub fn covered_range(chat: &Chat, first_id: &str, last_id: &str) -> Result<(usiz
                 .to_owned(),
         );
     }
+    if first < crate::chat::service::switch::quick_start(messages) {
+        return Err(
+            "Those messages are from before a quick ask, so they are not sent any more and need no summary. Pick later messages."
+                .to_owned(),
+        );
+    }
     if active(chat)
         .iter()
         .any(|a| first <= a.last && a.first <= last)
@@ -706,6 +712,8 @@ pub(crate) fn compact_range(
         .filter_map(|(i, m)| (m.role() == "user").then_some(i))
         .chain(std::iter::once(messages.len()))
         .collect();
+    // S18a: messages before a quick ask are not sent, so there is nothing to shorten there.
+    let from = crate::chat::service::switch::quick_start(messages);
     let keep_from = starts
         .windows(2)
         .rev()
@@ -716,7 +724,11 @@ pub(crate) fn compact_range(
         .flatten();
     let mut range = None;
     let mut chars = 0;
-    for turn in starts.windows(2).take_while(|turn| turn[0] < keep_from) {
+    for turn in starts
+        .windows(2)
+        .skip_while(|turn| turn[0] < from)
+        .take_while(|turn| turn[0] < keep_from)
+    {
         let (first, end) = (turn[0], turn[1]);
         let last = end - 1;
         let blocked = !complete_reply(&messages[last])

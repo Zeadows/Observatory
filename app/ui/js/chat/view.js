@@ -230,6 +230,20 @@ export class LiveReply {
  * row, but only the rows near the view are drawn in full; the others are placeholders of the
  * same height. A row is drawn in full before anything needs its buttons (editing, find).
  */
+/**
+ * S18a: a chat read again because it changed outside the page (a quick ask). `reply` is `chat_get`'s
+ * and `old` the view it replaces, if any: a model picked there but not used yet stays picked.
+ */
+export function viewFrom(makeView, reply, old = null) {
+  const { chat } = reply;
+  chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
+  const view = makeView(chat, reply.versions ?? null);
+  view.setReadOnly(reply.readOnly ?? null); // a chat from a newer version (S1a)
+  view.setVersionsNotice(reply.versionsNotice ?? null); // saved versions set aside (S6a review)
+  view.model = old?.model ?? null;
+  return view;
+}
+
 export class ChatView {
   constructor(chat, handlers, { versions = null } = {}) {
     this.chat = chat;
@@ -437,6 +451,8 @@ export class ChatView {
     actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content ?? '', b)));
     const edit = iconButton('pencil', 'Edit', () => this.startEdit(row));
     actions.append(edit);
+    // S18a: from the quick ask box; requests on this PC start here (compactfmt.js quickStart).
+    if (msg.quickAsk === true) el.append(div('set-help msg-context-note', 'Quick ask · starts fresh'));
     if (msg.content) el.append(bubble);
     el.append(actions);
     Object.assign(row, { el, edit, actions, ver: null, verKey: '' });

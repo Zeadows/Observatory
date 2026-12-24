@@ -1,0 +1,39 @@
+/* S18a: the quick ask box (quick.html). A window of its own without a frame, as tall as its
+   content up to a limit the core sets; past it the answers scroll. Colours and sizes are the
+   app's tokens. */
+
+html[data-view="quick"], html[data-view="quick"] body { height: 100%; margin: 0; overflow: hidden; background: var(--surface); }
+.quick { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
+.quick > * { flex: none; }
+
+.quick-form { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s4) var(--s4) var(--s2); }
+.quick-form textarea { flex: 1; min-width: 0; box-sizing: border-box; padding: 5px 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--text);
+  font: 400 var(--t-lg)/1.5 var(--font); overflow-y: auto; }
+.quick-form textarea::placeholder { color: var(--muted); }
+.quick-form:focus-within { box-shadow: inset 0 -1px 0 var(--accent); }
+.quick-send { justify-content: center; min-width: 5em; }
+
+.quick-note { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: var(--s2) var(--s4); font-size: var(--t-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.quick-note[hidden] { display: none; }
+.quick-note > span { flex: 1; min-width: 0; }
+.quick-note.is-error { color: var(--bad); }
+
+.quick-thread { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(--s4); font-size: var(--msg-size); line-height: var(--lh); }
+.quick-thread[hidden] { display: none; }
+.quick-thread:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A block of its own, so its height is the content's height (js/quickask.js measures it). */
+#quick-exchanges { display: flow-root; }
+.quick-exchange + .quick-exchange { margin-top: var(--s4); padding-top: var(--s4); border-top: 1px solid var(--border); }
+.quick-question { margin: 0 0 var(--s2); font-size: var(--t-sm); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.quick-answer { overflow-wrap: anywhere; }
+.quick-status, .quick-end { margin: var(--s1) 0 0; font-size: var(--t-sm); color: var(--text-2); }
+.quick-status[hidden], .quick-end[hidden] { display: none; }
+/* The box has no preview panel. */
+.quick .md-preview { display: none; }
+
+.quick-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: auto; padding: var(--s2) var(--s4) var(--s3); font-size: var(--t-xs); color: var(--muted); }
+.quick-model { max-width: 15em; min-width: 0; padding: 3px var(--s2); border: 1px solid var(--border-field); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text-2);
+  font: inherit; font-size: var(--t-sm); text-overflow: ellipsis; }
+.quick-keys { flex: 1; min-width: 12em; }
+.quick-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.quick-actions[hidden] { display: none; }

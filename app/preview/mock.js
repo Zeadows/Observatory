@@ -406,6 +406,31 @@
     { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.2e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3 + 25e3) },
   ];
   // S10: the pop-out Monitor's status (monitor_window_*); 'ontop' keeps it on top.
+  // S18a: quick ask and the tray. 'qon' both on; 'qtaken' another program holds the shortcut;
+  // 'wayland' and 'notray' a Linux desktop without them. With 'quick' (the box itself):
+  // 'qsend' ask, 'qmid' halt mid-answer, 'qgame' during a game, 'qoff' Ollama is off.
+  const quick = { on: has('qon') || has('qtaken'), shortcut: 'Ctrl+Alt+Space' };
+  const tray = { keepRunning: has('qon') || has('notray') };
+  const TAKEN = (keys) => `Another program already uses ${keys}. Choose another shortcut, or close that program and try again.`;
+  const quickStatus = () => ({ on: quick.on, shortcut: quick.shortcut, defaultShortcut: 'Ctrl+Alt+Space',
+    registered: quick.on && Boolean(quick.shortcut) && !has('qtaken') && !has('wayland'),
+    problem: quick.on && has('qtaken') ? TAKEN(quick.shortcut) : null,
+    unsupported: has('wayland') ? 'This desktop uses Wayland, which doesn’t let an app register a shortcut that works everywhere. Open quick ask from the tray menu or the command palette instead. On an X11 session the shortcut works.' : null,
+    note: /^Ctrl\+Alt\+[A-Z0-9]$/.test(quick.shortcut) ? `On some keyboards ${quick.shortcut} types a character (Ctrl+Alt is the same as AltGr). If yours does, choose another.` : null });
+  const trayStatus = () => ({ keepRunning: tray.keepRunning, shown: tray.keepRunning && !has('notray'),
+    problem: tray.keepRunning && has('notray') ? 'This desktop shows no tray icons, so closing the window still ends Observatory.' : null });
+  function quickSend(a) {
+    const chat = { id: '0123456789abcdef01234567', title: 'Quick asks, 24 December 2026' };
+    const text = 'Use `git switch -c <name>`. It makes the branch and changes to it.\n\n```bash\ngit switch -c quick-fix\ngit push -u origin quick-fix\n```\n\n- `-c` creates the branch\n- the second line **publishes** it';
+    const send = (ev, ms) => setTimeout(() => a.onEvent.onmessage?.(ev), ms);
+    const start = { type: 'start', chat, userMessage: { role: 'user', content: a.content }, assistantId: 'a'.repeat(16) };
+    send(start, 5);
+    if (has('qgame')) { send({ type: 'game_pause', paused: true }, 20); return start; }
+    const half = has('qmid') ? text.length / 2 : text.length;
+    for (let i = 0; i < half; i += 24) send({ type: 'text_delta', text: text.slice(i, i + 24) }, 30 + i);
+    if (!has('qmid')) send({ type: 'saved', chat, message: { role: 'assistant', content: text } }, 60 + text.length);
+    return start;
+  }
   const popout = { open: has('popout'), alwaysOnTop: has('ontop'), remembered: has('ontop') };
   // S16: the newest reply used two passages ('knowused'); one of their files changed since.
   function KNOWLEDGE_USED() {
@@ -1541,6 +1566,25 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'settings_save': return saveSettings(a.changes);
       case 'close_guard_set': return null;
       case 'close_guard_close': return null;
+      case 'tray_status': return trayStatus();
+      case 'tray_set': tray.keepRunning = Boolean(a.on); return trayStatus();
+      case 'tray_first_close': return null;
+      case 'app_quit': return null;
+      case 'quick_ask_settings': return quickStatus();
+      case 'quick_ask_set': quick.on = Boolean(a.on); return quickStatus();
+      case 'quick_ask_shortcut':
+        if (a.shortcut === 'Ctrl+Alt+T') throw TAKEN(a.shortcut);
+        quick.shortcut = a.shortcut;
+        return quickStatus();
+      case 'quick_ask_open': return null;
+      case 'quick_ask_state': return has('qoff')
+        ? { models: [], model: null, error: 'Ollama isn’t running. Turn Local AI on in Observatory.', gameMode: null }
+        : { models: [{ name: 'qwen3:8b', label: 'qwen3:8b' }, { name: 'gemma3:4b', label: 'gemma3:4b' }], model: 'qwen3:8b', error: null,
+          gameMode: { status: has('qgame') ? 'unloaded' : 'ready', serverKept: false } };
+      case 'quick_ask_send': return quickSend(a);
+      case 'quick_ask_stop': return true;
+      case 'quick_ask_hide': case 'quick_ask_open_chat': return null;
+      case 'quick_ask_fit': document.documentElement.dataset.fit = String(a.height); return null;
       case 'settings_save_model': return saveModel(a.prefs ?? {});
       case 'compatible_server_save': return saveSettings({ compatibleServer: a.config });
       case 'models_details': {
@@ -2148,6 +2192,15 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   // Drives the page like a person would, after it has started.
   function autoplay() {
     const later = (ms, fn) => setTimeout(fn, ms);
+    if (has('quick') && (has('qsend') || has('qmid'))) later(100, () => {
+      document.querySelector('#quick-input').value = 'How do I make a branch and publish it?';
+      document.querySelector('#quick-form').requestSubmit();
+    });
+    if (has('quickcard')) later(700, () => {
+      document.querySelector('#settings-tab-general')?.click();
+      document.querySelector('#quick-ask-card')?.scrollIntoView({ block: 'start' });
+    });
+    if (has('quickcard') && has('explain')) later(900, () => window.__MOCK_EMIT__?.('tray-explain'));
     // S8a: open the setup at a step ('setupat=model'), then press or type what the flags ask.
     const setupAt = FLAGS.find((f) => f.startsWith('setupat='))?.slice('setupat='.length);
     if (setupAt) later(200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: setupAt } })));
@@ -2420,6 +2473,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     event: {
       // S10: the pop-out gets the last reply's speed from the main window ('monitor-speed').
       listen: async (name, fn) => {
+        const before = window.__MOCK_EMIT__;
+        window.__MOCK_EMIT__ = (event, payload = null) => { before?.(event, payload); if (event === name) fn({ payload }); };
         if (name === 'monitor-speed' && FLAGS.includes('popout')) {
           setTimeout(() => fn({ payload: { model: 'qwen3:8b', tokensPerSec: 41.7, live: false, exact: true, at: Date.now() - 90e3 } }), 10);
         }

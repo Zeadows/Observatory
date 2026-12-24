@@ -60,7 +60,9 @@ export function startCloseGuard({ api, listen }) {
   watcher = arm;
   told = false;
   unsavedChanged();
-  return listen(CLOSE_ASKED, async () => {
+  return listen(CLOSE_ASKED, async (event) => {
+    // S18a: Quit asks here too, and then ends Observatory even with the tray setting on.
+    const quit = event?.payload?.quit === true;
     const guard = unsavedGuard(null);
     if (guard) {
       // The core re-holds a close only after the page answers with arm(true). Answer only
@@ -82,6 +84,6 @@ export function startCloseGuard({ api, listen }) {
         return;
       }
     }
-    await Promise.resolve(api.closeWindow()).catch(() => {});
+    await Promise.resolve(api.closeWindow(quit)).catch(() => {});
   });
 }

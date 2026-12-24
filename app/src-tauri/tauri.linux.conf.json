@@ -20,6 +20,7 @@
     },
     "linux": {
       "deb": {
+        "recommends": ["libayatana-appindicator3-1"],
         "section": "utils",
         "priority": "optional"
       },

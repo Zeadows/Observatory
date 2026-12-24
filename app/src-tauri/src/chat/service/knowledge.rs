@@ -114,6 +114,10 @@ impl ChatService {
     /// when the chat has no collections, or for a model on another computer (refused earlier;
     /// checked again here so passages can never follow a change of connection).
     pub(super) fn add_knowledge(&self, run: &mut TurnRun, chat: &Chat, cancel: &CancelToken) {
+        // S18a: a quick ask never searches, even in a chat that has collections.
+        if run.setup.chat_only {
+            return;
+        }
         let ids = chosen(chat);
         if ids.is_empty() || run.setup.destination().remote {
             return;

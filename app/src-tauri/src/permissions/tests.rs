@@ -2851,14 +2851,28 @@ fn every_command_is_registered_declared_and_granted_once() {
         .filter(|l| l.starts_with('"'))
         .map(|l| l.trim_end_matches(',').trim_matches('"').to_owned())
         .collect();
-    let mut granted: Vec<String> = caps["permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|p| p.strip_prefix("allow-"))
-        .map(|p| p.replace('-', "_"))
-        .collect();
+    let grants = |caps: &Value| -> Vec<String> {
+        caps["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|p| p.strip_prefix("allow-"))
+            .map(|p| p.replace('-', "_"))
+            .collect()
+    };
+    let mut granted = grants(&caps);
+    // S18a: the quick ask box's own commands are granted to the box instead of the main window,
+    // so a command in both would be counted twice here.
+    let quick: Value = serde_json::from_str(
+        &fs::read_to_string(base.join("capabilities").join("quick-ask.json")).unwrap(),
+    )
+    .unwrap();
+    granted.extend(
+        grants(&quick)
+            .into_iter()
+            .filter(|c| c.starts_with("quick_ask_")),
+    );
     for l in [&mut registered, &mut declared, &mut granted] {
         l.sort();
     }

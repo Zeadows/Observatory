@@ -28,9 +28,13 @@ const HANDLERS = {
   '↑': [['chat/composer.js', /key === 'ArrowUp'[^\n]*!inputEl\.value[^\n]*editLast\(\)/]],
   'Enter / Shift+Enter': [['chat/find.js', /key === 'Enter'/]],
   'Ctrl+F / /': [['settings/search.js', /key\.toLowerCase\(\) === 'f'/], ['settings/search.js', /key === '\/'/]],
-  // "Esc" appears in three groups: stop a reply, close the find bar, clear the Settings search.
+  // "Esc" appears in several groups: stop a reply, close the find bar, clear the Settings search,
+  // hide the quick ask box.
   // Dialogs and the palette are <dialog> elements, which the browser closes on Esc itself.
+  // S18a: the quick ask box (its keys are tested in quickask.test.js).
+  'Ctrl+N': [['quickaskfmt.js', /ctrlKey[^\n]*toLowerCase\(\) === 'n'/]],
   Esc: [
+    ['quickaskfmt.js', /key === 'Escape'/],
     ['pages/chat.js', /key === 'Escape' && state\.active && ctx\.replyRunning\(\)/],
     ['chat/find.js', /key === 'Escape'/],
     ['settings/search.js', /key === 'Escape'/],

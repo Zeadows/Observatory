@@ -1430,3 +1430,45 @@ fn a_plugin_works_with_your_own_server_on_this_pc() {
     assert!(tool_names(&body).contains(&"mcp__fake__echo".to_owned()));
     assert!(r.svc.get(&r.chat).is_ok());
 }
+
+/// S18a: the quick ask box never offers a plug-in or starts its program: not one waiting for the
+/// next new chat, which goes on waiting, nor one switched on in the Quick asks chat itself.
+#[test]
+fn a_quick_ask_offers_no_plugin() {
+    let r = rig(vec![], &[ECHO], &[]);
+    until_saved(&r.start());
+    let normal = r.fake.chat_bodies().pop().unwrap();
+    assert!(
+        tool_names(&normal).contains(&TOOL.to_owned()),
+        "offered in an ordinary chat"
+    );
+    r.svc.plugins.stop("fake");
+    r.svc.permissions().set_plugin(None, "fake", true);
+
+    let ask = |text: &str| {
+        let (tx, rx) = mpsc::channel();
+        let started = r
+            .svc
+            .quick_ask(
+                text,
+                "qwen3:8b",
+                "2026-12-24",
+                None,
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        until_saved(&rx);
+        wait_until("the reply ended", || !r.svc.any_busy());
+        let body = r.fake.chat_bodies().pop().unwrap();
+        assert!(body.get("tools").is_none(), "{body}");
+        assert_eq!(r.svc.plugins.status("fake")["state"], "stopped");
+        started["chat"]["id"].as_str().unwrap().to_owned()
+    };
+    let chat = ask("One");
+    assert!(r.svc.permissions().plugins_for(Some(&chat)).is_empty());
+    assert_eq!(r.svc.permissions().plugins_for(None), ["fake"]);
+    r.svc.permissions().set_plugin(Some(&chat), "fake", true);
+    assert_eq!(ask("Two"), chat);
+}

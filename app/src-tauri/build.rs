@@ -173,6 +173,23 @@ const COMMANDS: &[&str] = &[
     // Polish C: unsaved text holds a close of the main window.
     "close_guard_set",
     "close_guard_close",
+    // S18a: the tray and Quit, and quick ask's settings.
+    "tray_status",
+    "tray_set",
+    "tray_first_close",
+    "app_quit",
+    "quick_ask_settings",
+    "quick_ask_set",
+    "quick_ask_shortcut",
+    "quick_ask_open",
+    // S18a: for the quick ask box only, through capabilities/quick-ask.json. The main window is
+    // not granted these.
+    "quick_ask_state",
+    "quick_ask_send",
+    "quick_ask_stop",
+    "quick_ask_hide",
+    "quick_ask_fit",
+    "quick_ask_open_chat",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

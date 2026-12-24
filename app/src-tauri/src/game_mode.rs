@@ -2,7 +2,7 @@
 use observatory_chats::{JsonValue, Settings, SettingsStore};
 use observatory_ollama::{CancelToken, ErrorKind, OllamaClient};
 use serde::Serialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, mpsc};
 use std::time::Duration;
 
@@ -16,6 +16,12 @@ const ENTER_SAMPLES: u32 = 10;
 /// How many one-second samples in a row must be clear before Game mode ends, so a loading
 /// screen or a quick switch to another window never ends it.
 const LEAVE_SAMPLES: u32 = 20;
+/// How many readings in a row the quick ask box may hold Game mode on over a game it hides, so a
+/// box left open can't keep every chat waiting.
+const HOLD_SAMPLES: u32 = 300;
+/// The name of a program Windows won't name.
+#[cfg_attr(not(windows), allow(dead_code))]
+const UNNAMED: &str = "a program Windows would not name";
 /// How busy one graphics engine must be, from one process, to count.
 #[cfg_attr(not(windows), allow(dead_code))]
 const HEAVY_GPU_PERCENT: f64 = 75.0;
@@ -130,10 +136,7 @@ pub fn full_screen_trigger(window: &Window<'_>) -> Option<Trigger> {
         return None;
     }
     Some(Trigger {
-        program: window
-            .image
-            .map_or("a program Windows would not name", file_name)
-            .to_owned(),
+        program: window.image.map_or(UNNAMED, file_name).to_owned(),
         reason: Reason::FullScreen,
     })
 }
@@ -157,12 +160,20 @@ pub fn graphics_trigger(uses: &[GpuUse], server_writing: bool) -> Option<Trigger
 pub struct Steady {
     seen: u32,
     clear: u32,
+    /// Readings not counted while the quick ask box hid the game.
+    held: u32,
     on: Option<Trigger>,
 }
 
 impl Steady {
+    /// Whether the last reading saw the game Game mode is on for.
+    fn playing(&self) -> bool {
+        self.on.is_some() && self.clear == 0
+    }
+
     /// Takes one reading and returns what Game mode is on for, if it is on.
     pub fn sample(&mut self, reading: Option<Trigger>) -> Option<&Trigger> {
+        self.held = 0;
         match (self.on.is_some(), reading) {
             (false, Some(trigger)) => {
                 self.seen += 1;
@@ -235,6 +246,8 @@ pub struct GameMode {
     inference: RwLock<()>,
     /// Replies now being written by a compatible server on this PC (see [`Self::serving`]).
     serving: AtomicUsize,
+    /// S18a: the quick ask box has the focus (see [`Self::set_overlay`]).
+    overlay: AtomicBool,
     stop: Mutex<Option<mpsc::Sender<()>>>,
 }
 
@@ -248,6 +261,35 @@ impl Drop for Serving<'_> {
 }
 
 impl GameMode {
+    /// S18a: the quick ask box is in front, so what is behind it can't be read. A game that was
+    /// running still is: Game mode doesn't end, and no model loads, because a question was asked.
+    /// One that had already gone when the box opened goes on being counted out, and so does one
+    /// whose program ended since, or that the box has hidden for [`HOLD_SAMPLES`].
+    pub fn set_overlay(&self, on: bool) {
+        self.overlay.store(on, Ordering::SeqCst);
+    }
+
+    /// One reading, or none counted while the box hides a game from the detector.
+    /// `running`: whether a program of that name still runs.
+    fn judge<'a>(
+        &self,
+        steady: &'a mut Steady,
+        reading: Option<Trigger>,
+        running: impl Fn(&str) -> bool,
+    ) -> Option<&'a Trigger> {
+        if reading.is_none()
+            && self.overlay.load(Ordering::SeqCst)
+            && steady.playing()
+            && steady.held < HOLD_SAMPLES
+            && steady.on.as_ref().is_some_and(|t| running(&t.program))
+        {
+            steady.held += 1;
+            steady.on.as_ref()
+        } else {
+            steady.sample(reading)
+        }
+    }
+
     /// Held while a compatible server on this PC writes a reply. Its program can have any name
     /// (often just `python.exe`), so its own heavy graphics use would look like a game and
     /// pause the very replies causing it.
@@ -425,7 +467,7 @@ impl GameMode {
                         None
                     };
                     let next = match reading {
-                        Some(reading) => match steady.sample(reading) {
+                        Some(reading) => match game.judge(&mut steady, reading, is_running) {
                             Some(_) if previous.active() => previous,
                             Some(trigger) => {
                                 game.set_trigger(trigger);
@@ -494,6 +536,21 @@ impl GameMode {
             );
         }
     }
+}
+
+/// Whether a program with this file name runs. One Windows wouldn't name can't be looked for, so
+/// only [`HOLD_SAMPLES`] limits it.
+fn is_running(program: &str) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    if program == UNNAMED {
+        return true;
+    }
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system
+        .processes()
+        .values()
+        .any(|p| p.name().eq_ignore_ascii_case(program))
 }
 
 #[cfg(windows)]
@@ -814,5 +871,59 @@ mod tests {
             }
         };
         assert!(!game.wait(&cancel, on_pause));
+    }
+
+    /// S18a: asking a quick question over a game neither ends Game mode nor starts it.
+    #[test]
+    fn the_quick_ask_box_over_a_game_does_not_end_game_mode() {
+        let game = GameMode::default();
+        let trigger = || full_screen_trigger(&full_screen(GAME));
+        let mut steady = Steady::default();
+        let runs = |program: &str| program == "owlhunt.exe";
+        game.set_overlay(true);
+        assert_eq!(game.judge(&mut steady, None, runs), None);
+        for _ in 0..ENTER_SAMPLES {
+            game.judge(&mut steady, trigger(), runs);
+        }
+        for _ in 0..LEAVE_SAMPLES * 3 {
+            assert!(game.judge(&mut steady, None, runs).is_some());
+        }
+        // The box closed: the usual count.
+        game.set_overlay(false);
+        for _ in 0..LEAVE_SAMPLES - 1 {
+            assert!(game.judge(&mut steady, None, runs).is_some());
+        }
+        // Opened again after the game was gone: it still ends.
+        game.set_overlay(true);
+        assert_eq!(game.judge(&mut steady, None, runs), None);
+    }
+
+    /// S18a: the box left open doesn't keep Game mode on once the game has ended, nor for ever.
+    #[test]
+    fn the_quick_ask_box_holds_game_mode_only_while_the_game_runs() {
+        let readings_until_off = |runs: bool| {
+            let game = GameMode::default();
+            let mut steady = Steady::default();
+            for _ in 0..ENTER_SAMPLES {
+                game.judge(&mut steady, full_screen_trigger(&full_screen(GAME)), |_| {
+                    true
+                });
+            }
+            game.set_overlay(true);
+            (1..=1000).find(|_| game.judge(&mut steady, None, |_| runs).is_none())
+        };
+        assert_eq!(readings_until_off(false), Some(LEAVE_SAMPLES));
+        assert_eq!(readings_until_off(true), Some(HOLD_SAMPLES + LEAVE_SAMPLES));
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_name() {
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_str().unwrap();
+        // Linux keeps only the first 15 letters of a name, and has no Game mode.
+        #[cfg(windows)]
+        assert!(is_running(&name.to_uppercase()));
+        assert!(!is_running(&format!("no-{name}")));
+        assert!(is_running(UNNAMED));
     }
 }

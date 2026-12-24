@@ -16,6 +16,23 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
+- **S18a quick ask and the tray are built on branch `t3/quick-ask-tray` (2026-12-24, main with the MCP
+  plug-ins merged in), not reviewed or merged yet.** Design, Linux findings and the manual checklist:
+  `docs/architecture/2026-12-24-quick-ask-and-tray.md`; commands: the contract doc, "Stage S18a".
+  - Rust: `quick_ask/` (`shortcut` rules, `mod` keeps the setting and the registration in step,
+    `system` the plugin, `window` the box), `tray/` (`mod` decisions, `bridge` the icon),
+    `chat/service/quick.rs` (the daily chat), `switch::Plan::QuickAsk` (starts fresh). Page:
+    `quick.html`, `quickmain.js`, `quickask.js`, `quicktray.js`, `settings/quickaskcard.js`,
+    `settings/traycard.js`. Tests: `quick_ask/tests.rs`, `tray/tests.rs`,
+    `chat/service/quick_tests.rs`, `app/ui/tests/quickask.test.js`.
+  - Unverified: everything that needs a desktop. No real shortcut was registered, no tray icon or box
+    was shown, and focus, "always on top" and a full-screen game were not tried. The Linux code was
+    only type-checked. The box, cards and dialog were seen in a headless browser with the mock bridge.
+  - Don't add `tray-icon` to the app's own `tauri` dependency: the AppImage would then carry
+    GPL-3.0-only libraries (`crates/observatory-tray-icon/Cargo.toml`). The first Linux build should
+    confirm that the AppImage holds no `libayatana-*`.
+  - Left for later: background jobs (`tray::entries`), "Look at this", starting with Windows, the
+    Wayland shortcut portal.
 - **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
   server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
   the full list of what works and doesn't:

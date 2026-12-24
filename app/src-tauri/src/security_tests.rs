@@ -997,12 +997,15 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
         assert!(!p.contains("shell") && !p.contains("http"), "{p}");
         // S8b: the updater plugin is called from Rust only.
         assert!(
-            !p.starts_with("updater:"),
+            !p.starts_with("updater:") && !p.starts_with("global-shortcut:"),
             "{p} must not be granted to the page"
         );
     }
+    // S18a: what only the quick ask box may call is granted to it and not to the main window
+    // (`the_quick_ask_box_gets_only_its_own_small_capability`).
     let mut want: Vec<String> = declared
         .iter()
+        .filter(|c| !QUICK_ASK_BOX_ONLY.contains(c))
         .map(|c| format!("allow-{}", c.replace('_', "-")))
         .collect();
     want.push("core:event:default".to_owned());
@@ -1059,7 +1062,8 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
 /// to events (never emits), reads telemetry and what Ollama has loaded, logs page errors, and
 /// reads or switches its own "always on top". Every command it is granted is a declared one,
 /// it applies to that window alone, and the main window's capability doesn't name it. There are
-/// exactly these three capability files (S12a added the main window's title bar buttons).
+/// exactly these four capability files (S12a added the main window's title bar buttons, S18a the
+/// quick ask box).
 #[test]
 fn the_pop_out_monitor_gets_only_its_own_small_capability() {
     let build = include_str!("../build.rs");
@@ -1114,7 +1118,8 @@ fn the_pop_out_monitor_gets_only_its_own_small_capability() {
         [
             "default.json",
             "main-window-frame.json",
-            "monitor-window.json"
+            "monitor-window.json",
+            "quick-ask.json"
         ]
     );
     // The window is built in Rust with the worker policy and the app's own page.
@@ -1122,6 +1127,66 @@ fn the_pop_out_monitor_gets_only_its_own_small_capability() {
     assert!(bridge.contains(".on_web_resource_request(crate::worker_csp::apply)"));
     assert!(bridge.contains("WebviewUrl::App(PAGE.into())"));
     assert_eq!(crate::monitor_window::PAGE, "index.html?view=monitor");
+}
+
+/// The commands only the quick ask box may call.
+const QUICK_ASK_BOX_ONLY: [&str; 6] = [
+    "quick_ask_state",
+    "quick_ask_send",
+    "quick_ask_stop",
+    "quick_ask_hide",
+    "quick_ask_fit",
+    "quick_ask_open_chat",
+];
+
+/// S18a: the quick ask box can ask, stop, size, hide and hand over, and nothing else: no other
+/// chat command, no settings, no files, and no window can register a shortcut except through
+/// the main window's checked command.
+#[test]
+fn the_quick_ask_box_gets_only_its_own_small_capability() {
+    let caps: Value = serde_json::from_str(include_str!("../capabilities/quick-ask.json")).unwrap();
+    assert_eq!(
+        caps["windows"],
+        serde_json::json!([crate::quick_ask::window::LABEL])
+    );
+    for key in ["webviews", "remote", "platforms"] {
+        assert!(caps.get(key).is_none(), "{key}");
+    }
+    let mut granted: Vec<&str> = caps["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().expect("plain permission names, no scopes"))
+        .collect();
+    granted.sort_unstable();
+    let mut want: Vec<String> = QUICK_ASK_BOX_ONLY
+        .iter()
+        .chain(&["log_ui_error", "open_external"])
+        .map(|c| format!("allow-{}", c.replace('_', "-")))
+        .chain(["core:event:allow-listen", "core:event:allow-unlisten"].map(str::to_owned))
+        .collect();
+    want.sort();
+    assert_eq!(granted, want);
+    for (name, text) in [
+        ("default", include_str!("../capabilities/default.json")),
+        (
+            "main-window-frame",
+            include_str!("../capabilities/main-window-frame.json"),
+        ),
+        (
+            "monitor-window",
+            include_str!("../capabilities/monitor-window.json"),
+        ),
+        ("quick-ask", include_str!("../capabilities/quick-ask.json")),
+    ] {
+        assert!(!text.contains("global-shortcut:"), "{name}");
+    }
+    // The window is built in Rust with the worker policy and the app's own page.
+    let window = include_str!("quick_ask/window.rs");
+    assert!(window.contains(".on_web_resource_request(crate::worker_csp::apply)"));
+    assert!(window.contains("WebviewUrl::App(PAGE.into())"));
+    // The plugin that registers shortcuts is added in one place, when one is needed.
+    assert!(!include_str!("main.rs").contains("tauri_plugin_global_shortcut::"));
 }
 
 /// Review 07 G2: the shared header fixture (also run by `app/ui/tests/attach.test.js`). A
@@ -1320,6 +1385,10 @@ fn only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows() {
         (
             "monitor-window.json",
             include_str!("../capabilities/monitor-window.json"),
+        ),
+        (
+            "quick-ask.json",
+            include_str!("../capabilities/quick-ask.json"),
         ),
     ] {
         let caps: Value = serde_json::from_str(text).unwrap();
