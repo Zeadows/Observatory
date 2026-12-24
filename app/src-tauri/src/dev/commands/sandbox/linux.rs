@@ -51,7 +51,7 @@ const SHARED_MEMORY: &str = "/dev/shm";
 /// The settings that move a tool's temporary files into the command's own folder.
 const TEMP: &[&str] = &["TMPDIR", "TMP", "TEMP"];
 
-/// Every setting that points a tool's cache into the project's cache folder, with the reason.
+/// Every setting that points a tool's cache into the command's cache folder, with the reason.
 /// Only for tools that stop or complain when their usual place in the home folder can't be
 /// written. The tool makes the folder itself.
 ///
@@ -69,6 +69,11 @@ const CACHES: &[(&str, &str)] = &[
     ("UV_CACHE_DIR", "uv"),
 ];
 
+/// `DOTNET_CLI_HOME` moves NuGet's packages too, and an empty folder would break every offline
+/// build. This points it back at the ones in the home folder (`HOME/.nuget/packages`), readable
+/// and not writable like the other tools' downloads.
+const NUGET: &str = "NUGET_PACKAGES";
+
 /// Set only when the command already has it (the quick Python check). Python runs what it finds
 /// there, so it always goes with the command's temporary files and is never kept.
 const PYCACHE: (&str, &str) = ("PYTHONPYCACHEPREFIX", "pycache");
@@ -79,6 +84,17 @@ const JAVA_PROGRAMS: &[&str] = &["java", "mvn", "gradle"];
 const JAVA_SETTING: &str = "JAVA_TOOL_OPTIONS";
 
 // ---------- preparing ----------
+
+/// What [`prepare`] will be able to turn on, for the warnings shown before a command runs.
+pub fn access() -> super::Access {
+    let level = landlock_abi().ok().map(|abi| abi as i32);
+    super::Access {
+        files: level.is_some(),
+        can_empty: level.is_some_and(|level| level < 3),
+        network: seccomp_supported() && system_call_filter(false).is_some(),
+        services: level.is_none_or(|level| level < SERVICES_LEVEL),
+    }
+}
 
 /// What the child turns on for itself.
 pub struct Enforced {
@@ -160,7 +176,10 @@ pub fn prepare(plan: &Plan, read_only: bool, block_services: bool) -> Result<Set
                     .map_err(|e| e.to_string())
             })
             .map_err(|e| failed(&e))?;
-        writable.push(text(root));
+        // The record has names, not paths: an exported chat shouldn't list my folders. The
+        // project's own path is in the command's record already.
+        writable.push(PROJECT.to_owned());
+        let mut held = vec![root.as_path()];
         for folder in &plan.folders {
             if policy::key(folder) == policy::key(root) {
                 continue;
@@ -172,22 +191,26 @@ pub fn prepare(plan: &Plan, read_only: bool, block_services: bool) -> Result<Set
                     rules = rules
                         .add_rule(PathBeneath::new(&opened.file, inside))
                         .map_err(|e| failed(&e))?;
-                    writable.push(text(folder));
+                    writable.push(label(folder, &plan.folders));
+                    held.push(folder);
                 }
-                Err(reason) => skipped.push(json!({"folder": text(folder), "reason": reason})),
+                Err(reason) => {
+                    skipped.push(json!({"folder": label(folder, &plan.folders), "reason": reason}))
+                }
             }
         }
-        let project = (!plan.syntax_check()).then_some(root.as_path());
-        let run = home::RunFolder::new(project).map_err(|e| {
+        let cache = (!plan.syntax_check()).then(|| home::cache_name(plan.remote, &held));
+        let run = home::RunFolder::new(cache.as_deref()).map_err(|e| {
             format!("Observatory’s folder for commands could not be made, so nothing was run: {e}")
         })?;
-        // Without a project the caches are inside the temporary folder.
-        for path in std::iter::once(&run.temp).chain(project.map(|_| &run.cache)) {
+        // Without kept caches they are inside the temporary folder.
+        let kept = cache.as_ref().map(|_| (&run.cache, "cache"));
+        for (path, name) in std::iter::once((&run.temp, "temp")).chain(kept) {
             let opened = PathFd::new(path).map_err(|e| failed(&e))?;
             rules = rules
                 .add_rule(PathBeneath::new(opened, inside))
                 .map_err(|e| failed(&e))?;
-            own.push(text(path));
+            own.push(name);
         }
         if let Some(memory) = open_if_there(SHARED_MEMORY).map_err(|e| failed(&e))? {
             rules = rules
@@ -242,8 +265,22 @@ pub fn prepare(plan: &Plan, read_only: bool, block_services: bool) -> Result<Set
     })
 }
 
-fn text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+/// The project folder in the record's `writable`; its path is the record's `project`.
+const PROJECT: &str = ".";
+
+/// A workspace folder's name for the record, with the folder it is in when two have the same.
+fn label(folder: &Path, all: &[PathBuf]) -> String {
+    let Some(name) = folder.file_name() else {
+        return folder.to_string_lossy().into_owned();
+    };
+    let same = all.iter().filter(|f| f.file_name() == Some(name)).count();
+    let mut label = PathBuf::from(name);
+    if same > 1
+        && let Some(parent) = folder.parent().and_then(Path::file_name)
+    {
+        label = Path::new(parent).join(name);
+    }
+    label.to_string_lossy().into_owned()
 }
 
 fn open_folder(path: &Path) -> Result<crate::win_fs::Opened, String> {
@@ -277,6 +314,12 @@ fn settings(plan: &Plan, run: &home::RunFolder) -> Vec<(&'static str, OsString)>
             .iter()
             .map(|(name, folder)| (*name, run.cache.join(folder).into_os_string())),
     );
+    let home = plan.env.iter().find(|(name, _)| *name == "HOME");
+    if let Some(packages) = home.map(|(_, home)| Path::new(home).join(".nuget/packages"))
+        && packages.is_dir()
+    {
+        env.push((NUGET, packages.into_os_string()));
+    }
     if has_pycache {
         env.push((PYCACHE.0, run.temp.join(PYCACHE.1).into_os_string()));
     }
@@ -621,23 +664,84 @@ impl Enforced {
     }
 }
 
-/// Observatory's `sandbox` folder: `c/<project>` holds the caches in [`CACHES`], kept between
+/// Observatory's `sandbox` folder: `c/<workspace>` holds the caches in [`CACHES`], kept between
 /// commands, and `t/<n>` the temporary files of one command. The names are short because a Unix
 /// socket's path has to fit in 108 bytes and tools make theirs in the temporary folder.
 ///
-/// Each project has caches of its own. Tools run what is in them, so with one folder for all, a
-/// command in one project could plant something that runs in another's.
+/// Commands share caches only when they may change exactly the same folders ([`cache_name`]).
+/// Tools run what is in them, so with one folder for all, a command in one project could plant
+/// something that runs in another's.
 ///
-/// A command may change what is in its project's `c/<project>` and in its own `t/<n>`, never
+/// A command may change what is in its own `c/<workspace>` and in its own `t/<n>`, never
 /// those folders themselves. Nothing here follows a path below them.
 pub mod home {
     use super::{AsRawFd, OsStrExt, Path, PathBuf, io};
     use crate::data::backup::sha256_hex;
     use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
     static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+    /// How many commands have a folder now, and whether the caches go once there are none.
+    #[derive(Default)]
+    struct InUse {
+        commands: u32,
+        clear: bool,
+    }
+    static IN_USE: Mutex<InUse> = Mutex::new(InUse {
+        commands: 0,
+        clear: false,
+    });
+
+    fn in_use() -> MutexGuard<'static, InUse> {
+        IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cache folder for commands that may change exactly `folders`. A model on another
+    /// computer never shares one with commands from this PC: its changes to a project end the
+    /// project's trust, and a cache would carry them past that.
+    pub fn cache_name(remote: bool, folders: &[&Path]) -> String {
+        let mut folders: Vec<_> = folders.iter().map(|f| f.as_os_str().as_bytes()).collect();
+        folders.sort_unstable();
+        folders.dedup();
+        let mut key = vec![u8::from(remote)];
+        for folder in folders {
+            key.extend_from_slice(folder);
+            key.push(0); // never part of a path
+        }
+        sha256_hex(&key)[..32].to_owned()
+    }
+
+    /// See `sandbox::clear_caches`.
+    pub fn clear_caches() -> io::Result<bool> {
+        let mut state = in_use();
+        if state.commands > 0 {
+            state.clear = true;
+            return Ok(false);
+        }
+        let aside = move_aside(&get()?, "c")?;
+        drop(state);
+        aside.iter().for_each(|folder| remove(folder));
+        Ok(true)
+    }
+
+    /// Moves a folder of ours to a name of its own, so what follows gets a fresh one at once.
+    fn move_aside(home: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+        let from = home.join(name);
+        if from.symlink_metadata().is_err() {
+            return Ok(None);
+        }
+        // One that can't be removed doesn't stop the next.
+        let to = old_names(home)
+            .find(|p| p.symlink_metadata().is_err())
+            .ok_or_else(|| io::Error::other("too many old folders are left"))?;
+        fs::rename(from, &to).map(|()| Some(to))
+    }
+
+    fn old_names(home: &Path) -> impl Iterator<Item = PathBuf> {
+        (0..1000).map(move |n| home.join(format!("old{n}")))
+    }
 
     pub fn start(home: PathBuf) {
         if home.is_dir() {
@@ -649,13 +753,8 @@ pub mod home {
     /// Removes the temporary folders an earlier run left. They are moved aside first, so a
     /// command that starts right away gets fresh ones; only the slow part is left for later.
     pub fn clear(home: &Path) -> std::thread::JoinHandle<()> {
-        // A name of its own each time: one that can't be removed doesn't stop the next.
-        let aside = |n: u32| home.join(format!("old{n}"));
-        if let Some(free) = (0..1000).map(aside).find(|p| p.symlink_metadata().is_err()) {
-            let _ = fs::rename(home.join("t"), free);
-        }
-        let old: Vec<_> = (0..1000)
-            .map(aside)
+        let _ = move_aside(home, "t");
+        let old: Vec<_> = old_names(home)
             .filter(|p| p.symlink_metadata().is_ok())
             .collect();
         std::thread::spawn(move || old.iter().for_each(|folder| remove(folder)))
@@ -717,10 +816,10 @@ pub mod home {
     }
 
     impl RunFolder {
-        /// `project` is the workspace folder whose caches the command gets. Without one its
-        /// caches are temporary too.
-        pub fn new(project: Option<&Path>) -> io::Result<Self> {
+        /// `cache` is the [`cache_name`] of its caches. Without one they are temporary too.
+        pub fn new(cache: Option<&str>) -> io::Result<Self> {
             let home = get()?;
+            let mut state = in_use();
             let all = home.join("t");
             make(&all)?;
             for n in 1..10_000 {
@@ -728,16 +827,16 @@ pub mod home {
                 // Not `recursive`: a folder that is there belongs to another command.
                 match DirBuilder::new().mode(0o700).create(&temp) {
                     Ok(()) => {
-                        let mut run = Self {
-                            cache: temp.join("cache"),
-                            temp,
+                        let cache = match cache {
+                            Some(name) => home.join("c").join(name),
+                            None => temp.join("cache"),
                         };
-                        if let Some(project) = project {
-                            let name = sha256_hex(project.as_os_str().as_bytes());
-                            run.cache = home.join("c").join(&name[..32]);
+                        if let Err(e) = make(&cache) {
+                            let _ = fs::remove_dir(&temp);
+                            return Err(e);
                         }
-                        make(&run.cache)?;
-                        return Ok(run);
+                        state.commands += 1;
+                        return Ok(Self { temp, cache });
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(e),
@@ -751,6 +850,13 @@ pub mod home {
         fn drop(&mut self) {
             // What can't be removed goes at the next start.
             remove(&self.temp);
+            let mut state = in_use();
+            state.commands -= 1;
+            if state.commands == 0 && std::mem::take(&mut state.clear) {
+                let aside = get().and_then(|home| move_aside(&home, "c"));
+                drop(state);
+                aside.ok().flatten().iter().for_each(|old| remove(old));
+            }
         }
     }
 }

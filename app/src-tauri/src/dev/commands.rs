@@ -329,6 +329,9 @@ pub struct Plan {
     /// The workspace folders the command may change where the system can hold it to them
     /// (`sandbox.rs`). Always read with `place.root`, which it starts in.
     folders: Vec<PathBuf>,
+    /// Asked for by a model on another computer.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    remote: bool,
     env: Vec<(&'static str, OsString)>,
 }
 
@@ -379,6 +382,7 @@ impl Plan {
             args: args_list,
             place,
             folders: folders.iter().map(PathBuf::from).collect(),
+            remote: false,
             env,
         };
         safety::validate(&plan)?;
@@ -387,7 +391,9 @@ impl Plan {
 
     /// The same command, held to the workspace as it is now: a folder that left while the
     /// command waited for an answer is no longer one it may change.
-    pub fn within(mut self, folders: &[String]) -> Self {
+    /// `remote`: a model on another computer asked for it.
+    pub fn within(mut self, folders: &[String], remote: bool) -> Self {
+        self.remote = remote;
         self.folders = folders.iter().map(PathBuf::from).collect();
         self
     }

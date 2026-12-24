@@ -391,7 +391,15 @@ fn run_inner(
     let truncated = stdout.total > stdout_cap || stderr.total > stderr_cap;
     let stdout = stdout.text(stdout_cap);
     let stderr = stderr.text(stderr_cap);
-    let model = model_output(code, status, error.as_deref(), &stdout, &stderr, truncated);
+    let mut model = model_output(code, status, error.as_deref(), &stdout, &stderr, truncated);
+    if status == "exited"
+        && code != Some(0)
+        && let Some(sandbox) = &mut sandbox
+        && let Some(hint) = sandbox::failure_hint(sandbox)
+    {
+        sandbox["hint"] = json!(hint);
+        model.push_str(&format!("\n{hint}"));
+    }
     let mut details = plan.details();
     details["status"] = json!(status);
     details["launched"] = json!(launched);

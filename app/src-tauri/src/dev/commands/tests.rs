@@ -29,6 +29,7 @@ fn plan(dir: &Temp, fixture: &str) -> Plan {
             .map(str::to_owned)
             .to_vec(),
         folders: vec![root.clone()],
+        remote: false,
         place: Allowed {
             abs: root.clone(),
             root,

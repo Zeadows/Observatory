@@ -310,7 +310,7 @@ impl ChatService {
                 .map(|s| crate::permissions::mode::change_generation(&s));
             let (fresh, workspace_now) = decide(Some(&plan));
             verdict = fresh;
-            let plan = plan.within(&workspace_now);
+            let plan = plan.within(&workspace_now, destination.remote);
             if answer == Some("once") && decided_at != answered_at {
                 answer = Some("revoked");
                 verdict.decision = Decision::Deny;

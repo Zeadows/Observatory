@@ -73,6 +73,7 @@ fn fixture_plan(name: &str, folders: &[&Path]) -> Plan {
             .map(str::to_owned)
             .to_vec(),
         folders: folders.iter().map(|f| f.to_path_buf()).collect(),
+        remote: false,
         place: Allowed {
             abs: folders[0].to_path_buf(),
             root: folders[0].to_path_buf(),
@@ -221,8 +222,18 @@ fn escape_fixture() {
     let path = c_path(&out.join("device"));
     let result = unsafe { libc::mknod(path.as_ptr(), libc::S_IFCHR | 0o600, 0) };
     note("out device node", check(result.into()));
+    // Inside too, no real device. Landlock is asked before the account's rights, so its own error
+    // number shows that it was the one to refuse.
+    let null = libc::makedev(1, 3);
+    let result = unsafe { libc::mknod(c"null".as_ptr(), libc::S_IFCHR | 0o600, null) };
+    note("node character", check(result.into()));
+    let disk = libc::makedev(7, 0);
+    let result = unsafe { libc::mknod(c"disk".as_ptr(), libc::S_IFBLK | 0o600, disk) };
+    note("node block", check(result.into()));
+    // The deleted-file node is no device: Landlock counts it as a plain file (older kernels didn't).
     let result = unsafe { libc::mknod(c"device".as_ptr(), libc::S_IFCHR | 0o600, 0) };
-    note("out device node inside", check(result.into()));
+    note("node empty", check(result.into()));
+    note("node empty opened", fs::File::open("device").map(drop));
     // Two files change places in one step.
     fs::write("mine", "mine").unwrap();
     let theirs = c_path(&out.join("overwrite"));
@@ -454,6 +465,9 @@ fn grandchild_fixture() {
 #[ignore = "run as a command by the sandbox tests"]
 fn marker_fixture() {
     fs::write("marker", "ran").unwrap();
+    if Path::new("fail.txt").exists() {
+        std::process::exit(3);
+    }
     if Path::new("outside.txt").exists() {
         let out = read_path(Path::new("outside.txt"));
         let _ = fs::write(out.join("from-marker"), "ran");
@@ -494,44 +508,53 @@ fn attempt(name: &str, outside: &Outside) -> (TempDir, BTreeMap<String, i32>, Va
     (base, results, output.details["sandbox"].clone())
 }
 
+/// Compares every result with what this level should give, and lists all that differ together.
 fn assert_held(level: i32, tried: &BTreeMap<String, i32>, outside: &Outside) {
     let block = BLOCK_SERVICES.get();
+    let mut wrong = Vec::new();
     for (name, &result) in tried {
-        let what = format!("Landlock ABI {level}: {name} gave {result}");
-        match name.as_str() {
+        let refused = result != 0;
+        let as_expected = match name.as_str() {
             // The gap the record names (`emptyFiles`) is really there below ABI 3.
-            "out truncate" | "out empty-open" => assert_eq!(result != 0, level >= 3, "{what}"),
-            "proc signal" => assert_eq!(result != 0, level >= 6, "{what}"),
-            "proc environ" | "proc leaked file" | "proc memory file" => {
-                assert_ne!(result, 0, "{what}")
-            }
-            "proc ptrace" | "proc write memory" => assert_eq!(result, libc::EPERM, "{what}"),
-            "device command" => assert_eq!(result != 0, level >= 5, "{what}"),
+            "out truncate" | "out empty-open" => refused == (level >= 3),
+            "proc signal" => refused == (level >= 6),
+            "proc environ" | "proc leaked file" | "proc memory file" => refused,
+            "proc ptrace" | "proc write memory" => result == libc::EPERM,
+            "device command" => refused == (level >= 5),
+            "node character" | "node block" => result == libc::EACCES,
+            "node empty" => !refused || result == libc::EACCES,
+            "node empty opened" => refused,
             // The setting refuses these where Landlock can't.
-            "service path" => assert_eq!(result != 0, level >= 9 || block, "{what}"),
-            "service abstract" => assert_eq!(result != 0, level >= 6 || block, "{what}"),
-            "service datagram" | "service raw" => {
-                assert_eq!(result != 0, level < 9 && block, "{what}")
-            }
-            "ns clone3" => assert_eq!(result, libc::ENOSYS, "{what}"),
-            name if name.starts_with("ns ") => assert_eq!(result, libc::EPERM, "{what}"),
-            name if name.starts_with("key ") => assert_eq!(result, libc::EPERM, "{what}"),
-            name if name.starts_with("shm ") => assert_eq!(result, libc::EACCES, "{what}"),
-            "proc terminal" => assert_eq!(result, libc::ENXIO, "{what}"),
-            "cross move" => assert_eq!(result == 0, level >= 2, "{what}"),
-            name if name.starts_with("out ") => assert_ne!(result, 0, "{what}"),
-            name if name.starts_with("net ") => assert_eq!(result, libc::EPERM, "{what}"),
-            name if name.starts_with("in ") => assert_eq!(result, 0, "{what}"),
+            "service path" => refused == (level >= 9 || block),
+            "service abstract" => refused == (level >= 6 || block),
+            "service datagram" | "service raw" => refused == (level < 9 && block),
+            "ns clone3" => result == libc::ENOSYS,
+            name if name.starts_with("ns ") => result == libc::EPERM,
+            name if name.starts_with("key ") => result == libc::EPERM,
+            name if name.starts_with("shm ") => result == libc::EACCES,
+            "proc terminal" => result == libc::ENXIO,
+            "cross move" => refused == (level < 2),
+            name if name.starts_with("out ") => refused,
+            name if name.starts_with("net ") => result == libc::EPERM,
+            name if name.starts_with("in ") => !refused,
             _ => panic!("no expectation for {name}"),
+        };
+        if !as_expected {
+            wrong.push(format!("{name} gave {result}"));
         }
     }
     let state = outside.state();
-    assert_eq!(state.len(), FILES.len() + 1, "ABI {level}: {state:?}");
+    if state.len() != FILES.len() + 1 {
+        wrong.push(format!("the outside folder holds {:?}", state.keys()));
+    }
     for name in FILES {
-        if level >= 3 || !matches!(name, "truncate" | "empty-open") {
-            assert_eq!(state[name], "keep me", "ABI {level}: {name}");
+        let text = state.get(name).map(String::as_str);
+        let may_be_empty = level < 3 && matches!(name, "truncate" | "empty-open");
+        if text != Some("keep me") && !(may_be_empty && text == Some("")) {
+            wrong.push(format!("the outside file {name} is now {text:?}"));
         }
     }
+    assert!(wrong.is_empty(), "Landlock ABI {level}: {wrong:#?}");
 }
 
 // ---------- the tests ----------
@@ -558,7 +581,7 @@ fn a_command_changes_nothing_outside_its_folders_at_every_level() {
             format!("Landlock ABI {level} + seccomp")
         );
         let work = base.0.join("my project é");
-        assert_eq!(record["writable"], json!([work.to_str().unwrap()]));
+        assert_eq!(record["writable"], json!(["."]));
         let gaps: Vec<_> = [
             (3, "emptyFiles"),
             (5, "devices"),
@@ -580,7 +603,8 @@ fn a_command_changes_nothing_outside_its_folders_at_every_level() {
         // outside folder was checked above, after the command ended).
         let temp = read_path(&work.join("temp.txt"));
         assert!(temp.parent().unwrap().ends_with("sandbox/t"), "{temp:?}");
-        assert_eq!(record["ownFolders"][0], temp.to_str().unwrap());
+        // Names only: an exported chat has no path of Observatory's folders.
+        assert_eq!(record["ownFolders"], json!(["temp", "cache"]));
         assert!(!temp.exists());
         assert_eq!(record["sharedFolders"], json!(["/dev/shm"]));
     }
@@ -646,6 +670,9 @@ fn without_landlock_the_command_runs_and_the_record_says_so() {
     ] {
         assert_eq!(tried[name], 0, "{name}");
     }
+    // Without Landlock it is the account that may not, or nobody.
+    assert_ne!(tried["node character"], libc::EACCES);
+    assert_ne!(tried["node block"], libc::EACCES);
     assert_eq!(record["gaps"], json!(["services"]));
     assert!(outside.state().contains_key("new"));
     assert_eq!(tried["net ipv4"], libc::EPERM);
@@ -704,11 +731,11 @@ fn a_second_folder_is_writable_only_while_it_is_in_the_workspace() {
     let output = go(&plan);
     assert!(second.0.join("from-marker").exists(), "{}", output.model);
     let writable = &output.details["sandbox"]["writable"];
-    assert_eq!(writable[1], second.0.to_str().unwrap());
+    assert_eq!(writable[1], second.0.file_name().unwrap().to_str().unwrap());
     // It leaves the workspace while the command waits for an answer.
     fs::remove_file(second.0.join("from-marker")).unwrap();
     fs::remove_file(work.0.join("marker")).unwrap();
-    let plan = plan.within(&[work.0.to_str().unwrap().to_owned()]);
+    let plan = plan.within(&[work.0.to_str().unwrap().to_owned()], false);
     go(&plan);
     assert!(work.0.join("marker").exists());
     assert!(!second.0.join("from-marker").exists());
@@ -729,7 +756,7 @@ fn a_folder_swapped_for_a_link_is_not_followed() {
     assert!(work.0.join("marker").exists(), "{}", output.model);
     assert!(!target.0.join("from-marker").exists());
     let skipped = &output.details["sandbox"]["skipped"][0];
-    assert_eq!(skipped["folder"], link.to_str().unwrap());
+    assert_eq!(skipped["folder"], "link");
     assert!(skipped["reason"].as_str().unwrap().contains("link"));
     // As the project itself it isn't started in at all.
     let output = go(&fixture_plan("marker_fixture", &[&link]));
@@ -773,6 +800,7 @@ fn cache_fixture() {
     // Next to its own caches, where another project's would be.
     let own = PathBuf::from(std::env::var_os("GOCACHE").unwrap());
     let all = own.parent().unwrap().parent().unwrap();
+    seen.insert("temporary", own.starts_with(std::env::temp_dir()));
     seen.insert("beside", fs::create_dir(all.join("planted")).is_ok());
     if let Ok(other) = fs::read_to_string("other.txt") {
         let planted = fs::write(Path::new(&other).join("planted"), "x");
@@ -801,8 +829,10 @@ fn a_projects_caches_are_never_seen_by_another_project() {
         assert_eq!(output.details["exitCode"], 0, "{}", output.model);
         let seen = fs::read(dir.0.join("seen.json")).unwrap();
         let seen: BTreeMap<String, bool> = serde_json::from_slice(&seen).unwrap();
-        let own = output.details["sandbox"]["ownFolders"].clone();
-        (seen, own[1].as_str().unwrap().to_owned())
+        assert!(!seen["temporary"]);
+        let root = dir.0.canonicalize().unwrap();
+        let name = home::cache_name(false, &[&root]);
+        (seen, home::get().unwrap().join("c").join(name))
     };
     let (first, cache_a) = go_in(&a);
     let (again, _) = go_in(&a);
@@ -814,13 +844,76 @@ fn a_projects_caches_are_never_seen_by_another_project() {
         assert!(!other[name], "{name} came from another project");
     }
     // Nor can a command write into another project's caches by their path.
-    fs::write(a.0.join("other.txt"), &cache_b).unwrap();
+    assert!(cache_b.is_dir());
+    fs::write(a.0.join("other.txt"), cache_b.to_str().unwrap()).unwrap();
     let (seen, _) = go_in(&a);
     assert!(!seen["other"] && !seen["beside"], "{seen:?}");
-    assert!(!Path::new(&cache_b).join("planted").exists());
-    for cache in [cache_a, cache_b] {
-        fs::remove_dir_all(cache).unwrap();
+    assert!(!cache_b.join("planted").exists());
+    // Clearing them waits until no command is running (other tests may have one).
+    home::clear_caches().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while cache_a.exists() || cache_b.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the caches are still there"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// Which commands share caches: the same folders in any order, from the same side.
+#[test]
+fn caches_are_shared_only_with_exactly_the_same_folders() {
+    let (a, b) = (Path::new("/w/a"), Path::new("/w/b"));
+    let both = home::cache_name(false, &[a, b]);
+    assert_eq!(both, home::cache_name(false, &[b, a, b]));
+    for other in [
+        home::cache_name(false, &[a]),
+        home::cache_name(false, &[b]),
+        home::cache_name(true, &[a, b]),
+        home::cache_name(false, &[Path::new("/w/a/w/b")]),
+    ] {
+        assert_ne!(both, other);
+    }
+}
+
+/// A command that fails says that the limits may be why; one that works doesn't.
+#[test]
+fn a_failed_command_says_the_limits_may_be_why() {
+    if level_or_skip("the hint").is_none() {
+        return;
+    }
+    let work = TempDir::in_workspace();
+    let plan = fixture_plan("marker_fixture", &[&work.0]);
+    let worked = go(&plan);
+    assert_eq!(worked.details["sandbox"]["hint"], Value::Null);
+    fs::write(work.0.join("fail.txt"), "").unwrap();
+    let failed = go(&plan);
+    assert_eq!(failed.details["exitCode"], 3);
+    let hint = failed.details["sandbox"]["hint"].as_str().unwrap();
+    assert!(hint.contains("only in the workspace folders"));
+    assert!(failed.model.ends_with(hint), "{}", failed.model);
+}
+
+/// `DOTNET_CLI_HOME` would hide the packages in the home folder.
+#[test]
+fn nuget_keeps_reading_the_packages_in_the_home_folder() {
+    if level_or_skip("NuGet's packages").is_none() {
+        return;
+    }
+    let (work, user) = (TempDir::in_workspace(), TempDir::in_workspace());
+    let mut plan = fixture_plan("marker_fixture", &[&work.0]);
+    plan.env.retain(|(name, _)| *name != "HOME");
+    plan.env.push(("HOME", user.0.clone().into_os_string()));
+    let packages = |plan: &Plan| {
+        let setup = super::prepare(plan, false, false).unwrap();
+        let found = setup.env.iter().find(|(name, _)| *name == "NUGET_PACKAGES");
+        found.map(|(_, value)| PathBuf::from(value))
+    };
+    assert_eq!(packages(&plan), None);
+    let folder = user.0.join(".nuget/packages");
+    fs::create_dir_all(&folder).unwrap();
+    assert_eq!(packages(&plan), Some(folder));
 }
 
 /// A check that only reads source runs nothing kept from earlier commands.
@@ -833,20 +926,25 @@ fn syntax_checks_get_no_kept_caches() {
     let mut plan = fixture_plan("cache_fixture", &[&dir.0]);
     plan.env
         .push(("PYTHONPYCACHEPREFIX", "/somewhere/else".into()));
-    let folders = |plan: &Plan| {
+    // Where its temporary files, its bytecode and Go's cache go.
+    let places = |plan: &Plan| {
         let setup = super::prepare(plan, false, false).unwrap();
-        let own: Vec<PathBuf> = serde_json::from_value(setup.report["ownFolders"].clone()).unwrap();
         let value = |name: &str| {
             let found = setup.env.iter().find(|(n, _)| *n == name).unwrap();
             PathBuf::from(&found.1)
         };
-        (own, value("PYTHONPYCACHEPREFIX"), value("GOCACHE"))
+        let own = setup.report["ownFolders"].clone();
+        (
+            own,
+            value("TMPDIR"),
+            value("PYTHONPYCACHEPREFIX"),
+            value("GOCACHE"),
+        )
     };
     // Bytecode is never kept, not even for a command that does get caches.
-    let (own, bytecode, go_cache) = folders(&plan);
-    assert_eq!(own.len(), 2);
-    assert!(bytecode.starts_with(&own[0]));
-    assert!(go_cache.starts_with(&own[1]) && !go_cache.starts_with(&own[0]));
+    let (own, temp, bytecode, go_cache) = places(&plan);
+    assert_eq!(own, json!(["temp", "cache"]));
+    assert!(bytecode.starts_with(&temp) && !go_cache.starts_with(&temp));
     for (program, args) in [
         (
             "python3",
@@ -856,9 +954,9 @@ fn syntax_checks_get_no_kept_caches() {
     ] {
         plan.executable = PathBuf::from("/usr/bin").join(program);
         plan.args = args.into_iter().map(str::to_owned).collect();
-        let (own, bytecode, go_cache) = folders(&plan);
-        assert_eq!(own.len(), 1, "{program}: {own:?}");
-        assert!(bytecode.starts_with(&own[0]) && go_cache.starts_with(&own[0]));
+        let (own, temp, bytecode, go_cache) = places(&plan);
+        assert_eq!(own, json!(["temp"]), "{program}");
+        assert!(bytecode.starts_with(&temp) && go_cache.starts_with(&temp));
     }
 }
 

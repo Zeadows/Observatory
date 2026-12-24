@@ -278,9 +278,10 @@ fn git_works() {
     assert!(stdout(&diff).contains("+two"), "{}", diff.model);
 }
 
-/// Observatory's own Git calls may change nothing at all.
+/// Observatory's own Git calls may change nothing at all. A stand-in for Git tries to.
 #[test]
 fn read_only_git_gets_no_folder() {
+    use std::os::unix::fs::PermissionsExt;
     if level_or_skip("read-only git").is_none() {
         return;
     }
@@ -298,6 +299,24 @@ fn read_only_git_gets_no_folder() {
     assert_eq!(record["writesLimited"], true);
     assert_eq!(record["writable"], json!([]));
     assert_eq!(record["redirected"], json!([]));
+
+    let programs = TempDir::in_workspace();
+    let fake = programs.0.join("git");
+    let script = "#!/bin/sh\nfor f in new file.txt /dev/shm/observatory-git \"$0\"; do\n  if (echo x >> \"$f\") 2>/dev/null; then echo \"changed $f\"; else echo held; fi\ndone\necho x > /dev/null && echo device\n";
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut plan = Plan::prepare(&folders, &call).unwrap();
+    plan.target = fake.canonicalize().unwrap();
+    plan.executable = fake;
+    let output = run_readonly_git(&plan, &limits(None), &CancelToken::new());
+    assert_eq!(
+        stdout(&output).trim(),
+        "held\nheld\nheld\nheld\ndevice",
+        "{}",
+        output.model
+    );
+    assert!(!dir.0.join("new").exists());
+    assert_eq!(fs::read_to_string(dir.0.join("file.txt")).unwrap(), "one\n");
 }
 
 #[test]
@@ -340,4 +359,37 @@ fn go_works() {
     )
     .unwrap();
     tool(&dir.0, "go", &["test"]);
+}
+
+/// Only with local connections allowed: .NET's build programs talk to each other that way.
+#[test]
+fn dotnet_builds_offline() {
+    if level_or_skip("dotnet").is_none() {
+        return;
+    }
+    let dir = TempDir::in_workspace();
+    let Some(version) = tool(&dir.0, "dotnet", &["--version"]) else {
+        return;
+    };
+    let major = stdout(&version)
+        .trim()
+        .split('.')
+        .next()
+        .unwrap()
+        .to_owned();
+    fs::write(
+        dir.0.join("tiny.csproj"),
+        format!(
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net{major}.0</TargetFramework></PropertyGroup></Project>\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("Program.cs"),
+        "System.Console.WriteLine(6 * 7);\n",
+    )
+    .unwrap();
+    tool(&dir.0, "dotnet", &["build"]);
+    let built = dir.0.join(format!("bin/Debug/net{major}.0/tiny.dll"));
+    assert!(built.is_file());
 }
