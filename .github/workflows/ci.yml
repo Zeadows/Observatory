@@ -200,12 +200,15 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
 
       # The same tests again with their output, which cargo hides above: the kernel's Landlock
-      # level and which tools ran. No test matching the name is a failure too.
+      # level and which tools ran. It also fails when the main escape test
+      # is gone or has another name.
       - name: Sandbox tests (with what ran and what was skipped)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          cargo test -p observatory-app --locked commands::sandbox -- --list | grep -c ': test$'
+          cargo test -p observatory-app --locked commands::sandbox -- --list > "$RUNNER_TEMP/sandbox-tests.txt"
+          grep -c ': test$' "$RUNNER_TEMP/sandbox-tests.txt"
+          grep -qx 'dev::commands::sandbox::tests::a_command_changes_nothing_outside_its_folders_at_every_level: test' "$RUNNER_TEMP/sandbox-tests.txt"
           cargo test -p observatory-app --locked commands::sandbox -- --nocapture --test-threads=1
 
       - name: Build the .deb and .AppImage (unsigned)
