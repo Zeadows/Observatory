@@ -122,15 +122,18 @@ try is listed in `docs/architecture/2026-12-24-quick-ask-and-tray.md`. Both are 
   starts fresh, so earlier ones in that chat aren't sent with it; "What was sent" says so.
 - It is Chat Only and uses models on this PC only: no files, commands, plug-ins, skills or knowledge.
 - **The shortcut** can be changed or removed. If another program holds it, Settings says so and keeps
-  the old one. Combinations Windows or Observatory use are refused. On Linux it works on X11; Wayland
+  the old one. Combinations that Windows, Observatory or
+  many programs use (such as Ctrl+Shift+C) are refused. On Linux it works on X11; Wayland
   allows no such shortcut, so there the box opens from the tray or the command palette.
-- During a game the question is saved and waits, as in any chat. Nothing is loaded.
+- During a game the question is saved and waits, as in any chat. Nothing is loaded, and the box goes
+  away when I return to the game.
 - **Keep running in the tray when I close the window** (Settings › General). The first time, the
   window says where it goes and how to quit. The icon's menu has Open Observatory, Quick ask, what is
   loaded, Game mode (Windows) and Quit.
 - **File › Quit** ends Observatory and everything it started, in either mode, and asks about unsaved
   text first.
-- On Linux the icon needs a desktop that shows tray icons and the library
+- If the system has no tray icon for Observatory, closing the window ends it as before, so it is
+  never left running with no way back. On Linux the icon needs a desktop that shows tray icons and the library
   `libayatana-appindicator3`. Without them closing the window ends Observatory, and Settings says why.
 
 ### Chat branches and replay

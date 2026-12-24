@@ -47,7 +47,8 @@ content, up to 62 % of the screen's height.
 
 - Enter sends, Shift+Enter makes a new line, Ctrl+N starts a new question.
 - Esc hides it, always. A running reply goes on and is there when the box opens again.
-- Losing the focus hides it, except while a reply is running.
+- Losing the focus hides it, except while a reply is running. During a game it hides even then: the
+  question waits, and the box must not wait on top of the game.
 - It appears only when asked for. A reply that finishes never shows it.
 - It is destroyed when quick ask is turned off and when Observatory ends.
 
@@ -56,7 +57,8 @@ content, up to 62 % of the screen's height.
 Ctrl+Alt+Space by default, changeable, with "No shortcut" as a choice. The value is read and
 checked in Rust (`quick_ask/shortcut.rs`), so the page can't take Enter or Ctrl+C away from every
 other program: it needs two of Ctrl, Alt and Shift, or a function key with Ctrl or Alt. The Windows
-key, Alt+Space, Alt+F4 and Observatory's own shortcuts are refused.
+key, Alt+Space, Alt+F4, Observatory's own shortcuts and very common ones (Ctrl+Shift+C, V and T,
+Ctrl+F4, selecting with Ctrl+Shift and the arrows) are refused.
 
 - A new shortcut is registered before the old one is released, so a refusal changes nothing.
 - When another program holds it, Settings says so. At start the setting is kept, the page says so
@@ -69,7 +71,8 @@ key, Alt+Space, Alt+F4 and Observatory's own shortcuts are refused.
 Game mode treats it as any chat: the question is saved and waits, and the box says that the model
 waits for the game. Nothing is loaded into graphics memory, and Stop works. The box over a
 full-screen game would look like the end of the game to the detector, so while the box has the focus
-a game that was running counts as still running.
+a game that was running counts as still running. That ends when no program of that name runs any
+more, or after five minutes, so a box left open can't keep every chat waiting.
 
 The shortcut opens the box over a game only because I pressed it. In a game that uses exclusive full
 screen, Windows may minimise the game when another window takes the focus.
@@ -85,6 +88,11 @@ screen, Windows may minimise the game when another window takes the focus.
 
 - A hidden window keeps its page, so unsaved text is not lost and nothing is asked. A second close
   while the explanation has not been answered hides the window, so a broken page can't trap it.
+- **Is the icon really there?** On Windows, tray-icon 0.27 reports success even when the taskbar
+  refused the icon. So Observatory asks again before it hides the window, by setting the icon's
+  tooltip, which fails for an icon the taskbar doesn't have. I don't use the icon's rectangle:
+  tray-icon's own source says an icon in the closed overflow area, where Windows 11 puts new ones,
+  can't be found that way.
 - **Quit** is in the tray menu, the File menu and the command palette. It asks about unsaved text,
   then closes the main window for good. From there everything is the existing exit
   (`orderly_shutdown`): replies are saved as stopped, plug-in servers and commands end, and the
@@ -165,7 +173,9 @@ decisions around it are tested.
 11. Quit with a reply running and an Ollama that Observatory started: both end (Task Manager), and
     the icon goes.
 12. With Game mode on, start a full-screen game, press the shortcut and ask: the box says it waits,
-    graphics memory does not fill, and the answer comes after the game.
+    graphics memory does not fill, and the answer comes after the game. Click the game: the box goes.
 13. Pop out the Monitor and close the main window to the tray: the Monitor stays.
-14. Linux: X11 (as above), a Wayland session (Settings explains), and GNOME without the extension
+14. With the icon in the overflow area (the ^ menu), close the window: it hides. Then end Explorer
+    in Task Manager and close the window: Observatory ends.
+15. Linux: X11 (as above), a Wayland session (Settings explains), and GNOME without the extension
     (Settings says there is no tray, and closing ends Observatory).
