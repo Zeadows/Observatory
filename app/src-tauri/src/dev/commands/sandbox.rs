@@ -4,7 +4,8 @@
 //!
 //! - **Linux** ([`linux`]): Landlock lets the program change files only in the workspace folders
 //!   and Observatory's own `sandbox` folder, and seccomp refuses internet sockets. Reading isn't
-//!   limited. Programs it starts are held the same way.
+//!   limited, and on most systems it can still ask a program that is already running to act for
+//!   it. Programs it starts are held the same way.
 //! - **Windows and everything else:** nothing limits files or the network, and the record says
 //!   so. The Windows mechanisms I measured are in
 //!   `docs/architecture/2026-12-24-windows-command-sandbox.md`.
@@ -21,7 +22,9 @@ pub(super) mod linux;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_os = "linux"))]
+use serde_json::json;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -48,34 +51,20 @@ pub(super) struct Setup {
     _temp: Option<linux::home::RunFolder>,
 }
 
-/// The record of a command whose files nothing limits. `reason` is one plain sentence.
-fn not_limited(reason: &str, network: &str, mechanism: Option<&str>) -> Value {
-    json!({
-        "writesLimited": false,
-        "writable": [],
-        "ownFolders": [],
-        "skipped": [],
-        "gaps": [],
-        "alsoBlocked": if network == NETWORK_KERNEL { json!([LOCAL_SERVERS]) } else { json!([]) },
-        "redirected": [],
-        "readsLimited": false,
-        "network": network,
-        "mechanism": mechanism,
-        "reason": reason,
-    })
-}
-
 /// The kernel refuses internet sockets.
+#[cfg(target_os = "linux")]
 const NETWORK_KERNEL: &str = "kernel";
 /// Only settings a program can ignore (proxies that lead nowhere, Cargo offline) hold it back.
 const NETWORK_SETTINGS: &str = "settings";
-/// In `alsoBlocked`: a server on this PC needs the same sockets as the internet does.
-const LOCAL_SERVERS: &str = "localServers";
 
 /// Windows starts the program in a Job Object, which ends everything it started. That limits
 /// neither files nor the network, so the record claims neither.
 #[cfg(not(target_os = "linux"))]
-pub(super) fn prepare(_plan: &super::Plan, _read_only: bool) -> Result<Setup, String> {
+pub(super) fn prepare(
+    _plan: &super::Plan,
+    _read_only: bool,
+    _block_services: bool,
+) -> Result<Setup, String> {
     let reason = if cfg!(windows) {
         "Windows has no safe way yet that also keeps common tools working."
     } else {
@@ -83,7 +72,20 @@ pub(super) fn prepare(_plan: &super::Plan, _read_only: bool) -> Result<Setup, St
     };
     Ok(Setup {
         env: Vec::new(),
-        report: not_limited(reason, NETWORK_SETTINGS, None),
+        report: json!({
+            "writesLimited": false,
+            "writable": [],
+            "ownFolders": [],
+            "sharedFolders": [],
+            "skipped": [],
+            "gaps": [],
+            "alsoBlocked": [],
+            "redirected": [],
+            "readsLimited": false,
+            "network": NETWORK_SETTINGS,
+            "mechanism": Value::Null,
+            "reason": reason,
+        }),
     })
 }
 

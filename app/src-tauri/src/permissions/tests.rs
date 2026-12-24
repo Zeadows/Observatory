@@ -3379,6 +3379,54 @@ fn an_automatic_allow_is_refused_when_another_chat_changes_the_project_right_bef
     a_remote_change_in_another_chat_stops_an_approved_launch("launch", true);
 }
 
+/// A folder that leaves the workspace just before the program starts was already in the list of
+/// folders the program may change, so nothing runs.
+#[test]
+fn a_command_is_refused_when_a_folder_leaves_the_workspace_right_before_launch() {
+    use crate::permissions::mode::{self, project_grant};
+    let (p, other) = (project(), project());
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    require_trusted_node(&p.dir);
+    let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": p.dir});
+    let key = crate::dev::commands::Plan::prepare(std::slice::from_ref(&p.dir), &call)
+        .unwrap()
+        .place
+        .root;
+    let model = tool_model(move |body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line("run_command", call.clone())
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&model, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir, &other.dir], false);
+    store
+        .update(|s| {
+            s.set(mode::MODE_KEY, "auto");
+            s.set(mode::TRUST_KEY, json!([project_grant("javascript", root)]));
+        })
+        .unwrap();
+    let kept = p.dir.clone();
+    crate::test_support::pauses::set("launch", &key, move || {
+        store
+            .update(|s| s.set("allowedFolders", json!([kept])))
+            .unwrap();
+    });
+    let (rx, _) = start_with_model(&svc, None, "qwen3:8b");
+    let events = until_saved(&rx);
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["status"], "refused", "{command}");
+    assert_eq!(command["command"]["launched"], json!(null), "{command}");
+    let reason = command["permission"]["reason"].as_str().unwrap();
+    assert!(reason.contains("workspace folders changed"), "{reason}");
+}
+
 /// F5: while a change or command from another computer is still running, Allow once does not
 /// start a program here either (it may still be writing). Once it has finished, it runs.
 #[test]

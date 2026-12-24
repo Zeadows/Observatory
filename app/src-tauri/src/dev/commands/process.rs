@@ -272,11 +272,13 @@ mod tests {
 /// from another computer also take is held. An error stops the launch with that reason.
 pub type LaunchCheck<'a> = dyn Fn() -> Result<(), String> + 'a;
 
+/// Without a check, for tests: the app always has one.
+#[cfg(test)]
 pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
     run_inner(plan, limits, cancel, false, None)
 }
 
-/// [`run`] with a check at the moment of launch (see [`LaunchCheck`]).
+/// Runs a command, with a check at the moment of launch (see [`LaunchCheck`]).
 pub fn run_checked(
     plan: &Plan,
     limits: &Value,
@@ -307,7 +309,7 @@ fn run_inner(
     let mut error = None;
     let mut launched = false;
     let mut sandbox = None;
-    let status = match launch(plan, cancel, readonly_git, check) {
+    let status = match launch(plan, limits, cancel, readonly_git, check) {
         Err(e) => {
             error = Some(e);
             if cancel.is_cancelled() {
@@ -420,6 +422,7 @@ struct Started {
 
 fn launch(
     plan: &Plan,
+    limits: &Value,
     cancel: &CancelToken,
     readonly_git: bool,
     check: Option<&LaunchCheck<'_>>,
@@ -445,7 +448,7 @@ fn launch(
     } else {
         cmd.args(&plan.args);
     }
-    let limits = sandbox::prepare(plan, readonly_git)?;
+    let limits = sandbox::prepare(plan, readonly_git, limits[super::BLOCK_SERVICES] == true)?;
     cmd.envs(limits.env.iter().map(|(k, v)| (k, v)));
     if cancel.is_cancelled() {
         return Err("Stopped before launch.".into());

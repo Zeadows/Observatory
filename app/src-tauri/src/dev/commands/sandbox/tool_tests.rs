@@ -4,6 +4,16 @@
 use super::*;
 use crate::dev::commands::run_readonly_git;
 
+/// Runs a test with the setting for other running programs off, then on.
+fn off_and_on(test: fn()) {
+    for on in [false, true] {
+        eprintln!("blockServices: {on}");
+        BLOCK_SERVICES.set(on);
+        test();
+    }
+    BLOCK_SERVICES.set(false);
+}
+
 /// Runs `program` in `dir` and expects it to succeed. `None`: it isn't installed.
 fn tool(dir: &Path, program: &str, args: &[&str]) -> Option<Output> {
     let folders = [dir.to_str().unwrap().to_owned()];
@@ -33,6 +43,10 @@ fn stdout(output: &Output) -> &str {
 
 #[test]
 fn cargo_builds_and_tests_offline() {
+    off_and_on(cargo_works);
+}
+
+fn cargo_works() {
     if level_or_skip("cargo").is_none() {
         return;
     }
@@ -71,6 +85,10 @@ fn temporary_file() {
 
 #[test]
 fn node_starts_programs_and_runs_its_tests() {
+    off_and_on(node_works);
+}
+
+fn node_works() {
     if level_or_skip("node").is_none() {
         return;
     }
@@ -108,6 +126,10 @@ test('temporary folder', () => { fs.mkdtempSync(path.join(os.tmpdir(), 'x-')); }
 
 #[test]
 fn npm_runs_a_script() {
+    off_and_on(npm_works);
+}
+
+fn npm_works() {
     if level_or_skip("npm").is_none() {
         return;
     }
@@ -124,6 +146,10 @@ fn npm_runs_a_script() {
 
 #[test]
 fn python_uses_temporary_files_processes_and_venv() {
+    off_and_on(python_works);
+}
+
+fn python_works() {
     if level_or_skip("python").is_none() {
         return;
     }
@@ -143,6 +169,21 @@ if __name__ == '__main__':
     print('read', out.stdout.strip())
     with multiprocessing.Pool(2) as pool:
         print('pool', sum(pool.map(double, [1, 2, 3])))
+    # These two reach their own helper over a local socket. `forkserver` is what Python starts
+    # processes with by default since 3.14.
+    def manager():
+        with multiprocessing.Manager() as m:
+            return list(m.list([1, 2]))
+    def forkserver():
+        p = multiprocessing.get_context('forkserver').Process(target=double, args=(1,))
+        p.start()
+        p.join()
+        return p.exitcode
+    for name, use in [('manager', manager), ('forkserver', forkserver)]:
+        try:
+            print(name, 'gave', use())
+        except OSError as e:
+            print(name, 'refused:', e)
 ",
     )
     .unwrap();
@@ -151,6 +192,16 @@ if __name__ == '__main__':
     };
     assert!(stdout(&output).contains("read 42"), "{}", output.model);
     assert!(stdout(&output).contains("pool 12"), "{}", output.model);
+    // Why the setting is off by default. From Landlock ABI 9 it costs nothing.
+    let refused = BLOCK_SERVICES.get() && landlock_abi().unwrap() as i32 <= 8;
+    for (name, works) in [("manager", "gave [1, 2]"), ("forkserver", "gave 0")] {
+        let expected = if refused {
+            format!("{name} refused: [Errno 1] Operation not permitted")
+        } else {
+            format!("{name} {works}")
+        };
+        assert!(stdout(&output).contains(&expected), "{}", output.model);
+    }
     tool(&dir.0, "python3", &["-m", "venv", "--without-pip", "plain"]);
     assert!(dir.0.join("plain/bin/python3").exists());
     let has = |module: &str| {
@@ -197,6 +248,10 @@ fn git_repository(dir: &Path) -> bool {
 
 #[test]
 fn git_commits_and_runs_a_hook() {
+    off_and_on(git_works);
+}
+
+fn git_works() {
     use std::os::unix::fs::PermissionsExt;
     if level_or_skip("git").is_none() {
         return;
@@ -270,6 +325,10 @@ if echo x > 'OUTSIDE/new' 2>/dev/null; then echo escaped; else echo held; fi
 
 #[test]
 fn go_tests_with_its_cache_in_observatorys_folder() {
+    off_and_on(go_works);
+}
+
+fn go_works() {
     if level_or_skip("go").is_none() {
         return;
     }

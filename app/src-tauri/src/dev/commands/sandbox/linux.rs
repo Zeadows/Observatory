@@ -6,16 +6,17 @@
 //! makes system calls ([`Enforced::apply`]), which is what a forked child of a program with
 //! several threads may do. That is why this needs no helper program.
 //!
-//! Known limits, all in the record or the docs:
+//! Known limits, all in the record or the design note:
 //! - Reading isn't limited.
 //! - Landlock doesn't cover permissions, times and extended attributes, so a program can still
 //!   change those on files of yours outside the folders.
 //! - A file in the workspace that is also hard-linked somewhere else is one file, and changing
 //!   it changes both names.
 //! - Before Landlock ABI 9 a program can still ask another program of yours to act for it over
-//!   that program's Unix socket (`services` in `gaps`).
+//!   that program's Unix socket (`services` in `gaps`), unless the setting `blockServices` in
+//!   `commandLimits` is on.
 
-use super::{LOCAL_SERVERS, NETWORK_KERNEL, NETWORK_SETTINGS, Setup, not_limited};
+use super::{NETWORK_KERNEL, NETWORK_SETTINGS, Setup};
 use crate::dev::{commands::Plan, policy};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd,
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 // ---------- what a command may write besides its folders ----------
@@ -42,13 +44,14 @@ const DEVICES: &[&str] = &[
 ];
 
 /// Shared memory: POSIX semaphores live here, and Python's `multiprocessing` stops without
-/// them. It is memory, not a disk, but other programs of yours may have files in it.
+/// them. It is memory, not a disk, but every program of yours shares it, so only plain files are
+/// allowed: no folders, links, sockets or pipes.
 const SHARED_MEMORY: &str = "/dev/shm";
 
 /// The settings that move a tool's temporary files into the command's own folder.
 const TEMP: &[&str] = &["TMPDIR", "TMP", "TEMP"];
 
-/// Every setting that points a tool's cache into Observatory's cache folder, with the reason.
+/// Every setting that points a tool's cache into the project's cache folder, with the reason.
 /// Only for tools that stop or complain when their usual place in the home folder can't be
 /// written. The tool makes the folder itself.
 ///
@@ -66,7 +69,8 @@ const CACHES: &[(&str, &str)] = &[
     ("UV_CACHE_DIR", "uv"),
 ];
 
-/// Set only when the command already has it (the quick Python check).
+/// Set only when the command already has it (the quick Python check). Python runs what it finds
+/// there, so it always goes with the command's temporary files and is never kept.
 const PYCACHE: (&str, &str) = ("PYTHONPYCACHEPREFIX", "pycache");
 
 /// Java ignores `TMPDIR` and always uses `/tmp`. The setting makes Java print one line, so only
@@ -85,20 +89,47 @@ pub struct Enforced {
 /// Prepares the limits for `plan`. A `read_only` command (Observatory's own Git calls) may
 /// change nothing but the devices. An error means the kernel has Landlock but it couldn't be
 /// set up, so the command must not run.
-pub fn prepare(plan: &Plan, read_only: bool) -> Result<Setup, String> {
-    let filter = seccomp_supported().then(network_filter).flatten();
+///
+/// `block_services` refuses every connection to a local socket where Landlock can't tell them
+/// apart. Observatory's own Git calls need none, so they always get it.
+pub fn prepare(plan: &Plan, read_only: bool, block_services: bool) -> Result<Setup, String> {
+    let level = landlock_abi();
+    let sorts_sockets = level.is_ok_and(|abi| abi as i32 >= SERVICES_LEVEL);
+    let block_services = (block_services || read_only) && !sorts_sockets;
+    let filter = seccomp_supported()
+        .then(|| system_call_filter(block_services))
+        .flatten();
+    let block_services = block_services && filter.is_some();
     let network = if filter.is_some() {
         NETWORK_KERNEL
     } else {
         NETWORK_SETTINGS
     };
-    let abi = match landlock_abi() {
+    let abi = match level {
         Ok(abi) => abi,
         Err(reason) => {
             let mechanism = filter.is_some().then_some("seccomp");
             return Ok(Setup {
                 env: Vec::new(),
-                report: not_limited(reason, network, mechanism),
+                report: json!({
+                    "writesLimited": false,
+                    "writable": [],
+                    "ownFolders": [],
+                    "sharedFolders": [],
+                    "skipped": [],
+                    // Any file can be changed, so only the way round the network counts here.
+                    "gaps": if filter.is_some() && !block_services {
+                        json!(["services"])
+                    } else {
+                        json!([])
+                    },
+                    "alsoBlocked": also_blocked(None, filter.is_some(), block_services),
+                    "redirected": [],
+                    "readsLimited": false,
+                    "network": network,
+                    "mechanism": mechanism,
+                    "reason": reason,
+                }),
                 enforced: Enforced {
                     ruleset: None,
                     filter,
@@ -114,6 +145,7 @@ pub fn prepare(plan: &Plan, read_only: bool) -> Result<Setup, String> {
     let mut rules = new_ruleset(abi).map_err(|e| failed(&e))?;
     let mut writable = Vec::new();
     let mut own = Vec::new();
+    let mut shared = Vec::new();
     let mut skipped = Vec::new();
     let mut env = Vec::new();
     let mut temp = None;
@@ -145,10 +177,12 @@ pub fn prepare(plan: &Plan, read_only: bool) -> Result<Setup, String> {
                 Err(reason) => skipped.push(json!({"folder": text(folder), "reason": reason})),
             }
         }
-        let run = home::RunFolder::new().map_err(|e| {
+        let project = (!plan.syntax_check()).then_some(root.as_path());
+        let run = home::RunFolder::new(project).map_err(|e| {
             format!("Observatory’s folder for commands could not be made, so nothing was run: {e}")
         })?;
-        for path in [&run.temp, &run.cache] {
+        // Without a project the caches are inside the temporary folder.
+        for path in std::iter::once(&run.temp).chain(project.map(|_| &run.cache)) {
             let opened = PathFd::new(path).map_err(|e| failed(&e))?;
             rules = rules
                 .add_rule(PathBeneath::new(opened, inside))
@@ -157,9 +191,9 @@ pub fn prepare(plan: &Plan, read_only: bool) -> Result<Setup, String> {
         }
         if let Some(memory) = open_if_there(SHARED_MEMORY).map_err(|e| failed(&e))? {
             rules = rules
-                .add_rule(PathBeneath::new(memory, inside))
+                .add_rule(PathBeneath::new(memory, shared_memory_rights(abi)))
                 .map_err(|e| failed(&e))?;
-            own.push(SHARED_MEMORY.to_owned());
+            shared.push(SHARED_MEMORY);
         }
         env = settings(plan, &run);
         temp = Some(run);
@@ -187,9 +221,10 @@ pub fn prepare(plan: &Plan, read_only: bool) -> Result<Setup, String> {
         "writesLimited": true,
         "writable": writable,
         "ownFolders": own,
+        "sharedFolders": shared,
         "skipped": skipped,
-        "gaps": gaps(abi),
-        "alsoBlocked": also_blocked(abi, filter.is_some()),
+        "gaps": gaps(abi, block_services),
+        "alsoBlocked": also_blocked(Some(abi), filter.is_some(), block_services),
         "redirected": redirected,
         "readsLimited": false,
         "network": network,
@@ -240,9 +275,11 @@ fn settings(plan: &Plan, run: &home::RunFolder) -> Vec<(&'static str, OsString)>
     env.extend(
         CACHES
             .iter()
-            .chain(has_pycache.then_some(&PYCACHE))
             .map(|(name, folder)| (*name, run.cache.join(folder).into_os_string())),
     );
+    if has_pycache {
+        env.push((PYCACHE.0, run.temp.join(PYCACHE.1).into_os_string()));
+    }
     if JAVA_PROGRAMS.contains(&super::super::safety::name(Path::new(&plan.program)).as_str()) {
         let mut option = OsString::from("\"-Djava.io.tmpdir=");
         option.push(&run.temp);
@@ -313,9 +350,18 @@ fn inside_rights(abi: ABI) -> BitFlags<AccessFs> {
     AccessFs::from_write(abi) & !(AccessFs::IoctlDev | AccessFs::MakeChar | AccessFs::MakeBlock)
 }
 
+/// Making, changing and deleting plain files.
+fn shared_memory_rights(abi: ABI) -> BitFlags<AccessFs> {
+    AccessFs::from_write(abi)
+        & (AccessFs::WriteFile | AccessFs::Truncate | AccessFs::MakeReg | AccessFs::RemoveFile)
+}
+
+/// The level that tells one Unix socket with a path from another.
+const SERVICES_LEVEL: i32 = 9;
+
 /// What this level can't stop outside the folders. The page has the words
 /// (`app/ui/js/chat/sandboxfmt.js`).
-fn gaps(abi: ABI) -> Vec<&'static str> {
+fn gaps(abi: ABI, block_services: bool) -> Vec<&'static str> {
     let level = abi as i32;
     [
         // Emptying a file without opening it for writing.
@@ -325,21 +371,26 @@ fn gaps(abi: ABI) -> Vec<&'static str> {
         // Signals to, and abstract sockets of, other programs of yours.
         (6, "processes"),
         // Unix sockets with a path: the service manager, Docker, an SSH agent.
-        (9, "services"),
+        (SERVICES_LEVEL, "services"),
     ]
     .into_iter()
-    .filter(|(needs, _)| level < *needs)
+    .filter(|(needs, name)| level < *needs && !(block_services && *name == "services"))
     .map(|(_, name)| name)
     .collect()
 }
 
 /// What stops working as a side effect.
-fn also_blocked(abi: ABI, no_network: bool) -> Vec<&'static str> {
+fn also_blocked(abi: Option<ABI>, filtered: bool, block_services: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if no_network {
-        out.push(LOCAL_SERVERS);
+    if filtered {
+        // A server on this PC needs the same sockets as the internet does.
+        out.push("localServers");
+        out.push("namespaces");
     }
-    if (abi as i32) < 2 {
+    if block_services {
+        out.push("services");
+    }
+    if abi.is_some_and(|abi| (abi as i32) < 2) {
         // The first level refuses every move or hard link from one folder to another.
         out.push("moves");
     }
@@ -362,9 +413,17 @@ fn seccomp_supported() -> bool {
     result == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
 }
 
-/// Only local Unix sockets can be made: no internet, and no other family either. The other
-/// ways around that are refused too: io_uring, which can make sockets, and the system call
-/// tables of 32-bit and x32 programs. Socket pairs are a call of their own and stay.
+/// What the program may not ask the kernel for:
+/// - **the internet**: only local Unix sockets and socket pairs can be made, and io_uring, which
+///   makes sockets of its own, is refused;
+/// - **namespaces of its own**, where it would be the administrator and reach much more of the
+///   kernel. `clone3` hides its flags from a filter, so it is answered with "no such call", and
+///   the C library falls back to `clone`;
+/// - **the kernel's key storage**, which holds other programs' keys;
+/// - with `block_services`, **connecting to any local socket**. A filter can't see which one, so
+///   it is all of them. Datagram sockets go too, because they send without connecting.
+///
+/// The system call tables of 32-bit and x32 programs are refused whole: the numbers differ there.
 ///
 /// Written out here rather than built with the `seccompiler` crate, because its 0.5.0 filters
 /// don't refuse x32 calls.
@@ -372,39 +431,93 @@ fn seccomp_supported() -> bool {
     target_endian = "little",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn network_filter() -> Option<Vec<libc::sock_filter>> {
+fn system_call_filter(block_services: bool) -> Option<Vec<libc::sock_filter>> {
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
     const ARCH: u32 = 0xc000_00b7;
     const LOAD_WORD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+    const AND: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
     const EQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const GE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+    const ANY_BIT: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
     const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+    const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
     const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    const NO_SUCH_CALL: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+    // Offsets in seccomp_data. The arguments' low words are all the kernel uses here.
+    const NUMBER: u32 = 0;
+    const ARCHITECTURE: u32 = 4;
+    const FIRST: u32 = 16;
+    const SECOND: u32 = 24;
+    // CLONE_NEWTIME isn't one of `clone`'s flags: its bit is part of the exit signal there.
+    const NAMESPACES: u32 = (libc::CLONE_NEWNS
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET) as u32;
+    // Jumps count the instructions to skip: `jt` when the test holds, `jf` when it doesn't.
     let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-    Some(vec![
-        ins(LOAD_WORD, 0, 0, 4), // seccomp_data.arch
+    let mut filter = vec![
+        ins(LOAD_WORD, 0, 0, ARCHITECTURE),
         ins(EQ, 1, 0, ARCH),
         ins(RETURN, 0, 0, DENY),
-        ins(LOAD_WORD, 0, 0, 0),    // seccomp_data.nr
+        ins(LOAD_WORD, 0, 0, NUMBER),
         ins(GE, 0, 1, 0x4000_0000), // x32 ABI
         ins(RETURN, 0, 0, DENY),
-        ins(EQ, 0, 1, libc::SYS_io_uring_setup as u32),
+    ];
+    let mut refused = vec![
+        (libc::SYS_io_uring_setup, DENY),
+        (libc::SYS_unshare, DENY),
+        (libc::SYS_setns, DENY),
+        (libc::SYS_clone3, NO_SUCH_CALL),
+        (libc::SYS_keyctl, DENY),
+        (libc::SYS_add_key, DENY),
+        (libc::SYS_request_key, DENY),
+    ];
+    if block_services {
+        refused.push((libc::SYS_connect, DENY));
+    }
+    for (call, answer) in refused {
+        filter.extend([ins(EQ, 0, 1, call as u32), ins(RETURN, 0, 0, answer)]);
+    }
+    filter.extend([
+        ins(EQ, 0, 4, libc::SYS_clone as u32),
+        ins(LOAD_WORD, 0, 0, FIRST),
+        ins(ANY_BIT, 0, 1, NAMESPACES),
         ins(RETURN, 0, 0, DENY),
-        ins(EQ, 0, 3, libc::SYS_socket as u32),
-        ins(LOAD_WORD, 0, 0, 16), // low word of seccomp_data.args[0]
+        ins(RETURN, 0, 0, ALLOW),
+    ]);
+    let mut sockets = vec![
+        ins(LOAD_WORD, 0, 0, FIRST),
         ins(EQ, 1, 0, libc::AF_UNIX as u32),
         ins(RETURN, 0, 0, DENY),
-        ins(RETURN, 0, 0, libc::SECCOMP_RET_ALLOW),
-    ])
+    ];
+    if block_services {
+        sockets.extend([
+            ins(LOAD_WORD, 0, 0, SECOND),
+            ins(AND, 0, 0, 0xf), // the rest are flags
+            ins(EQ, 1, 0, libc::SOCK_DGRAM as u32),
+            ins(EQ, 0, 1, libc::SOCK_RAW as u32), // a Unix raw socket is a datagram one
+            ins(RETURN, 0, 0, DENY),
+        ]);
+    }
+    filter.extend([
+        ins(EQ, 1, 0, libc::SYS_socket as u32),
+        ins(EQ, 0, sockets.len() as u8, libc::SYS_socketpair as u32),
+    ]);
+    filter.extend(sockets);
+    filter.push(ins(RETURN, 0, 0, ALLOW));
+    Some(filter)
 }
 
 #[cfg(not(all(
     target_endian = "little",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-fn network_filter() -> Option<Vec<libc::sock_filter>> {
+fn system_call_filter(_block_services: bool) -> Option<Vec<libc::sock_filter>> {
     None
 }
 
@@ -508,16 +621,20 @@ impl Enforced {
     }
 }
 
-/// Observatory's `sandbox` folder: `c` holds the caches in [`CACHES`], kept between commands,
-/// and `t/<n>` the temporary files of one command. The names are short because a Unix socket's
-/// path has to fit in 108 bytes and tools make theirs in the temporary folder.
+/// Observatory's `sandbox` folder: `c/<project>` holds the caches in [`CACHES`], kept between
+/// commands, and `t/<n>` the temporary files of one command. The names are short because a Unix
+/// socket's path has to fit in 108 bytes and tools make theirs in the temporary folder.
 ///
-/// A command may change what is in `c` and in its own `t/<n>`, never those folders themselves.
-/// Nothing here follows a path below them.
+/// Each project has caches of its own. Tools run what is in them, so with one folder for all, a
+/// command in one project could plant something that runs in another's.
+///
+/// A command may change what is in its project's `c/<project>` and in its own `t/<n>`, never
+/// those folders themselves. Nothing here follows a path below them.
 pub mod home {
-    use super::{Path, PathBuf, io};
-    use std::fs::{self, DirBuilder};
-    use std::os::unix::fs::DirBuilderExt;
+    use super::{AsRawFd, OsStrExt, Path, PathBuf, io};
+    use crate::data::backup::sha256_hex;
+    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::sync::OnceLock;
 
     static HOME: OnceLock<PathBuf> = OnceLock::new();
@@ -532,15 +649,52 @@ pub mod home {
     /// Removes the temporary folders an earlier run left. They are moved aside first, so a
     /// command that starts right away gets fresh ones; only the slow part is left for later.
     pub fn clear(home: &Path) -> std::thread::JoinHandle<()> {
-        let old = home.join("old");
-        let _ = fs::remove_dir_all(&old);
-        let _ = fs::rename(home.join("t"), &old);
-        std::thread::spawn(move || {
-            let _ = fs::remove_dir_all(&old);
-        })
+        // A name of its own each time: one that can't be removed doesn't stop the next.
+        let aside = |n: u32| home.join(format!("old{n}"));
+        if let Some(free) = (0..1000).map(aside).find(|p| p.symlink_metadata().is_err()) {
+            let _ = fs::rename(home.join("t"), free);
+        }
+        let old: Vec<_> = (0..1000)
+            .map(aside)
+            .filter(|p| p.symlink_metadata().is_ok())
+            .collect();
+        std::thread::spawn(move || old.iter().for_each(|folder| remove(folder)))
     }
 
-    fn get() -> io::Result<PathBuf> {
+    /// Removes a folder a command wrote in. Links inside are removed, not followed.
+    fn remove(folder: &Path) {
+        if fs::remove_dir_all(folder).is_err() {
+            // A command can take the owner's own rights off a folder, which stops this.
+            unlock(folder, 0);
+            let _ = fs::remove_dir_all(folder);
+        }
+    }
+
+    /// Gives the owner's rights back on a folder and all folders in it. A program that detached
+    /// itself may still be changing them, so each is held open and reached through that, never
+    /// by a path that could turn into a link out.
+    fn unlock(folder: &Path, depth: u32) {
+        // Far deeper than any tool goes, and it bounds the files held open.
+        if depth > 100 {
+            return;
+        }
+        let held: io::Result<File> = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(folder);
+        let Ok(held) = held else {
+            return; // a file, a link, or gone
+        };
+        let through = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let _ = fs::set_permissions(&through, Permissions::from_mode(0o700));
+        for entry in fs::read_dir(&through).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                unlock(&through.join(entry.file_name()), depth + 1);
+            }
+        }
+    }
+
+    pub fn get() -> io::Result<PathBuf> {
         #[cfg(test)]
         if HOME.get().is_none() {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
@@ -563,17 +717,28 @@ pub mod home {
     }
 
     impl RunFolder {
-        pub fn new() -> io::Result<Self> {
+        /// `project` is the workspace folder whose caches the command gets. Without one its
+        /// caches are temporary too.
+        pub fn new(project: Option<&Path>) -> io::Result<Self> {
             let home = get()?;
-            let cache = home.join("c");
             let all = home.join("t");
-            make(&cache)?;
             make(&all)?;
             for n in 1..10_000 {
                 let temp = all.join(n.to_string());
                 // Not `recursive`: a folder that is there belongs to another command.
                 match DirBuilder::new().mode(0o700).create(&temp) {
-                    Ok(()) => return Ok(Self { temp, cache }),
+                    Ok(()) => {
+                        let mut run = Self {
+                            cache: temp.join("cache"),
+                            temp,
+                        };
+                        if let Some(project) = project {
+                            let name = sha256_hex(project.as_os_str().as_bytes());
+                            run.cache = home.join("c").join(&name[..32]);
+                        }
+                        make(&run.cache)?;
+                        return Ok(run);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(e),
                 }
@@ -584,9 +749,8 @@ pub mod home {
 
     impl Drop for RunFolder {
         fn drop(&mut self) {
-            // Links inside are removed, not followed. What can't be removed goes at the next
-            // start.
-            let _ = fs::remove_dir_all(&self.temp);
+            // What can't be removed goes at the next start.
+            remove(&self.temp);
         }
     }
 }

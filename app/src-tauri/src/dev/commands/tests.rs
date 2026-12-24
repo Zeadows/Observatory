@@ -161,6 +161,7 @@ fn command_caps_and_environment_are_validated() {
         json!({"outputBytes": 10241}),
         json!({"seconds": 2.5}),
         json!({"unknown": 1}),
+        json!({"blockServices": 1}),
         json!([]),
     ] {
         assert!(validate_limits(&bad).is_err(), "{bad}");
@@ -168,9 +169,11 @@ fn command_caps_and_environment_are_validated() {
     assert_eq!(
         limits(Some(&json!({"seconds": 2, "perReply": 500}))),
         json!({
-            "seconds": 2, "perReply": 20, "outputBytes": 8192
+            "seconds": 2, "perReply": 20, "outputBytes": 8192, "blockServices": false
         })
     );
+    let on = json!({"blockServices": true});
+    assert_eq!(validate_limits(&on).unwrap()["blockServices"], true);
     let names = environment()
         .into_iter()
         .map(|(name, _)| name)
@@ -497,6 +500,7 @@ fn the_record_says_windows_did_not_limit_the_command() {
     for empty in [
         "writable",
         "ownFolders",
+        "sharedFolders",
         "skipped",
         "gaps",
         "alsoBlocked",

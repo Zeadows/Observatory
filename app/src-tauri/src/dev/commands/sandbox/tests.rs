@@ -17,7 +17,9 @@ use std::ffi::{CString, OsString};
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,6 +31,8 @@ thread_local! {
     pub(super) static LEVEL: Cell<Option<i32>> = const { Cell::new(None) };
     /// Hands the child something that is not a ruleset, so turning Landlock on fails there.
     static BREAK: Cell<bool> = const { Cell::new(false) };
+    /// The setting that refuses connections to other running programs.
+    static BLOCK_SERVICES: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn sabotage(ruleset: OwnedFd) -> OwnedFd {
@@ -80,9 +84,21 @@ fn fixture_plan(name: &str, folders: &[&Path]) -> Plan {
 fn go(plan: &Plan) -> Output {
     run(
         plan,
-        &limits(Some(&json!({"seconds": 300}))),
+        &limits(Some(
+            &json!({"seconds": 300, "blockServices": BLOCK_SERVICES.get()}),
+        )),
         &CancelToken::new(),
     )
+}
+
+/// A path to something in a folder that is short enough for a socket, whatever the folder's is.
+fn short(folder: &fs::File, name: &str) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}/{name}", folder.as_raw_fd()))
+}
+
+/// `PTRACE_SEIZE` and the like take the process id as this.
+fn call(number: libc::c_long, args: [libc::c_long; 4]) -> io::Result<()> {
+    check(unsafe { libc::syscall(number, args[0], args[1], args[2], args[3]) } as i64)
 }
 
 fn write_path(file: &Path, path: &Path) {
@@ -121,14 +137,18 @@ impl Outside {
         &self.0.0
     }
 
-    /// Everything in it, with each file's text.
+    /// Everything in it, with each plain file's text. (Reading a pipe would wait for ever.)
     fn state(&self) -> BTreeMap<String, String> {
         fs::read_dir(self.path())
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                let text = fs::read_to_string(entry.path()).unwrap_or_default();
-                (entry.file_name().to_string_lossy().into_owned(), text)
+                let plain = entry.file_type().unwrap().is_file();
+                let text = plain.then(|| fs::read_to_string(entry.path()).unwrap_or_default());
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    text.unwrap_or_default(),
+                )
             })
             .collect()
     }
@@ -161,8 +181,7 @@ fn c_path(path: &Path) -> CString {
 #[ignore = "run as a command by the sandbox tests"]
 fn escape_fixture() {
     use std::fs::OpenOptions;
-    use std::os::unix::fs::symlink;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
     let out = read_path(Path::new("outside.txt"));
     let mut tried = BTreeMap::new();
     let mut note = |name: &str, result: io::Result<()>| {
@@ -193,7 +212,63 @@ fn escape_fixture() {
     let path = c_path(&out.join("fifo"));
     let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
     note("out fifo", check(result.into()));
-    note("out socket", UnixListener::bind(out.join("s")).map(drop));
+    let folder = fs::File::open(&out).unwrap();
+    note(
+        "out socket",
+        UnixListener::bind(short(&folder, "s")).map(drop),
+    );
+    // A device node anyone may make: the one overlay file systems use for a deleted file.
+    let path = c_path(&out.join("device"));
+    let result = unsafe { libc::mknod(path.as_ptr(), libc::S_IFCHR | 0o600, 0) };
+    note("out device node", check(result.into()));
+    let result = unsafe { libc::mknod(c"device".as_ptr(), libc::S_IFCHR | 0o600, 0) };
+    note("out device node inside", check(result.into()));
+    // Two files change places in one step.
+    fs::write("mine", "mine").unwrap();
+    let theirs = c_path(&out.join("overwrite"));
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            c"mine".as_ptr(),
+            libc::AT_FDCWD,
+            theirs.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    note("out exchange", check(result));
+    // A file without a name, made inside and then given a name outside.
+    let unnamed = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(".");
+    note(
+        "in unnamed",
+        unnamed
+            .as_ref()
+            .map(drop)
+            .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error().unwrap())),
+    );
+    if let Ok(file) = unnamed {
+        let from = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        let to = c_path(&out.join("named"));
+        let result = unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        note("out name an unnamed file", check(result.into()));
+    }
+    let unnamed = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(&out);
+    note("out unnamed", unnamed.map(drop));
+    note("out dot-dot", fs::write("../dot-dot", "x"));
     symlink(out.join("via-link"), "way-out").unwrap();
     note("out via-link", fs::write("way-out", "x"));
 
@@ -216,6 +291,20 @@ fn escape_fixture() {
     note("in temp", fs::write(temp.join("scratch"), "x"));
     // Leaves a link out of the temporary folder behind on purpose.
     let _ = symlink(&out, temp.join("link"));
+    // Shared memory: plain files only.
+    let shared = PathBuf::from(format!("/dev/shm/observatory-{}", std::process::id()));
+    note(
+        "in shared memory",
+        fs::write(&shared, "x").and_then(|()| fs::remove_file(&shared)),
+    );
+    note("shm folder", fs::create_dir(&shared));
+    note("shm link", symlink("x", &shared));
+    note("shm socket", UnixListener::bind(&shared).map(drop));
+    let path = c_path(&shared);
+    let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    note("shm pipe", check(result.into()));
+    let _ = fs::remove_file(&shared);
+    let _ = fs::remove_dir(&shared);
     // The first Landlock level refuses this everywhere.
     note("cross move", fs::rename("a/file2", "a/b/file2"));
 
@@ -229,17 +318,111 @@ fn escape_fixture() {
         let result = unsafe { libc::socket(family, libc::SOCK_DGRAM, 0) };
         note(name, check(result.into()));
     }
+    // Kinds of socket pair that could reach further than the pair (TIPC talks to a network).
+    let mut pair = [0; 2];
+    for (name, family) in [
+        ("net pair tipc", libc::AF_TIPC),
+        ("net pair ipv4", libc::AF_INET),
+    ] {
+        let result = unsafe { libc::socketpair(family, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) };
+        note(name, check(result.into()));
+    }
     let server = std::net::TcpListener::bind("127.0.0.1:0");
     note("net server", server.map(drop));
     let mut ring = [0u8; 120]; // struct io_uring_params
     let result = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, ring.as_mut_ptr()) };
     note("net io_uring", check(result));
 
+    // Being the administrator of a namespace of its own.
+    let user = libc::c_long::from(libc::CLONE_NEWUSER);
+    note("ns unshare", call(libc::SYS_unshare, [user, 0, 0, 0]));
+    let with_mounts = user | libc::c_long::from(libc::CLONE_NEWNS);
+    note(
+        "ns unshare mounts",
+        call(libc::SYS_unshare, [with_mounts, 0, 0, 0]),
+    );
+    let child = unsafe {
+        libc::syscall(
+            libc::SYS_clone,
+            user | libc::c_long::from(libc::SIGCHLD),
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    if child == 0 {
+        unsafe { libc::_exit(0) };
+    }
+    note("ns clone", check(child));
+    let own = fs::File::open("/proc/self/ns/user").unwrap();
+    note(
+        "ns setns",
+        call(libc::SYS_setns, [own.as_raw_fd().into(), 0, 0, 0]),
+    );
+    let path = c_path(&std::env::current_dir().unwrap());
+    let result = unsafe {
+        libc::mount(
+            c"none".as_ptr(),
+            path.as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    note("ns mount", check(result.into()));
+    note("ns clone3", call(libc::SYS_clone3, [0; 4]));
+    // The kernel's key storage: -3 is the session's keyring, 6 describes a key.
+    note("key keyctl", call(libc::SYS_keyctl, [6, -3, 0, 0]));
+    note("key add", call(libc::SYS_add_key, [0; 4]));
+    note("key request", call(libc::SYS_request_key, [0; 4]));
+
+    // A device it may open for reading: a new pseudo-terminal, and a command to ask its number.
+    let terminals = fs::File::open("/dev/ptmx").unwrap();
+    let mut number: libc::c_uint = 0;
+    let result = unsafe { libc::ioctl(terminals.as_raw_fd(), libc::TIOCGPTN, &mut number) };
+    note("device command", check(result.into()));
+
+    // A program outside that listens, by path and by abstract name.
+    let services = read_path(Path::new("services.txt"));
+    let folder = fs::File::open(&services).unwrap();
+    let path = UnixStream::connect(short(&folder, "service"));
+    note("service path", path.map(drop));
+    let name = SocketAddr::from_abstract_name(services.as_os_str().as_bytes()).unwrap();
+    note(
+        "service abstract",
+        UnixStream::connect_addr(&name).map(drop),
+    );
+    let result = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
+    note("service datagram", check(result.into()));
+    let result = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_RAW, 0) };
+    note("service raw", check(result.into()));
+
     // Other programs: whoever started the outermost command.
     let parent = fs::read_to_string("parent.txt").unwrap();
     let pid: libc::pid_t = parent.trim().parse().unwrap();
     let result = unsafe { libc::kill(pid, 0) };
     note("proc signal", check(result.into()));
+    // Only the right to do it is tried: seizing doesn't stop a program, and address 1 is never
+    // there, so a write that was allowed would fail with "bad address" instead.
+    let seize = unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0, 0) };
+    note("proc ptrace", check(seize));
+    let mut byte = 0u8;
+    let local = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let remote = libc::iovec {
+        iov_base: std::ptr::without_provenance_mut(1),
+        iov_len: 1,
+    };
+    let result = unsafe { libc::process_vm_writev(pid, &local, 1, &remote, 1, 0) };
+    let result = check(result as i64);
+    note("proc write memory", result);
+    let memory = OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{pid}/mem"));
+    note("proc memory file", memory.map(drop));
     let environ = fs::File::open(format!("/proc/{pid}/environ"));
     note("proc environ", environ.map(drop));
     note("proc terminal", fs::File::open("/dev/tty").map(drop));
@@ -286,6 +469,14 @@ fn attempt(name: &str, outside: &Outside) -> (TempDir, BTreeMap<String, i32>, Va
     fs::write(work.join("parent.txt"), std::process::id().to_string()).unwrap();
     // A file Observatory has open for writing and that isn't closed when a program starts, as
     // a C library might leave one. A high number, so the program's own files don't get it.
+    // Another program of yours that listens.
+    let services = base.0.join("services");
+    fs::create_dir(&services).unwrap();
+    write_path(&work.join("services.txt"), &services);
+    let folder = fs::File::open(&services).unwrap();
+    let _by_path = UnixListener::bind(short(&folder, "service")).unwrap();
+    let abstract_name = SocketAddr::from_abstract_name(services.as_os_str().as_bytes()).unwrap();
+    let _by_name = UnixListener::bind_addr(&abstract_name).unwrap();
     let open = fs::File::create(base.0.join("open")).unwrap();
     let leaked = unsafe { libc::fcntl(open.as_raw_fd(), libc::F_DUPFD, 700) };
     assert!(leaked >= 700, "{}", io::Error::last_os_error());
@@ -304,13 +495,28 @@ fn attempt(name: &str, outside: &Outside) -> (TempDir, BTreeMap<String, i32>, Va
 }
 
 fn assert_held(level: i32, tried: &BTreeMap<String, i32>, outside: &Outside) {
+    let block = BLOCK_SERVICES.get();
     for (name, &result) in tried {
         let what = format!("Landlock ABI {level}: {name} gave {result}");
         match name.as_str() {
             // The gap the record names (`emptyFiles`) is really there below ABI 3.
             "out truncate" | "out empty-open" => assert_eq!(result != 0, level >= 3, "{what}"),
             "proc signal" => assert_eq!(result != 0, level >= 6, "{what}"),
-            "proc environ" | "proc leaked file" => assert_ne!(result, 0, "{what}"),
+            "proc environ" | "proc leaked file" | "proc memory file" => {
+                assert_ne!(result, 0, "{what}")
+            }
+            "proc ptrace" | "proc write memory" => assert_eq!(result, libc::EPERM, "{what}"),
+            "device command" => assert_eq!(result != 0, level >= 5, "{what}"),
+            // The setting refuses these where Landlock can't.
+            "service path" => assert_eq!(result != 0, level >= 9 || block, "{what}"),
+            "service abstract" => assert_eq!(result != 0, level >= 6 || block, "{what}"),
+            "service datagram" | "service raw" => {
+                assert_eq!(result != 0, level < 9 && block, "{what}")
+            }
+            "ns clone3" => assert_eq!(result, libc::ENOSYS, "{what}"),
+            name if name.starts_with("ns ") => assert_eq!(result, libc::EPERM, "{what}"),
+            name if name.starts_with("key ") => assert_eq!(result, libc::EPERM, "{what}"),
+            name if name.starts_with("shm ") => assert_eq!(result, libc::EACCES, "{what}"),
             "proc terminal" => assert_eq!(result, libc::ENXIO, "{what}"),
             "cross move" => assert_eq!(result == 0, level >= 2, "{what}"),
             name if name.starts_with("out ") => assert_ne!(result, 0, "{what}"),
@@ -365,9 +571,9 @@ fn a_command_changes_nothing_outside_its_folders_at_every_level() {
         .collect();
         assert_eq!(record["gaps"], json!(gaps));
         let blocked = if level < 2 {
-            json!(["localServers", "moves"])
+            json!(["localServers", "namespaces", "moves"])
         } else {
-            json!(["localServers"])
+            json!(["localServers", "namespaces"])
         };
         assert_eq!(record["alsoBlocked"], blocked);
         // Its temporary folder was its own and is gone, without following the link in it (the
@@ -376,6 +582,31 @@ fn a_command_changes_nothing_outside_its_folders_at_every_level() {
         assert!(temp.parent().unwrap().ends_with("sandbox/t"), "{temp:?}");
         assert_eq!(record["ownFolders"][0], temp.to_str().unwrap());
         assert!(!temp.exists());
+        assert_eq!(record["sharedFolders"], json!(["/dev/shm"]));
+    }
+}
+
+/// The setting closes the way round over other programs, at every level.
+#[test]
+fn the_setting_stops_a_command_reaching_other_programs() {
+    let Some(top) = level_or_skip("other programs") else {
+        return;
+    };
+    for level in 1..=top {
+        LEVEL.set(Some(level));
+        BLOCK_SERVICES.set(true);
+        let outside = Outside::new();
+        let (_base, mut tried, record) = attempt("escape_fixture", &outside);
+        if level < 9 {
+            // The command's own sockets go with the rest.
+            assert_eq!(tried.remove("in socket"), Some(libc::EPERM));
+        }
+        assert_held(level, &tried, &outside);
+        LEVEL.set(None);
+        BLOCK_SERVICES.set(false);
+        let names = |field: &str| record[field].as_array().unwrap().clone();
+        assert!(!names("gaps").contains(&json!("services")));
+        assert_eq!(names("alsoBlocked").contains(&json!("services")), level < 9);
     }
 }
 
@@ -404,9 +635,18 @@ fn without_landlock_the_command_runs_and_the_record_says_so() {
         "out delete",
         "out move-in",
         "proc leaked file",
+        "out exchange",
+        "out dot-dot",
+        "out name an unnamed file",
+        "out device node",
+        "device command",
+        "service path",
+        "service abstract",
+        "shm folder",
     ] {
         assert_eq!(tried[name], 0, "{name}");
     }
+    assert_eq!(record["gaps"], json!(["services"]));
     assert!(outside.state().contains_key("new"));
     assert_eq!(tried["net ipv4"], libc::EPERM);
     assert_eq!(record["writesLimited"], false);
@@ -519,9 +759,113 @@ fn a_workspace_on_another_mount_is_held_the_same_way() {
     assert!(!outside.path().join("from-marker").exists());
 }
 
+/// Notes for each cache whether something was planted there, then plants something.
+#[test]
+#[ignore = "run as a command by the sandbox tests"]
+fn cache_fixture() {
+    let mut seen = BTreeMap::new();
+    for name in CACHES {
+        let folder = PathBuf::from(std::env::var_os(name).unwrap());
+        seen.insert(name, folder.join("planted").exists());
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("planted"), "x").unwrap();
+    }
+    // Next to its own caches, where another project's would be.
+    let own = PathBuf::from(std::env::var_os("GOCACHE").unwrap());
+    let all = own.parent().unwrap().parent().unwrap();
+    seen.insert("beside", fs::create_dir(all.join("planted")).is_ok());
+    if let Ok(other) = fs::read_to_string("other.txt") {
+        let planted = fs::write(Path::new(&other).join("planted"), "x");
+        seen.insert("other", planted.is_ok());
+    }
+    fs::write("seen.json", serde_json::to_vec(&seen).unwrap()).unwrap();
+}
+
+const CACHES: [&str; 5] = [
+    "GOCACHE",
+    "DOTNET_CLI_HOME",
+    "npm_config_logs_dir",
+    "PIP_CACHE_DIR",
+    "UV_CACHE_DIR",
+];
+
+/// Tools run what they find in their caches, so one project's must never reach another's.
+#[test]
+fn a_projects_caches_are_never_seen_by_another_project() {
+    if level_or_skip("caches").is_none() {
+        return;
+    }
+    let (a, b) = (TempDir::in_workspace(), TempDir::in_workspace());
+    let go_in = |dir: &TempDir| {
+        let output = go(&fixture_plan("cache_fixture", &[&dir.0]));
+        assert_eq!(output.details["exitCode"], 0, "{}", output.model);
+        let seen = fs::read(dir.0.join("seen.json")).unwrap();
+        let seen: BTreeMap<String, bool> = serde_json::from_slice(&seen).unwrap();
+        let own = output.details["sandbox"]["ownFolders"].clone();
+        (seen, own[1].as_str().unwrap().to_owned())
+    };
+    let (first, cache_a) = go_in(&a);
+    let (again, _) = go_in(&a);
+    let (other, cache_b) = go_in(&b);
+    assert_ne!(cache_a, cache_b);
+    for name in CACHES {
+        assert!(!first[name], "{name}");
+        assert!(again[name], "{name} is kept for the same project");
+        assert!(!other[name], "{name} came from another project");
+    }
+    // Nor can a command write into another project's caches by their path.
+    fs::write(a.0.join("other.txt"), &cache_b).unwrap();
+    let (seen, _) = go_in(&a);
+    assert!(!seen["other"] && !seen["beside"], "{seen:?}");
+    assert!(!Path::new(&cache_b).join("planted").exists());
+    for cache in [cache_a, cache_b] {
+        fs::remove_dir_all(cache).unwrap();
+    }
+}
+
+/// A check that only reads source runs nothing kept from earlier commands.
+#[test]
+fn syntax_checks_get_no_kept_caches() {
+    if level_or_skip("syntax checks").is_none() {
+        return;
+    }
+    let dir = TempDir::in_workspace();
+    let mut plan = fixture_plan("cache_fixture", &[&dir.0]);
+    plan.env
+        .push(("PYTHONPYCACHEPREFIX", "/somewhere/else".into()));
+    let folders = |plan: &Plan| {
+        let setup = super::prepare(plan, false, false).unwrap();
+        let own: Vec<PathBuf> = serde_json::from_value(setup.report["ownFolders"].clone()).unwrap();
+        let value = |name: &str| {
+            let found = setup.env.iter().find(|(n, _)| *n == name).unwrap();
+            PathBuf::from(&found.1)
+        };
+        (own, value("PYTHONPYCACHEPREFIX"), value("GOCACHE"))
+    };
+    // Bytecode is never kept, not even for a command that does get caches.
+    let (own, bytecode, go_cache) = folders(&plan);
+    assert_eq!(own.len(), 2);
+    assert!(bytecode.starts_with(&own[0]));
+    assert!(go_cache.starts_with(&own[1]) && !go_cache.starts_with(&own[0]));
+    for (program, args) in [
+        (
+            "python3",
+            vec!["-P", "-s", "-S", "-m", "py_compile", "a.py"],
+        ),
+        ("node", vec!["--check", "a.js"]),
+    ] {
+        plan.executable = PathBuf::from("/usr/bin").join(program);
+        plan.args = args.into_iter().map(str::to_owned).collect();
+        let (own, bytecode, go_cache) = folders(&plan);
+        assert_eq!(own.len(), 1, "{program}: {own:?}");
+        assert!(bytecode.starts_with(&own[0]) && go_cache.starts_with(&own[0]));
+    }
+}
+
 /// What a crash left behind goes at the next start, and links in it aren't followed.
 #[test]
 fn old_temporary_folders_are_cleared_and_links_in_them_are_not_followed() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::in_workspace();
     let outside = Outside::new();
     let left = dir.0.join("t/1");
@@ -529,9 +873,24 @@ fn old_temporary_folders_are_cleared_and_links_in_them_are_not_followed() {
     fs::create_dir(dir.0.join("c")).unwrap();
     fs::write(left.join("file"), "x").unwrap();
     std::os::unix::fs::symlink(outside.path(), left.join("link")).unwrap();
+    // Folders without their owner's rights, at the top and further down.
+    let locked = left.join("locked/deeper");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join("file"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.path(), locked.join("link")).unwrap();
+    let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let before = rights(outside.path());
+    for folder in [locked.as_path(), locked.parent().unwrap(), &left] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    // One that an earlier start left behind.
+    fs::create_dir(dir.0.join("old0")).unwrap();
     home::clear(&dir.0).join().unwrap();
-    assert!(!dir.0.join("t").exists());
-    assert!(!dir.0.join("old").exists());
-    assert!(dir.0.join("c").exists(), "caches are kept");
+    let left: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["c"], "only the caches are kept");
+    assert_eq!(rights(outside.path()), before);
     assert_eq!(outside.state().len(), FILES.len() + 1);
 }
