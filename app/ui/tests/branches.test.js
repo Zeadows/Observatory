@@ -78,9 +78,25 @@ test('files another version left on disk are named, with Undo or the reason', ()
   const ran = branchFilesNotice({ replies: [], more: 0, commands: 2 });
   assert.match(ran.title, /ran 2 commands/);
   assert.match(ran.text, /may include/);
+  // Plug-in calls that may change files count like commands.
+  const plug = branchFilesNotice({ replies: [], more: 0, commands: 0, pluginCalls: 1, commandReplies: ['a'] });
+  assert.match(plug.title, /ran 1 plug-in call$/);
+  assert.equal(branchFilesNotice({ replies: [], more: 0, commands: 0, pluginCalls: 1, commandReplies: ['a'] }, ['a']), null);
+  assert.match(branchFilesNotice({ replies: [reply], more: 0, commands: 2, pluginCalls: 1 }).text, /2 commands and 1 plug-in call\. Undo can’t put back what a command or a plug-in changed/);
 });
 
 // ---- replay ------------------------------------------------------------------------------------
+
+test('replay names a plug-in’s step, its approval and how it ended, with nothing hidden', () => {
+  const plugin = { server: 'Library', tool: 'search', kind: 'read', outcome: 'ok', durationMs: 5, bytes: 3 };
+  const lookup = { id: 'l1', tool: 'mcp__lib__search', plugin, args: { q: 'owls' }, ok: true, status: 'done', output: 'Owl' };
+  const round = { textTo: 0, thinkingTo: 0, permissions: [{ lookupId: 'l1', decision: 'ask', answer: 'once', reason: 'plug-in' }],
+    results: [{ tool: 'mcp__lib__search', lookupId: 'l1' }, { tool: 'mcp__lib__other', limit: 'not run', head: 'over the limit' }] };
+  const { steps } = replaySteps({ role: 'assistant', content: 'Done.', lookups: [lookup], request: { rounds: [round, { textTo: 5, thinkingTo: 0, results: [] }] } });
+  assert.deepEqual(steps.slice(1, 4).map((s) => s.title), ['Asked before: search (Library)', 'search (Library)', 'Not run: other (lib)']);
+  assert.match(steps[2].note, /Library › search: answered in 5 ms/);
+  assert.match(readFileSync(new URL('../js/chat/branchpanel.js', import.meta.url), 'utf8'), /l\.plugin \? visible\(l\.output/);
+});
 
 const lookup = (id, tool, more = {}) => ({ id, tool, status: 'done', ok: true, args: { path: 'a.txt' }, summary: `${tool} ${id}`, output: 'out', textAt: 0, ...more });
 const change = (over = {}) => ({ kind: 'modify', path: 'C:\\p\\a.txt', applied: true, undone: false, task: 'r', steps: [1], diff: { text: '@@ -1 +1 @@\n-a\n+b', added: 1, removed: 1 }, ...over });

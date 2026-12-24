@@ -44,6 +44,11 @@ pub enum EventKind {
     /// S2b: the permission engine decided a tool call (decision, tool, profile, the rule's
     /// name; never the call's arguments, paths or results).
     PermissionDecision,
+    /// D20: a plug-in started, stopped, failed or was switched off (its name, never a path).
+    McpServer,
+    /// D20: a plug-in's tool was called or refused (names, the decision and how it ended;
+    /// never its arguments or result).
+    McpCall,
 }
 
 /// One entry.

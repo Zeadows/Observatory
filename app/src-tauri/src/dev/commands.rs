@@ -542,7 +542,7 @@ impl Plan {
     }
 }
 
-pub(super) fn valid_args(args: &[String]) -> bool {
+pub(crate) fn valid_args(args: &[String]) -> bool {
     args.len() <= 64
         && args.iter().map(String::len).sum::<usize>() <= 2048
         && !args
@@ -551,7 +551,7 @@ pub(super) fn valid_args(args: &[String]) -> bool {
 }
 
 // Unicode General Category Cf, including bidi controls and zero-width format characters.
-fn is_format(c: char) -> bool {
+pub(crate) fn is_format(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}' | '\u{070f}'
         | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'

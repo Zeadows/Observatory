@@ -2,7 +2,8 @@
 // see the 2d-3/4 section of docs/architecture/2026-12-09-phase2c-chat-contract.md) as plain
 // lines for the view. Pure: no DOM, so it runs under `node --test`.
 
-import { TOOL_LABEL } from './toolfmt.js';
+import { toolName } from './toolfmt.js';
+import { isPluginTool, pluginResultText, visible } from './pluginfmt.js';
 import { decisionLine } from './permfmt.js';
 import { usedView } from './knowledgefmt.js';
 
@@ -399,11 +400,11 @@ export function roundView(r, i, total, delivery = 'answered', server = 'Ollama')
   if (typeof r.promptTokens === 'number') timing.push(`${fmt(r.promptTokens)} tokens in`);
   if (typeof r.outputTokens === 'number') timing.push(`${fmt(r.outputTokens)} out`);
   const calls = (r.toolCalls ?? []).map((c) => ({
-    name: TOOL_LABEL[c.name] || (c.name === 'load_skill' ? 'Load skill' : c.name),
-    args: c.args === null || c.args === undefined ? '' : JSON.stringify(c.args),
+    name: c.name === 'load_skill' ? 'Load skill' : toolName(c.name),
+    args: c.args === null || c.args === undefined ? '' : isPluginTool(c.name) ? visible(JSON.stringify(c.args)) : JSON.stringify(c.args),
   }));
   const results = (r.results ?? []).map((x) => {
-    const what = x.skill !== undefined ? `Skill ${x.skill}` : TOOL_LABEL[x.tool] || x.tool;
+    const what = x.skill !== undefined ? `Skill ${x.skill}` : x.plugin ? pluginResultText(x.plugin) : toolName(x.tool);
     const status = x.status === 'loaded' || x.status === 'done' ? 'returned'
       : x.status === 'not run' ? 'not run (limit)'
         // H1: the call didn't fit and the model was told how to fix it, or it repeated one.
@@ -416,7 +417,9 @@ export function roundView(r, i, total, delivery = 'answered', server = 'Ollama')
         + (c.applied && Array.isArray(c.steps) && c.steps.length ? ` · checkpoint step ${c.steps.join(', ')}` : '')
       : '';
     return {
-      line: `${what}: ${status} · ${charsText(x.chars ?? 0)}${changeText}`,
+      // D20: a plug-in call says how it ended itself.
+      line: x.plugin ? `${what} · ${charsText(x.chars ?? 0)} given to the model`
+        : `${what}: ${status} · ${charsText(x.chars ?? 0)}${changeText}`,
       head: x.head ?? null,
       change: c,
       lookupId: x.lookupId ?? null,

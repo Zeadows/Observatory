@@ -63,6 +63,19 @@ export function applyEvent(turn, ev, now = 0) {
       changed.add('start');
       break;
     case 'turn_started':
+      if (turn.startingPlugin) {
+        turn.startingPlugin = null;
+        changed.add('status');
+      }
+      break;
+    // D20: the plug-ins this chat uses start before the first request.
+    case 'plugin_start':
+      turn.startingPlugin = ev.name || 'a plug-in';
+      changed.add('status');
+      break;
+    case 'plugin_note':
+      turn.pluginNote = ev.note ?? null;
+      changed.add('status');
       break;
     case 'compacting':
       turn.compacting = true;
@@ -208,6 +221,7 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
     ...(turn.overflow ? { errorKind: 'context_overflow', errorDetail: turn.overflow } : {}),
     stats: turn.stats,
     interrupted,
+    ...(turn.pluginNote ? { pluginNote: turn.pluginNote } : {}),
     ...(turn.skills.length ? { skills: turn.skills } : {}),
     ...(turn.lookups.length ? { lookups: turn.lookups.filter((l) => l.status !== 'running' && l.status !== 'asking') } : {}),
   };
@@ -246,6 +260,7 @@ export function liveStatusText(turn, { stopping = false, showReasoning = true } 
     // With reasoning shown, the reasoning block above says it already.
     return showReasoning ? '' : 'Thinking (hidden; choose Thinking or Verbose in Settings to see it)';
   }
+  if (turn.phase === 'waiting' && turn.startingPlugin) return `Starting the plug-in ${turn.startingPlugin}…`;
   if (turn.phase === 'waiting') return 'Waiting for the model';
   return '';
 }

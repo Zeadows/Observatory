@@ -1181,7 +1181,7 @@ its version number are unchanged.
 |---|---|---|---|
 | `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
 | `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
-| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `commandReplies` are the ids of the replies that ran the `commands`. Changes nothing | invalid id, chat not found |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, pluginCalls, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `pluginCalls` counts plug-in calls (D20) not marked as only reading or using the network; `commandReplies` are the ids of the replies that ran the `commands` or those calls. Changes nothing | invalid id, chat not found |
 | `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
 
 Changed commands:
@@ -2081,6 +2081,110 @@ only when changed. Ollama's request body is unchanged.
 While `unsaved` is true, a close of the main window is held back and the main window gets the
 `close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
+
+## Stage D20: plug-ins, local MCP servers (added 2026-12-24)
+
+Design: `2026-12-09-d20-mcp-design.md`. A plug-in is an ordinary program running as me; nothing
+here confines it.
+
+### Commands
+
+Each resolves the plug-in state below. `chatId` null is the next new chat.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `mcp_get` | `chatId` | |
+| `mcp_pick` | `kind`: `program`, `script`, `folder` | The system's window. Resolves `{ path }`, null when cancelled. A program or script path is only accepted by `mcp_save` when it was chosen here or is already stored |
+| `mcp_save` | `chatId`, `plugin`: `{ id?, name, path, script?, args, env, timeoutSecs? }` | New: saved switched off. A change to what runs switches it off, and tools that ran without asking go back to asking |
+| `mcp_action` | `chatId`, `id`, `action`: `enable`, `disable`, `stop`, `check`, `resetTools`, `remove` | `enable` is a raise (native window), then starts it once to list its tools. `remove` also deletes `<data>/plugins/<id>`; the state then has `notice` when that failed |
+| `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure`; `fingerprint?` | `allow` is a raise, also when it was allowed as another kind, and refused for `notSure`. Another kind alone turns `allow` into `ask`. `fingerprint` is the one the page showed: anything but switching off is refused when it is missing or not the stored one |
+| `mcp_tool_definition` | `id`, `tool` | What each request carries about the tool: `{ fingerprint, name, description, cutFrom, parameters }`, `parameters` as JSON text, `cutFrom` the description's full length when only its start is sent, or null. Refused for a tool that can't be sent. Starts the plug-in if needed. The texts are raw; the page writes unseen characters as `\u{…}` |
+| `mcp_set_chat` | `chatId`, `id`, `on` | Kept in memory per chat, never in a chat file |
+
+State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered,
+chat: { id, coding, plan, bypass }, confirm: { available, note }, notice? }`. A server: `{ id, name, path,
+sha256, script: { path, sha256 } | null, args, env, enabled, timeoutSecs, unverified (why, or
+null), unsealed, changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
+failed, reason?, pid?, memoryBytes?, processes? }, folder, onHere, tools: [{ name, setting, kind,
+description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }`.
+
+### Storage
+
+`settings.json` `mcpServers`: the servers with their confirmed hashes and, per tool, `setting`,
+`kind`, the fingerprint of the definition I looked at, and the start of its description. Every entry
+is checked each time it is read; a wrong one is left out and an unknown value counts as the
+strictest. `settings_save` refuses the key. A restore keeps this PC's own entries.
+
+An entry that is enabled, has an `allow` tool or holds a confirmed hash carries a `seal`: HMAC-SHA-256 over its id, name,
+files, hashes, arguments, environment, whether it is enabled, and each `allow` with its kind,
+hints and fingerprint. The key is `<data>/plugins.key`, 32 random bytes made when first needed and
+never part of a backup, an export or the log. With a missing or wrong seal the entry reads as
+disabled with no confirmed hash, every `allow` as `ask`, and `unsealed` is true until I confirm it again. This stops
+copied, restored and hand-edited files from enabling anything. It does not stop a program that
+already runs as me: it can read the key. **Known limit:** an older entry I did confirm on this PC
+keeps a valid seal, so putting it back by hand switches it on again (its files are still checked).
+A new key at every switch-off would end that, but the key and `settings.json` are two files: a
+failed write between them would switch off every other plug-in.
+
+The confirmation shows every path, argument and environment entry in full, escaped and each on a
+numbered line. An entry that would need more than 24 lines for them can't be saved.
+
+### Starting and calling
+
+- Before every start: absolute path on a local disk, no link or junction in it, no shell, batch or
+  `#!` file (on Linux only an ELF program), and the hash of the opened file equals the confirmed one. A different hash disables
+  the plug-in and fills `changedFile`. On Windows the files stay held until the handshake is done,
+  so what was checked is what runs. **Linux doesn't lock an open file:** there a program running as
+  me could swap a file between the check and the start.
+- Only the program and the script are checked, not the libraries or scripts they load. An entry is
+  marked unverified when it is a package runner, an interpreter without a script, a known launcher
+  (`openzim-mcp`) or has an environment entry that loads other code (`config::LOADERS`).
+- Refusing shells (by file name) and secrets (by common names) is a reminder, not a guarantee: a
+  renamed shell and an unusual name pass.
+- The process gets an almost empty environment, its own folder, and its own job, which it is
+  in before it runs. JSON-RPC, one message per line, protocol 2025-06-18. Handshake 10 s, a call
+  20 s (5 to 120), then `notifications/cancelled` and 2 s, then the whole tree is ended. Messages
+  over 4 MiB, a tool list over 8 MiB, a request id over 128 bytes or more than 8 unread answers to
+  its own requests end it. Stopped after 10 idle minutes and on exit. Requests from the plug-in are
+  refused.
+- A reply starts the plug-ins of its chat before its first request and fixes its tools then: at
+  most 32, a definition at most 8 KiB and 32 levels deep, named `mcp__<plug-in>__<tool>`. One that fails is left out
+  with a note. A tool that was not offered, was switched off or changed since is refused. Calls count
+  as lookups. Any tool call's arguments nested over 32 levels are replaced by a note when they arrive,
+  because they are saved with the chat. A result is cut to 6,000 characters and sent as untrusted data.
+- Needs the Coding profile; no workspace folder is needed. Never for a model on another
+  computer. Plan mode offers only `read` and `network` tools.
+
+### Decisions
+
+Rules: `pluginOff`, `pluginToolOff`, `pluginRemote`, `planReadOnly`, `pluginNotSure`,
+`pluginAsk`, `pluginAllowed`. Which plug-ins are on belongs to the chat, like its knowledge
+collections: switching versions keeps it. Bypass, chat approvals and saved allow rules never remove a plug-in
+tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every later command,
+change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
+replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
+(`approvesPlan`) whose reply ran a plug-in call saves `planAfterPlugin` (the plug-in's name) on the
+approving message (also when Plan mode replies right after that one revised the plan), and every reply to that message starts with the gate closed, also when it is
+answered again or edited. In **Bypass** the gate is closed for commands and file changes as soon as
+a plug-in's tools are offered in the reply, because their descriptions are the plug-in's own text;
+a plug-in tool set to `allow` still runs until a result came in. A call that can't start its
+plug-in ends with that error; the plug-in is not started a second time for it.
+
+The ask card's `scope` has `kind: "plugin"` with `plugin: { serverId, server, program, unverified,
+tool, kind, args }`, where `args` is a list of `[name, value as the exact JSON text sent]`. After a
+plug-in's result it has `outside` (the plug-in's name) and `outsideHow`: `result`, `plan` (it came in
+with the approved plan) or `offered` (only its tools' descriptions, in Bypass). Only `once` and `deny`
+are accepted for a plug-in call.
+
+### Events and records
+
+- `plugin_start { name }` before a plug-in starts, `plugin_note { note }` when something was left
+  out; the note is stored on the message as `pluginNote`.
+- A call is a lookup record with `plugin`: the fields above and, when it ran, `durationMs`, `bytes`
+  and `outcome` (`ok`, `error`, `timeout`, `cancelled`, `killed`, `failed`). The round's `results`
+  entry carries the same `plugin`.
+- The log and the events (`mcp_server`, `mcp_call`) hold names, the decision, the outcome, the
+  time and the size, never arguments or results.
 
 ## Stage S16: knowledge collections (added 2026-12-24)
 

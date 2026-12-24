@@ -48,6 +48,7 @@ mod game_mode;
 mod knowledge;
 mod lifecycle;
 mod local_ai;
+mod mcp;
 mod models;
 /// S10: the pop-out Monitor window.
 mod monitor_window;
@@ -290,6 +291,13 @@ fn main() {
             dev::bridge::dev_attach,
             dev::bridge::dev_pdf_bytes,
             // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+            mcp::bridge::mcp_get,
+            mcp::bridge::mcp_pick,
+            mcp::bridge::mcp_save,
+            mcp::bridge::mcp_action,
+            mcp::bridge::mcp_set_tool,
+            mcp::bridge::mcp_tool_definition,
+            mcp::bridge::mcp_set_chat,
             permissions::bridge::permissions_get,
             permissions::bridge::permission_set_mode,
             permissions::bridge::chat_set_effort,

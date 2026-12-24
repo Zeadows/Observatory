@@ -41,13 +41,14 @@ export function placePopover(anchor, size, view) {
  *              is offered to the keyboard in the footer); `on` keeps it visible.
  *   search     { label, placeholder, empty } to filter while typing, else null
  *   footer     (activeOption) => [nodes], redrawn as the highlight moves (optional)
+ *   multiple   several options can be on at once (the caller redraws with `update`)
  *   onPick     (id, picker) => void; the caller closes the list when the choice is taken
  *   onClose    () => void
  * Returns { close(), isOpen(), update(groups), setStatus(text), setBusy(bool), el }.
  */
 export function openPopover({
   anchor, label, heading = null, note = null, groups, search = null, footer = null,
-  className = '', onPick, onClose,
+  className = '', multiple = false, onPick, onClose,
 }) {
   openOne?.close({ focus: false });
   serial += 1;
@@ -85,6 +86,7 @@ export function openPopover({
   list.id = `${uid}-list`;
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', label);
+  if (multiple) list.setAttribute('aria-multiselectable', 'true');
   if (noteEl) list.setAttribute('aria-describedby', noteEl.id);
   const empty = el('p', 'popover-empty', search?.empty ?? '');
   empty.setAttribute('role', 'status');

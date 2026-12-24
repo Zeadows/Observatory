@@ -79,6 +79,24 @@ fn commands_run(m: &Message) -> usize {
         .count()
 }
 
+/// How many plug-in calls of `m` ran that may have changed files (D20): every one you did not
+/// mark as only reading or using the network. Observatory can't see what a plug-in changes.
+fn plugin_calls_run(m: &Message) -> usize {
+    m.get("lookups")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_object()?.get("plugin")?.as_object())
+        .filter(|p| {
+            p.get("outcome").is_some()
+                && !matches!(
+                    p.get("kind").and_then(JsonValue::as_str),
+                    Some("read" | "network")
+                )
+        })
+        .count()
+}
+
 /// The start of a message on one line.
 fn preview(m: &Message) -> String {
     let words: Vec<&str> = m.content().split_whitespace().take(PREVIEW_CHARS).collect();
@@ -373,8 +391,9 @@ impl ChatService {
 
     /// S15: what on disk may come from a branch that is not shown: `{ replies: [{ messageId,
     /// question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands,
-    /// commandReplies }`, the newest reply first. `canUndo` is worked out without changing anything; `reason` says why
-    /// not. `commands` counts commands those branches ran, whose changes no Undo record covers, and
+    /// pluginCalls, commandReplies }`, the newest reply first. `canUndo` is worked out without changing anything; `reason` says why
+    /// not. `commands` and `pluginCalls` count the commands and the plug-in calls (that may change
+    /// files) those branches ran, whose changes no Undo record covers, and
     /// `commandReplies` are the replies that ran them.
     pub fn branch_files(&self, chat_id: &str) -> Result<Value, String> {
         check_chat_id(chat_id)?;
@@ -395,12 +414,14 @@ impl ChatService {
             .map(|r| (r.id.as_str(), r))
             .collect();
         let mut commands = 0;
+        let mut plugin_calls = 0;
         let mut command_replies: Vec<&str> = Vec::new();
         let mut found: Vec<(&Message, &RecordedReply, Vec<Value>)> = Vec::new();
         for m in &recorded.hidden {
-            let ran = commands_run(m);
-            if ran > 0 {
+            let (ran, called) = (commands_run(m), plugin_calls_run(m));
+            if ran + called > 0 {
                 commands += ran;
+                plugin_calls += called;
                 command_replies.push(m.id());
             }
             let Some(reply) = by_id.get(m.id()).copied() else {
@@ -472,6 +493,7 @@ impl ChatService {
             "replies": replies,
             "more": more,
             "commands": commands,
+            "pluginCalls": plugin_calls,
             "commandReplies": command_replies,
         }))
     }
