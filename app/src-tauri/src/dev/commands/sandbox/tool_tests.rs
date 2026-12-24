@@ -2,7 +2,9 @@
 //! installed says "SKIPPED"; what ran is printed too (`cargo test sandbox -- --nocapture`).
 
 use super::*;
+use crate::dev::commands::process::platform;
 use crate::dev::commands::run_readonly_git;
+use std::io::Read;
 
 /// Runs a test with the setting for other running programs off, then on.
 fn off_and_on(test: fn()) {
@@ -281,7 +283,6 @@ fn git_works() {
 /// Observatory's own Git calls may change nothing at all. A stand-in for Git tries to.
 #[test]
 fn read_only_git_gets_no_folder() {
-    use std::os::unix::fs::PermissionsExt;
     if level_or_skip("read-only git").is_none() {
         return;
     }
@@ -300,23 +301,46 @@ fn read_only_git_gets_no_folder() {
     assert_eq!(record["writable"], json!([]));
     assert_eq!(record["redirected"], json!([]));
 
+    // The app refuses a Git from anywhere but the system's folders, so the stand-in is started one
+    // step further down, with the same limits.
+    let setup = super::super::prepare(&plan, true, false).unwrap();
+    assert_eq!(&setup.report, record);
+    let script = "for f in new file.txt /dev/shm/observatory-git \"$0\"; do\n  if (echo x >> \"$f\") 2>/dev/null; then echo \"changed $f\"; else echo held; fi\ndone\necho x > /dev/null && echo device\n";
     let programs = TempDir::in_workspace();
-    let fake = programs.0.join("git");
-    let script = "#!/bin/sh\nfor f in new file.txt /dev/shm/observatory-git \"$0\"; do\n  if (echo x >> \"$f\") 2>/dev/null; then echo \"changed $f\"; else echo held; fi\ndone\necho x > /dev/null && echo device\n";
+    let fake = programs.0.join("git.sh");
     fs::write(&fake, script).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut plan = Plan::prepare(&folders, &call).unwrap();
-    plan.target = fake.canonicalize().unwrap();
-    plan.executable = fake;
-    let output = run_readonly_git(&plan, &limits(None), &CancelToken::new());
-    assert_eq!(
-        stdout(&output).trim(),
-        "held\nheld\nheld\nheld\ndevice",
-        "{}",
-        output.model
-    );
+    let run = |setup: &super::super::Setup| {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg(&fake)
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let folder = crate::win_fs::open_no_follow(&dir.0).unwrap();
+        let (mut child, tree) = platform::spawn(command, &folder, setup).unwrap();
+        // The pipes don't wait, so read them once it has ended.
+        while !platform::exited(&mut child).unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(tree);
+        let mut said = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+        child.wait().unwrap();
+        said
+    };
+    assert_eq!(run(&setup).trim(), "held\nheld\nheld\nheld\ndevice");
     assert!(!dir.0.join("new").exists());
     assert_eq!(fs::read_to_string(dir.0.join("file.txt")).unwrap(), "one\n");
+    // The attempts are real: an ordinary command's limits let it write in the project.
+    let ordinary = super::super::prepare(&plan, false, false).unwrap();
+    assert!(run(&ordinary).starts_with("changed new\nchanged file.txt\n"));
+    let _ = fs::remove_file("/dev/shm/observatory-git");
 }
 
 #[test]
@@ -361,35 +385,120 @@ fn go_works() {
     tool(&dir.0, "go", &["test"]);
 }
 
-/// Only with local connections allowed: .NET's build programs talk to each other that way.
+/// Every major version installed builds one project. Before .NET 10 the first `dotnet` of an
+/// account makes a lock in `/tmp`, which nothing can move, so that one fails; once NuGet's marker
+/// is in the home folder it works.
 #[test]
 fn dotnet_builds_offline() {
     if level_or_skip("dotnet").is_none() {
         return;
     }
-    let dir = TempDir::in_workspace();
-    let Some(version) = tool(&dir.0, "dotnet", &["--version"]) else {
+    let Ok(listed) = Command::new("dotnet").arg("--list-sdks").output() else {
+        eprintln!("SKIPPED: dotnet is not installed");
         return;
     };
-    let major = stdout(&version)
-        .trim()
-        .split('.')
-        .next()
-        .unwrap()
-        .to_owned();
+    // Lines like `8.0.428 [/usr/share/dotnet/sdk]`, oldest first: the last of each major.
+    let mut sdks = BTreeMap::new();
+    for line in String::from_utf8(listed.stdout).unwrap().lines() {
+        let version = line.split(' ').next().unwrap();
+        let major: u32 = version.split('.').next().unwrap().parse().unwrap();
+        sdks.insert(major, version.to_owned());
+    }
+    assert!(!sdks.is_empty(), "dotnet has no SDK");
+    let mut wrong = Vec::new();
+    for (major, sdk) in &sdks {
+        for used_before in [false, true] {
+            let dir = TempDir::in_workspace();
+            dotnet_project(&dir.0, "tiny", *major, &[]);
+            pin_sdk(&dir.0, sdk);
+            let output = dotnet(&dir.0, &["build"], used_before, 300);
+            let built = dir.0.join(format!("bin/Debug/net{major}.0/tiny.dll"));
+            let works = output.details["exitCode"] == 0 && built.is_file();
+            let took = output.details["durationMs"].clone();
+            eprintln!(
+                "dotnet build, SDK {sdk}, used before: {used_before}, built: {works}, ms: {took}"
+            );
+            if works != (*major >= 10 || used_before) {
+                wrong.push(format!("SDK {sdk}, {used_before}: {}", output.model));
+            }
+        }
+    }
+    // With local connections blocked, also only printed.
+    let (major, sdk) = sdks.last_key_value().unwrap();
+    let dir = TempDir::in_workspace();
+    dotnet_project(&dir.0, "tiny", *major, &[]);
+    pin_sdk(&dir.0, sdk);
+    BLOCK_SERVICES.set(true);
+    let output = dotnet(&dir.0, &["build"], true, 120);
+    BLOCK_SERVICES.set(false);
+    let works = output.details["exitCode"] == 0;
+    eprintln!("dotnet build, SDK {sdk}, blockServices: true, built: {works}");
+    if !works {
+        eprintln!("{}", output.model);
+    }
+    // Several projects: one process builds them. More of them talk over sockets in `/tmp`, so
+    // what happens without `-m:1` is only printed, for the design note.
+    for args in [&["build", "app", "-m:1"][..], &["build", "app"]] {
+        let dir = TempDir::in_workspace();
+        pin_sdk(&dir.0, sdk);
+        for name in ["one", "two"] {
+            fs::create_dir(dir.0.join(name)).unwrap();
+            dotnet_project(&dir.0.join(name), name, *major, &[]);
+        }
+        fs::create_dir(dir.0.join("app")).unwrap();
+        dotnet_project(&dir.0.join("app"), "app", *major, &["one", "two"]);
+        let output = dotnet(&dir.0, args, true, 120);
+        let works = output.details["exitCode"] == 0;
+        eprintln!("dotnet {}, three projects, built: {works}", args.join(" "));
+        if !works {
+            eprintln!("{}", output.model);
+        }
+        if !works && args.contains(&"-m:1") {
+            wrong.push(format!("three projects: {}", output.model));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+fn pin_sdk(dir: &Path, sdk: &str) {
+    let text = json!({"sdk": {"version": sdk, "rollForward": "disable"}});
+    fs::write(dir.join("global.json"), text.to_string()).unwrap();
+}
+
+fn dotnet_project(dir: &Path, name: &str, major: u32, uses: &[&str]) {
+    let references: String = uses
+        .iter()
+        .map(|n| format!("<ProjectReference Include=\"../{n}/{n}.csproj\" />"))
+        .collect();
     fs::write(
-        dir.0.join("tiny.csproj"),
+        dir.join(format!("{name}.csproj")),
         format!(
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net{major}.0</TargetFramework></PropertyGroup></Project>\n"
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net{major}.0</TargetFramework></PropertyGroup><ItemGroup>{references}</ItemGroup></Project>\n"
         ),
     )
     .unwrap();
-    fs::write(
-        dir.0.join("Program.cs"),
-        "System.Console.WriteLine(6 * 7);\n",
+    let code = "System.Console.WriteLine(6 * 7);\n";
+    fs::write(dir.join("Program.cs"), code).unwrap();
+}
+
+/// Runs `dotnet` for an account that has used it before, or never.
+fn dotnet(dir: &Path, args: &[&str], used_before: bool, seconds: u64) -> Output {
+    let user = TempDir::in_workspace();
+    if used_before {
+        let migrations = user.0.join(".local/share/NuGet/Migrations");
+        fs::create_dir_all(&migrations).unwrap();
+        fs::write(migrations.join("1"), "").unwrap();
+    }
+    let folders = [dir.to_str().unwrap().to_owned()];
+    let call = json!({"program": "dotnet", "args": args, "cwd": "."});
+    let mut plan = Plan::prepare(&folders, &call).unwrap();
+    plan.env.retain(|(name, _)| *name != "HOME");
+    plan.env.push(("HOME", user.0.clone().into_os_string()));
+    run(
+        &plan,
+        &limits(Some(
+            &json!({"seconds": seconds, "blockServices": BLOCK_SERVICES.get()}),
+        )),
+        &CancelToken::new(),
     )
-    .unwrap();
-    tool(&dir.0, "dotnet", &["build"]);
-    let built = dir.0.join(format!("bin/Debug/net{major}.0/tiny.dll"));
-    assert!(built.is_file());
 }

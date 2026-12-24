@@ -74,6 +74,14 @@ const CACHES: &[(&str, &str)] = &[
 /// and not writable like the other tools' downloads.
 const NUGET: &str = "NUGET_PACKAGES";
 
+/// Where a program keeps locks and sockets while it runs. Commands never got the desktop's own.
+/// Without one, .NET (10 and newer) makes its named locks in the home folder and stops when it can't.
+const RUNTIME: &str = "XDG_RUNTIME_DIR";
+
+/// Tells .NET builds to compile without the shared compiler program. That one listens in `/tmp`,
+/// whatever `TMPDIR` says, so it can't start here and each build would wait for it first.
+const DOTNET_COMPILER: (&str, &str) = ("UseSharedCompilation", "false");
+
 /// Set only when the command already has it (the quick Python check). Python runs what it finds
 /// there, so it always goes with the command's temporary files and is never kept.
 const PYCACHE: (&str, &str) = ("PYTHONPYCACHEPREFIX", "pycache");
@@ -320,6 +328,8 @@ fn settings(plan: &Plan, run: &home::RunFolder) -> Vec<(&'static str, OsString)>
     {
         env.push((NUGET, packages.into_os_string()));
     }
+    env.push((RUNTIME, run.temp.clone().into_os_string()));
+    env.push((DOTNET_COMPILER.0, DOTNET_COMPILER.1.into()));
     if has_pycache {
         env.push((PYCACHE.0, run.temp.join(PYCACHE.1).into_os_string()));
     }

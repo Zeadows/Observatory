@@ -604,7 +604,7 @@ mod platform {
 }
 
 #[cfg(target_os = "linux")]
-mod platform {
+pub(super) mod platform {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -715,7 +715,7 @@ mod platform {
         }
     }
 
-    pub fn pump(pipe: &mut impl Read, tail: &mut Tail, cap: usize) -> io::Result<()> {
+    pub(super) fn pump(pipe: &mut impl Read, tail: &mut Tail, cap: usize) -> io::Result<()> {
         for _ in 0..32 {
             if !read_available(pipe, tail, cap, 8192)? {
                 break;
