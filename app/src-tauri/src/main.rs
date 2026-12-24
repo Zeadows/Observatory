@@ -51,6 +51,7 @@ mod knowledge;
 mod lifecycle;
 mod local_ai;
 mod mcp;
+mod memory;
 mod models;
 /// S10: the pop-out Monitor window.
 mod monitor_window;
@@ -226,6 +227,14 @@ fn main() {
             knowledge::bridge::knowledge_cancel,
             knowledge::bridge::knowledge_pdf_bytes,
             knowledge::bridge::knowledge_pdf_text,
+            memory::bridge::memory_list,
+            memory::bridge::memory_save,
+            memory::bridge::memory_pin,
+            memory::bridge::memory_delete,
+            memory::bridge::memory_forget,
+            memory::bridge::memory_export,
+            memory::bridge::memory_import,
+            memory::bridge::memory_targets,
             chat::bridge::chat_export,
             chat::bridge::chats_delete_all,
             chat::bridge::chat_request_body,

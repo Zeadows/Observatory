@@ -22,7 +22,7 @@ import {
 /** Adds the card to the Data panel. Returns { refresh() } (called when the tab is shown). */
 export function buildBackup(panel, api) {
   const box = card(panel, 'Back up and restore',
-    'A backup is a dated folder holding your chats, attached files (including ones not sent yet), settings, skills, knowledge collections and the trash, with a checksum for every file. Logs, exports, Undo records and workspace search vectors are not included. A restore on this PC keeps the Undo records already here; on another PC, Undo isn’t available for earlier changes. Choose a folder outside Observatory, ideally on another drive.');
+    'A backup is a dated folder holding your chats, attached files (including ones not sent yet), settings, skills, knowledge collections, memory and the trash, with a checksum for every file. Logs, exports, Undo records and workspace search vectors are not included. A restore on this PC keeps the Undo records already here; on another PC, Undo isn’t available for earlier changes. Choose a folder outside Observatory, ideally on another drive.');
 
   // Pending restore banner.
   const pending = el('div', 'backup-pending');
@@ -176,7 +176,7 @@ export function buildBackup(panel, api) {
   async function stage(r) {
     const ok = await confirmDialog({
       title: 'Restore this backup?',
-      message: `The next time Observatory starts, your chats, attached files, settings, skills, knowledge collections and trash are replaced by the backup from ${whenText(r.createdAt)}. Your current data is backed up first, and you can cancel until then.`,
+      message: `The next time Observatory starts, your chats, attached files, settings, skills, knowledge collections, memory and trash are replaced by the backup from ${whenText(r.createdAt)}. Your current data is backed up first, and you can cancel until then.`,
       confirmLabel: 'Restore on next start',
       danger: true,
     });

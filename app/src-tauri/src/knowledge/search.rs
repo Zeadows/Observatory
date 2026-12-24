@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// A question before a reply should not wait long for its embedding.
-const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Passages from one file, so one long document does not fill the answer.
 const PER_FILE: usize = 4;
 /// With less room than this (in characters) nothing is searched.
@@ -90,7 +90,7 @@ impl Hit<'_> {
 }
 
 /// Which of the `wanted` words a text in lower case has, without copying it.
-fn matching<'w>(lower: &str, wanted: &'w HashSet<String>) -> HashSet<&'w str> {
+pub(crate) fn matching<'w>(lower: &str, wanted: &'w HashSet<String>) -> HashSet<&'w str> {
     let mut found = HashSet::new();
     each_word(lower, true, |word| {
         if let Some(word) = wanted.get(word) {

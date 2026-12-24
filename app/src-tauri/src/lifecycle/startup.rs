@@ -251,6 +251,11 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
             "Knowledge collections won’t work until it is a folder.",
         ),
         (
+            &paths.memory,
+            "memory",
+            "Saved notes won’t be used or saved until it is a folder.",
+        ),
+        (
             &paths.exports,
             "exports",
             "Exporting chats won’t work until it is a folder.",
@@ -431,6 +436,7 @@ impl Services {
                     audit,
                     trash,
                     knowledge: service.knowledge(),
+                    memory: service.memory(),
                 },
                 Arc::clone(&picker),
                 Arc::clone(&chosen),

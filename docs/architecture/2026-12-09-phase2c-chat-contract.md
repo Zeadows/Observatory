@@ -2313,3 +2313,35 @@ Granted to the main window only:
 | chat file | `quickAsk: "YYYY-MM-DD"` on a day's Quick asks chat. |
 | user message | `quickAsk: true` on a question that starts fresh. Requests to a model on this PC leave out what came before the last such question. |
 | `message.request` | `historyChoice: { choice: "quick", …, withheld }` when messages were left out for that reason. |
+
+## Stage H7: project memory (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-project-memory.md`. Errors are plain sentences.
+A scope id is `about` or 24 hex digits, made from the folder as project trust compares it (only
+the file is called `project-<id>.json`).
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `memory_list` | — | `{ scopes: Scope[], damaged, maxNotes, maxTitle, maxBody }` | the folder can't be read |
+| `memory_targets` | `{ chatId?: string }` | `[{ id, name, folder }]`: where a note from this chat can go | chat not found |
+| `memory_save` | `{ note: { scope, id?, title, body, pinned?, chatId?, messageId? } }`. Without `id`, a new note. `chatId` and `messageId` name the reply it was made from | the note | empty or too long text, a hidden character, holds a secret, 200 notes in the scope, damaged or newer file |
+| `memory_pin` | `{ scope, id, pinned }` | nothing | no such note |
+| `memory_delete` | `{ scope, id }` | nothing | no such note |
+| `memory_forget` | `{ scope?: string }`; without one, every scope | how many notes were deleted | — |
+| `memory_export` | `{ scope }` | `{ path, folder, name }` or `{ cancelled: true }`. The system dialog runs in Rust | nothing to export |
+| `memory_import` | `{ scope, confirm?: string }`. Without `confirm` it opens the file dialog and saves nothing | `{ id, file, notes: [{ title, body, flagged, double } \| { title, reason }] }` or `{ cancelled: true }` | not a readable file |
+| | with `confirm`, the `id` of the notes shown last | `{ added, double, refused: [{ title, reason }] }`; none is pinned | that import is no longer waiting |
+
+- `Scope`: `{ id, kind, name, folder, state: "ok" | "newer" | "unread", reason?, current, memories }`.
+- A note: `{ id, title, body, pinned, pinnedAt?, flagged, createdAt, updatedAt, lastUsedAt?, usedIn:
+  [{ id, title | null, at }], source: { kind: "you" | "reply" | "proposal" | "import", chatId?,
+  messageId?, chat?, after?, file?, open? } }`. `after` lists what the model had read before it
+  proposed the note. `open` says whether the chat still exists.
+
+| Existing | H7 additions |
+|---|---|
+| `chat_estimate` | `parts.memory` (characters, the most the notes may take), only when a scope is on and the chat can use it. |
+| `message.request` | `memory: { scopes: [{ id, name }], budget, memories: [{ scope, scopeName, id, title, text, pinned, keywordMatch, embeddingMatch }], message?, sentChars?, note?, quiet }`, absent when off. `message` is the user-role message as sent, right after the newest question and before knowledge passages. `budget` is in characters. `workspaceContextSent: true` stands beside it in a record cut down to its summary, when workspace context was sent. `quiet` means the chat need not show a line for it. A round's `tokenBreakdown` has `memory` when notes went with it. |
+| a lookup, `ask` event | the `remember` tool. The card's `scope` is `{ kind: "memory", memory: { scope, scopeName, folder, title, body, flagged, readInReply, readEarlier, copiedFrom } }`; the only answers are once and deny. The lookup's `memory` is the same with `saved` and `id`. Rules: `memoryProposal`, `memoryOff`, `memoryRemote`, `memoryRefused`. |
+| settings | `memory: { about, project, propose, answerTokens }`, defaults off, off, off and 600 (100 to 4000); `null` puts the defaults back. |
+| `usage_get`, backups, manifest | `folders.memory`; `counts.memory` and the store `memory`; store version `memory: 1`. |

@@ -732,6 +732,7 @@ impl UsageService {
                 "commandCaches": cfg!(target_os = "linux")
                     .then(|| measure(&self.paths.sandbox.join("c"))),
                 "knowledge": measure(&self.paths.knowledge),
+                "memory": measure(&self.paths.memory),
                 "models": measure(models_dir),
             },
             "models_dir_source": if chosen { "chosen" } else { "default" },

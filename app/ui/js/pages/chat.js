@@ -44,6 +44,8 @@ import { startEmptyState } from '../chat/emptystate.js';
 import { startTurns } from '../chat/turns.js';
 import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
+import { draftFrom, memoryOn } from '../chat/memoryfmt.js';
+import { noteForm } from '../settings/noteform.js';
 import { startKnowledgeChip } from '../chat/knowledgechip.js';
 import { startHistoryNote } from '../chat/historynote.js';
 import { startReplyActions } from '../chat/replyactions.js';
@@ -219,6 +221,7 @@ export function startChat(tauri, settings) {
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
     knowledgeUsed: (chatId, messageId) => api.knowledgeUsed(chatId, messageId),
+    remember: (view, msg, text) => rememberThis(view, msg, text), // H7
     // S5: the overflow error's actions and the summary line above summarised messages.
     overflow: (view, id) => ctx.overflowAction(view, id),
     summaryView: (view, a) => ctx.summaryView(view, a),
@@ -229,6 +232,27 @@ export function startChat(tauri, settings) {
     asksChanged: (view) => { if (view === state.current) ctx.askBar?.sync(); },
     windowChanged: (view) => { if (view === state.current) ctx.find?.refresh({ quiet: true }); },
   };
+
+  /** H7: "Remember this": a draft from the reply, saved only from the form. */
+  async function rememberThis(view, msg, text) {
+    const chatId = view.chat.id;
+    if (!chatId) return;
+    try {
+      const scopes = await api.memoryTargets(chatId);
+      if (!scopes.length) {
+        toast('This chat has no memory to save to. Project notes need a Coding chat with a workspace folder; notes about you have their own switch in Library › Memory.', { kind: 'error', timeout: 8000 });
+        return;
+      }
+      const saved = await noteForm({
+        title: 'Remember this', scopes, note: draftFrom(text),
+        sub: 'A note for future chats. Shorten it to what a new chat needs to know.',
+        save: (note) => api.memorySave({ ...note, chatId, messageId: msg.id }),
+      });
+      if (saved) toast(saved.flagged ? 'Saved. It reads like instructions to a model, so it is marked in Library › Memory.' : 'Saved to memory. You can edit it in Library › Memory.');
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+  }
 
   const makeView = (chat, versions = null) => new ChatView(chat, handlers, { versions });
   const newDraft = () => makeView({ id: null, title: 'New chat', messages: [] });
@@ -556,6 +580,7 @@ export function startChat(tauri, settings) {
   // (a reload) keeps that instead.
   let sideApplied = false;
   settings.onChange((s) => {
+    document.documentElement.toggleAttribute('data-memory-on', memoryOn(s)); // H7: "Remember this"
     if (sideApplied || !s) return;
     sideApplied = true;
     if (ctx.side.sessionChose()) return;
@@ -575,6 +600,7 @@ export function startChat(tauri, settings) {
     if (models.reachable === false || (models.reachable && !models.models.length)) ctx.loadModels();
   }
   document.addEventListener('visibilitychange', catchUp);
+  window.addEventListener('observatory:open-chat', (e) => navigate('chat', () => ctx.openChat(e.detail.id))); // H7: from Library › Memory
   window.addEventListener('observatory:chats-changed', () => ctx.refreshList()); // after an import
   // S8a: a model was downloaded, or Local AI was switched on or off: ask Ollama again.
   window.addEventListener('observatory:models-changed', () => ctx.loadModels());

@@ -13,6 +13,7 @@ import { pluginAskRows, pluginArgRows, outsideText, PLUGIN_ACCESS } from './plug
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
 import { commandFacts, commandAskText, commandAccessText } from './commandsteps.js';
+import { proposalBody } from './memorycard.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
@@ -48,23 +49,24 @@ export function askCard(lookup) {
   const change = lookup.change && typeof lookup.change === 'object' ? lookup.change : null;
   const command = lookup.scope?.kind === 'command';
   const plugin = lookup.scope?.kind === 'plugin' ? lookup.scope.plugin ?? {} : null; // D20
+  const memory = lookup.scope?.kind === 'memory' ? lookup.scope.memory ?? {} : null; // H7
   const card = el('div', change ? 'ask-card ask-change' : 'ask-card');
   card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool, plugin)}?`);
+  card.setAttribute('aria-label', memory ? 'Save this note to memory?' : `Allow ${askToolLabel(lookup.tool, plugin)}?`);
   card.dataset.lookupId = lookup.id;
   const commandText = command ? commandAskText(lookup.scope) : null;
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : commandText ? commandText.title : plugin ? `Allow this plug-in call? ${askToolLabel(lookup.tool, plugin)}` : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
-  const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : plugin ? [] : askArgRows(lookup.args);
+    : memory ? 'Save this note to memory?' : commandText ? commandText.title : plugin ? `Allow this plug-in call? ${askToolLabel(lookup.tool, plugin)}` : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
+  const rows = memory ? [] : change ? changeAskRows(change) : command ? commandFacts(lookup.args) : plugin ? [] : askArgRows(lookup.args);
   const about = plugin ? pluginAskRows(plugin) : [];
   const dl = el('dl', 'ask-args');
   for (const [k, v] of [...about, ...rows]) dl.append(el('dt', null, k), el('dd', 'mono', v));
-  if (!rows.length && !plugin) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
-  if (!command && !plugin) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
+  if (!rows.length && !plugin && !memory) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
+  if (!command && !plugin && !memory) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
   if (lookup.scope?.remoteOrigin) dl.append(el('dt', null, 'Recipient'), el('dd', 'mono', lookup.scope.remoteOrigin));
-  const extra = [];
+  const extra = memory ? proposalBody(memory) : [];
   if (plugin) extra.push(sentArguments(pluginArgRows(lookup.args, plugin.args)));
   const outside = outsideText(lookup.scope);
   if (outside) extra.push(el('p', 'set-note set-note-warn', outside));
@@ -97,6 +99,7 @@ export function askCard(lookup) {
   const note = el('p', 'ask-note');
   note.hidden = true;
   note.setAttribute('role', 'status');
+  dl.hidden = !dl.children.length;
   card.append(head, dl, ...extra, note, foot);
 
   // The card and the bar above the message box share one state (askstate.js).

@@ -11,6 +11,7 @@ use crate::applog;
 use crate::chat::context::{self, Active};
 use crate::chat::request_body;
 use crate::chat::request_record::{self, RequestRecord, Round};
+use crate::chat::tool_permissions::REMEMBER_TOOL;
 use crate::dev::tools::{self as dev_tools, js_slice};
 use crate::dev::{
     code_checks, commands, context as workspace_context, edits, effort::Effort, policy,
@@ -343,6 +344,7 @@ impl ChatService {
             request: Value::Null,
             summaries: spans,
             estimated_tokens: None,
+            memory_message: None,
             knowledge_message: None,
             context_message: None,
             context_sources: Vec::new(),
@@ -478,6 +480,8 @@ impl ChatService {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
                 if name == commands::NAME {
                     has(Capability::Execute)
+                } else if name == REMEMBER_TOOL {
+                    state.proposals
                 } else if edits::is_write_tool(name) {
                     has(Capability::Write) && state.mode != crate::permissions::mode::Mode::Plan
                 } else if run.setup.plugin_tool(name).is_some() {
@@ -609,6 +613,7 @@ impl ChatService {
             run.record.system_note = skills.trimmed().map(str::to_owned);
             run.skills = skills;
         }
+        self.refresh_memory(run, chat, cancel);
         self.refresh_knowledge(run, chat, cancel);
         if !run.workspace_folders.is_empty()
             && run.context_message.is_none()
@@ -739,6 +744,8 @@ impl ChatService {
         };
         let mut commands_used = 0usize;
         let mut command_steps = 0usize;
+        // H7: the cards for notes this reply has shown.
+        let mut proposals_used = 0usize;
         // H2: the folders the owner allowed changes in for this reply ("Ask once per task").
         let mut task_folders: Vec<String> = Vec::new();
         let mut max_calls = max_tool_calls_per_reply(
@@ -865,6 +872,7 @@ impl ChatService {
                 }
             }
             if round_no == 0 {
+                self.add_memory(&mut run, &chat, &cancel);
                 self.add_knowledge(&mut run, &chat, &cancel);
                 self.add_workspace_context(&mut run, &cancel);
                 if cancel.is_cancelled() {
@@ -875,12 +883,7 @@ impl ChatService {
             }
             if round_no == 0 {
                 // The first request was built before these existed (no tool messages yet).
-                request_body::insert_contexts(
-                    &mut current,
-                    0,
-                    run.knowledge_message.as_deref(),
-                    run.context_message.as_deref(),
-                );
+                request_body::insert_contexts(&mut current, 0, run.contexts());
             }
             context_removed |= self.remove_revoked_context(&mut run, &mut current);
             if round_no == 0 {
@@ -1026,6 +1029,7 @@ impl ChatService {
                         &current,
                         run.context_message.as_deref().map_or(0, js_len),
                         run.knowledge_message.as_deref().map_or(0, js_len),
+                        run.memory_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -1130,6 +1134,7 @@ impl ChatService {
                         &current,
                         0,
                         run.knowledge_message.as_deref().map_or(0, js_len),
+                        run.memory_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -1530,6 +1535,7 @@ impl ChatService {
                                 self.workspace_for(&run, capability)
                             }
                             crate::permissions::model::ToolClass::Skill
+                            | crate::permissions::model::ToolClass::Remember
                             | crate::permissions::model::ToolClass::Mcp => Vec::new(),
                         }
                     })
@@ -1796,6 +1802,45 @@ impl ChatService {
                         last_tool_message = Some(extra.len() - 1);
                     } else {
                         notes.push(text);
+                    }
+                    continue;
+                }
+                if name == REMEMBER_TOOL {
+                    // H7: a note for the project's memory. It always waits for my answer.
+                    let outcome = self.remember_call(
+                        &run,
+                        &chat,
+                        args,
+                        offered.contains(name),
+                        proposals_used,
+                        &lookups,
+                        &cancel,
+                        &mut sink,
+                    );
+                    proposals_used += usize::from(outcome.asked);
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        Some(&outcome.id),
+                        &outcome.verdict,
+                        outcome.answer,
+                        &limits,
+                        false,
+                    );
+                    round.results.push(outcome.result);
+                    lookups.push(JsonValue::Object(outcome.lookup));
+                    if offered.contains(name) {
+                        extra.push(
+                            json!({ "role": "tool", "tool_name": name, "content": outcome.model }),
+                        );
+                        last_tool_message = Some(extra.len() - 1);
+                    } else {
+                        notes.push(outcome.model);
+                    }
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        break;
                     }
                     continue;
                 }
@@ -2526,6 +2571,7 @@ impl ChatService {
             *record = json!({"budget": record["budget"], "note": note});
         }
         Self::settle_knowledge(&mut run);
+        self.settle_memory(&mut run);
         let watt_hours = energy.finish();
         let rate = crate::settings::service::energy_cost(&run.setup.settings);
         run.record.energy = Some(json!({
@@ -3094,6 +3140,9 @@ pub(super) struct TurnRun {
     pub(super) summaries: Vec<SummarySpan>,
     /// S5: the pre-send estimate of the first request, in tokens.
     pub(super) estimated_tokens: Option<u64>,
+    /// H7: the message with the notes chosen from memory, right after the newest user message
+    /// (None when memory is off or nothing was chosen).
+    pub(super) memory_message: Option<String>,
     /// S16: the message with the passages found in the chat's collections, right after the
     /// newest user message (None when knowledge is off or nothing was found).
     pub(super) knowledge_message: Option<String>,
@@ -3127,7 +3176,7 @@ impl TurnRun {
 
     /// The texts sent with the question that are not the user's own words, each with what it
     /// is from: knowledge passages, then workspace excerpts.
-    fn sent_texts(&self) -> Vec<(String, String)> {
+    pub(super) fn sent_texts(&self) -> Vec<(String, String)> {
         let text = |p: &Value, key: &str| p[key].as_str().unwrap_or_default().to_owned();
         let mut out: Vec<(String, String)> = self
             .record
@@ -3146,10 +3195,19 @@ impl TurnRun {
     }
 
     fn prompt_chars(&self) -> usize {
-        [&self.knowledge_message, &self.context_message]
+        self.contexts()
             .into_iter()
             .flatten()
             .fold(self.base_chars, |sum, message| sum + js_len(message))
+    }
+
+    /// The messages that go right after the newest question, in the order they are sent.
+    pub(super) fn contexts(&self) -> [Option<&str>; 3] {
+        [
+            self.memory_message.as_deref(),
+            self.knowledge_message.as_deref(),
+            self.context_message.as_deref(),
+        ]
     }
 }
 

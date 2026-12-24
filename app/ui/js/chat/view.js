@@ -17,6 +17,7 @@ import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
 import { knowledgeUsed } from './knowledgeused.js';
+import { memoryUsed } from './memoryused.js';
 import { agentStopText } from './sentfmt.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
@@ -54,6 +55,7 @@ export const CHAT_ICONS = {
   file: ['M14 3H6v18h12V7Z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
   image: ['M4 5h16v14H4Z', 'M4 16l5-5 4 4 2.5-2.5L20 17', 'M15.5 9h.01'],
   upload: ['M12 15V4', 'M7 9l5-5 5 5', 'M5 15v4h14v-4'],
+  bookmark: ['M7 4h10v16l-5-4-5 4Z'],
   branch: ['M7 5v14', 'M7 9h6a4 4 0 0 1 4 4v1', 'M14 11.5l3 3 3-3'],
   replay: ['M4 12a8 8 0 1 0 2.6-5.9', 'M4 4v5h5', 'M10.5 9.2v5.6l4.5-2.8Z'],
   panel: ['M4 5h16v14H4Z', 'M14 5v14', 'M16.5 9h1.5', 'M16.5 12h1.5'],
@@ -80,6 +82,12 @@ export function iconButton(name, label, onClick, className = '') {
   b.append(chatIcon(name));
   b.addEventListener('click', (e) => onClick(e.currentTarget));
   return b;
+}
+
+/** The text selected inside `el`, or ''. */
+function selectedIn(el) {
+  const s = window.getSelection?.();
+  return s && !s.isCollapsed && el.contains(s.anchorNode) && el.contains(s.focusNode) ? s.toString().trim() : '';
 }
 
 function div(className, text) {
@@ -510,6 +518,9 @@ export class ChatView {
     const used = knowledgeUsed(msg.request?.knowledge, this.chat.id && msg.id && this.handlers.knowledgeUsed
       ? () => this.handlers.knowledgeUsed(this.chat.id, msg.id) : null);
     if (used) el.append(used);
+    // H7: the notes from memory that went with it.
+    const remembered = memoryUsed(msg.request?.memory);
+    if (remembered) el.append(remembered);
 
     const status = div('msg-status');
     if (msg.notSaved) {
@@ -586,6 +597,18 @@ export class ChatView {
       const replay = iconButton('replay', 'Replay', () => this.handlers.replay?.(this, msg), 'msg-replay');
       replay.title = 'Replay: step through what this reply did';
       actions.append(replay);
+    }
+    // H7: a note from this reply, or from the part of it that is selected. Shown while memory is on.
+    if (this.handlers.remember && msg.id && msg.content && !msg.notSaved) {
+      let part = '';
+      const selected = () => selectedIn(el);
+      const b = iconButton('bookmark', 'Remember this', () => {
+        this.handlers.remember(this, msg, part || selected() || msg.content);
+        part = '';
+      }, 'msg-remember');
+      b.title = 'Remember this: write a note from this reply, or from the part you selected';
+      b.addEventListener('pointerdown', () => { part = selected(); }); // a click may clear it
+      actions.append(b);
     }
     // Principle 9: exactly what this reply sent to the model.
     if (msg.request) {

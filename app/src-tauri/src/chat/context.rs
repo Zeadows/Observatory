@@ -145,6 +145,7 @@ impl Measured {
         request: &Value,
         workspace_chars: usize,
         knowledge_chars: usize,
+        memory_chars: usize,
         skill_system_chars: usize,
         custom_chars: usize,
         per_token: f64,
@@ -159,7 +160,8 @@ impl Measured {
             .sum();
         let workspace = workspace_chars.min(self.history);
         let knowledge = knowledge_chars.min(self.history - workspace);
-        let skill_history = skill_history_chars.min(self.history - workspace - knowledge);
+        let memory = memory_chars.min(self.history - workspace - knowledge);
+        let skill_history = skill_history_chars.min(self.history - workspace - knowledge - memory);
         let skill_system = skill_system_chars.min(self.system);
         // The owner's own instructions sit in the system message; they are counted by
         // themselves.
@@ -169,7 +171,7 @@ impl Measured {
             "system": tokens(self.system - skill_system - custom),
             "instructions": tokens(custom),
             "tools": tokens(self.tools),
-            "history": tokens(self.history - workspace - knowledge - skill_history),
+            "history": tokens(self.history - workspace - knowledge - memory - skill_history),
             "workspace": tokens(workspace),
             "attachments": tokens(self.attachments) + self.images as u64 * IMAGE_TOKENS,
             "skills": tokens(skill_system + skill_history),
@@ -177,6 +179,9 @@ impl Measured {
         });
         if knowledge > 0 {
             parts["knowledge"] = json!(tokens(knowledge));
+        }
+        if memory > 0 {
+            parts["memory"] = json!(tokens(memory));
         }
         parts
     }

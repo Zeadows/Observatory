@@ -54,7 +54,7 @@ Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settin
 `skills`, `dev` (the Coding tools: lookups, file changes with their Undo checkpoints,
 commands, workspace context and the path policy), `preview` (sandboxed HTML preview),
 `uploads`, `knowledge` (collections a chat may search; it shares `retrieval.rs` with the workspace
-context in `dev`), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
+context in `dev`), `memory` (notes about me and about a project; same shared ranking), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
 models, fit, tests, Discover), `local_ai`, `updates`, `diag` (app info, log export, self-test),
 `telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds the connections
 besides this PC's Ollama (Ollama on another computer, and my own server): addresses, approvals
@@ -98,6 +98,7 @@ names beside `settings.json`.
 | `uploads/` | attached files, in LOCAL's layout |
 | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | my skills and their audit trail (moved to the older copy past 512 KB) |
 | `knowledge/<id>/` | a knowledge collection (S16): `collection.json` (sources and one row per file) and one file of passages and vectors per source file; in backups. See `docs/architecture/2026-12-24-knowledge-collections.md` |
+| `memory/about.json`, `memory/project-<hash>.json` | notes about me and about each project (H7), one file per scope; in backups. See `docs/architecture/2026-12-24-project-memory.md` |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
 | `logs/observatory.log` (+ `observatory.1.log`, `observatory.2.log`) | the structured log: rotated at 1 MiB; an older file not written for 14 days is deleted at start-up. If `logs/` can't be used, the log goes to `%TEMP%\Observatory\logs` with a warning |

@@ -106,6 +106,13 @@ pub struct Setup {
     /// S18a: a quick ask. No file tools, commands, skills, plug-ins or knowledge,
     /// whatever the settings say ([`Setup::into_chat_only`]).
     pub chat_only: bool,
+    /// H7: whose notes this reply may use (empty: memory is off for it). Set from the chat's
+    /// profile by the chat service.
+    pub memory: Vec<crate::memory::Scope>,
+    /// H7: the project whose memory the model may propose notes for.
+    pub remember: Option<crate::memory::Scope>,
+    /// H7: memory is on, but this model runs on another computer, which never gets notes.
+    pub memory_withheld: bool,
     /// D20: the plug-ins (ids) this reply uses. Set from the chat by the chat service.
     pub plugins: Vec<String>,
     /// D20: the plug-in tools offered, chosen when the reply starts and never changed after.
@@ -132,6 +139,9 @@ impl Setup {
         self.remote_grants.clear();
         self.plugins.clear();
         self.mcp.clear();
+        self.memory.clear();
+        self.remember = None;
+        self.memory_withheld = false;
         self.permission_mode = crate::permissions::mode::Mode::Manual;
         self
     }
@@ -222,6 +232,9 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             == crate::permissions::mode::Mode::Plan,
         remote_grants: Vec::new(),
         chat_only: false,
+        memory: Vec::new(),
+        remember: None,
+        memory_withheld: false,
         plugins: Vec::new(),
         mcp: Vec::new(),
         max_lookups: tools.budget,
@@ -526,6 +539,10 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             crate::knowledge::limits::KEY.into(),
             crate::knowledge::limits::public(settings),
         );
+        o.insert(
+            crate::memory::settings::KEY.into(),
+            crate::memory::settings::public(settings),
+        );
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
         for key in [
             crate::chat::context::AUTO_COMPACT_KEY,
@@ -790,6 +807,7 @@ impl SettingsService {
                 "maxLookups",
                 crate::dev::commands::LIMITS,
                 crate::knowledge::limits::KEY,
+                crate::memory::settings::KEY,
                 crate::dev::context::EMBEDDING_KEY,
                 crate::dev::context::EMBEDDING_CPU_KEY,
                 crate::chat::context::AUTO_COMPACT_KEY,
@@ -932,6 +950,12 @@ impl SettingsService {
             changes.push((
                 crate::knowledge::limits::KEY,
                 crate::knowledge::limits::validate(v)?.into(),
+            ));
+        }
+        if let Some(v) = body.get(crate::memory::settings::KEY) {
+            changes.push((
+                crate::memory::settings::KEY,
+                crate::memory::settings::validate(v)?.into(),
             ));
         }
         if let Some(v) = body.get("maxLookups") {

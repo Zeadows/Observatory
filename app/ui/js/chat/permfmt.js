@@ -210,6 +210,8 @@ export function askScopeButtons(tool, scope) {
   }
   // D20: once only; "Run without asking" is a setting in Library, confirmed natively.
   if (scope?.kind === 'plugin') return [{ scope: 'once', label: 'Allow once', title: 'Send this call to the plug-in once.' }];
+  // H7: once only, whatever the mode.
+  if (scope?.kind === 'memory') return [{ scope: 'once', label: 'Save this memory', title: 'Save this note with exactly this text. You can edit or delete it in Library › Memory.' }];
   const name = (TOOL_LABEL[tool] || 'this lookup').toLowerCase();
   const list = [{ scope: 'once', label: 'Allow once', title: 'Run this lookup only.' }];
   // Only what Rust accepts: a lookup for another computer is allowed once (`canChat: false`).
@@ -224,7 +226,8 @@ export function askScopeButtons(tool, scope) {
 }
 
 /** The card's text after an answer. */
-export function answeredText(scope) {
+export function answeredText(scope, kind = null) {
+  if (kind === 'memory' && scope === 'once') return 'Saving it…'; // H7
   switch (scope) {
     case 'chat': return 'Allowed for this chat. Running it…';
     case 'always': return 'Always allowed for this folder. Running it…';
@@ -290,6 +293,11 @@ const RULE = {
   pluginNotSure: 'you marked what it does as not sure',
   pluginAllowed: 'you let this tool run without asking',
   pluginAsk: 'this tool asks every time',
+  // H7: notes the model proposes.
+  memoryProposal: 'every note for memory needs your approval, in every mode',
+  memoryOff: 'proposing notes is switched off',
+  memoryRemote: 'a model on another computer can’t propose notes',
+  memoryRefused: 'the note could not be saved as it was written',
   afterPlugin: 'the reply had read a plug-in’s result, so every command and change asks',
 };
 const ANSWER = { once: 'you allowed it once', chat: 'you allowed it for this chat', always: 'you always allowed it', task: 'you allowed changes for this reply', deny: 'you denied it', timeout: 'no answer in time', stopped: 'the reply was stopped', revoked: 'permission was withdrawn' };

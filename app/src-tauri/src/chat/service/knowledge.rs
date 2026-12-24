@@ -59,12 +59,18 @@ pub(super) fn check_local(setup: &Setup, ids: &[String]) -> Result<(), String> {
     }
 }
 
-/// The most characters of passages one question may carry: the setting, and never more than
+/// The most characters of passages (or, H7, of notes) one question may carry: the setting
+/// (`wanted_tokens`), and never more than
 /// half of what the context has left after the prompt so far and a third for the reply. A chat
 /// in a script with about a token for each character measures few characters per token, so its
 /// context holds as few.
-fn room(setup: &Setup, prompt_chars: usize, chars_per_token: f64) -> usize {
-    let wanted = limits::read(&setup.settings).answer_tokens as f64 * chars_per_token;
+pub(super) fn room(
+    setup: &Setup,
+    wanted_tokens: u64,
+    prompt_chars: usize,
+    chars_per_token: f64,
+) -> usize {
+    let wanted = wanted_tokens as f64 * chars_per_token;
     let context = setup.context_limit.unwrap_or(DEFAULT_CONTEXT) as f64
         * chars_per_token.min(SAFE_CHARS_PER_TOKEN);
     let left = (context * 2.0 / 3.0 - prompt_chars as f64).max(0.0) / 2.0;
@@ -72,11 +78,23 @@ fn room(setup: &Setup, prompt_chars: usize, chars_per_token: f64) -> usize {
 }
 
 /// [`room`] for a reply's first request. The newest question may be in a script that takes more
-/// tokens than its length says, and nothing has measured it yet.
-fn room_now(run: &TurnRun, question: &str, per_token: f64) -> Room {
+/// tokens than its length says, and nothing has measured it yet. `before`: the characters of
+/// what already goes with the question.
+pub(super) fn room_now(
+    run: &TurnRun,
+    wanted_tokens: u64,
+    question: &str,
+    per_token: f64,
+    before: usize,
+) -> Room {
     let extra = cost(question, per_token).saturating_sub(js_len(question));
     Room {
-        chars: room(&run.setup, run.base_chars + extra, per_token),
+        chars: room(
+            &run.setup,
+            wanted_tokens,
+            run.base_chars + before + extra,
+            per_token,
+        ),
         per_token,
     }
 }
@@ -88,20 +106,46 @@ pub(super) fn add_to_estimate(
     limits: ContextLimits,
     policy: ContextPolicy,
 ) {
+    let wanted = limits::read(&setup.settings).answer_tokens;
+    add_part(
+        estimate,
+        setup,
+        limits,
+        policy,
+        "knowledge",
+        |before, per| {
+            // Less than this is not searched.
+            Some(room(setup, wanted, before, per))
+                .filter(|chars| *chars >= LEAST_ROOM)
+                .unwrap_or(0)
+        },
+    );
+}
+
+/// Adds a message of at most `size(characters so far, characters per token)` characters to the
+/// estimate, as its own part (none for 0).
+pub(super) fn add_part(
+    estimate: &mut Value,
+    setup: &Setup,
+    limits: ContextLimits,
+    policy: ContextPolicy,
+    part: &str,
+    size: impl FnOnce(usize, f64) -> usize,
+) {
     let per = estimate["charsPerToken"]
         .as_f64()
         .filter(|n| *n > 0.0)
         .unwrap_or(context::DEFAULT_CHARS_PER_TOKEN);
     let before = estimate["tokens"].as_u64().unwrap_or(0);
-    let chars = room(setup, (before as f64 * per) as usize, per);
-    if chars < LEAST_ROOM {
+    let chars = size((before as f64 * per) as usize, per);
+    if chars == 0 {
         return;
     }
     let tokens = before + (chars as f64 / per).ceil() as u64 + context::MESSAGE_OVERHEAD_TOKENS;
     let reserve = context::reserve_tokens(&setup.options, limits.effective, policy);
     estimate["tokens"] = json!(tokens);
     estimate["level"] = json!(context::level(tokens, reserve, limits.effective, policy));
-    estimate["parts"]["knowledge"] = json!(chars);
+    estimate["parts"][part] = json!(chars);
 }
 
 impl ChatService {
@@ -130,7 +174,13 @@ impl ChatService {
             &ids,
             question,
             previous,
-            room_now(run, question, per_token),
+            room_now(
+                run,
+                limits::read(&run.setup.settings).answer_tokens,
+                question,
+                per_token,
+                run.memory_message.as_deref().map_or(0, js_len),
+            ),
             &run.setup.settings,
             cancel,
         );
@@ -151,7 +201,14 @@ impl ChatService {
         };
         let per_token = context::calibration(chat).chars_per_token;
         let question = chat.messages().iter().rfind(|m| m.role() == "user");
-        let now = room_now(run, question.map_or("", |m| m.content()), per_token).chars;
+        let now = room_now(
+            run,
+            limits::read(&run.setup.settings).answer_tokens,
+            question.map_or("", |m| m.content()),
+            per_token,
+            run.memory_message.as_deref().map_or(0, js_len),
+        )
+        .chars;
         if now >= LEAST_ROOM && now as u64 >= had.saturating_mul(2) {
             self.add_knowledge(run, chat, cancel);
         }

@@ -6,7 +6,8 @@
 // else cannot approve: a new step ignores clicks for a moment, a held key does not repeat, and
 // focus left in the bar moves off the buttons when the next step arrives.
 
-import { askTitle, askWhere, askNotes } from './askfmt.js';
+import { askKind, askTitle, askWhere, askNotes } from './askfmt.js';
+import { watchOverflow } from './memorycard.js';
 import { askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
 import { el, setText, setHidden } from '../dom.js';
@@ -30,10 +31,13 @@ export function startAskBar({ after, scroller, input, view }) {
   const where = el('span', 'ask-bar-where');
   // Recipient and "may have changed" warning, as the full card says them.
   const warn = el('span', 'ask-bar-where ask-bar-warn');
+  // H7: a note that doesn't fit here can't be saved from here: its end would be out of sight.
+  const tooLong = el('span', 'ask-bar-where ask-bar-warn', 'This note is too long to show here. Choose Show details, and scroll to read all of it.');
+  tooLong.hidden = true;
   const note = el('p', 'ask-note');
   note.setAttribute('role', 'status');
   const text = el('div', 'ask-bar-text');
-  text.append(title, count, timer, where, warn);
+  text.append(title, count, timer, where, warn, tooLong);
   const button = (className, label) => {
     const b = el('button', className, label);
     b.type = 'button'; // inside the composer's form: never its submit button
@@ -50,7 +54,22 @@ export function startAskBar({ after, scroller, input, view }) {
   let shown = null; // the lookup in the bar
   let shownAt = 0;
   let unsubscribe = () => {};
+  let unwatch = [];
   let timerId = 0;
+
+  /** For a proposed note: Save is offered only while all of the text is in view. */
+  const fit = () => {
+    const cut = askKind(shown) === 'memory' && [where, warn].some((box) => box.over);
+    if (cut && document.activeElement === allow) bar.focus();
+    setHidden(allow, cut);
+    setHidden(tooLong, !cut);
+  };
+  const watch = () => {
+    unwatch.forEach((end) => end());
+    const isNote = askKind(shown) === 'memory';
+    unwatch = isNote ? [where, warn].map((box) => watchOverflow(box, (over) => { box.over = over; if (shown) fit(); })) : [];
+    fit();
+  };
 
   const draw = () => {
     if (!shown) return;
@@ -71,7 +90,7 @@ export function startAskBar({ after, scroller, input, view }) {
     });
   };
   deny.addEventListener('click', () => answer('deny'));
-  allow.addEventListener('click', () => answer(allow.dataset.scope));
+  allow.addEventListener('click', () => { if (!allow.hidden) answer(allow.dataset.scope); });
   bar.addEventListener('keydown', (e) => {
     if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
   });
@@ -92,6 +111,8 @@ export function startAskBar({ after, scroller, input, view }) {
     const hadFocus = bar.contains(document.activeElement);
     shown = null;
     unsubscribe();
+    unwatch.forEach((end) => end());
+    unwatch = [];
     clearInterval(timerId);
     bar.hidden = true;
     if (hadFocus) input.focus();
@@ -125,6 +146,7 @@ export function startAskBar({ after, scroller, input, view }) {
     allow.dataset.scope = first.scope;
     bar.setAttribute('aria-label', `Waiting for your approval: ${[askTitle(next), askWhere(next), ...askNotes(next)].filter(Boolean).join(', ')}`);
     bar.hidden = false;
+    watch();
     unsubscribe = askState(next).subscribe(draw);
     timerId = setInterval(draw, 1000);
     if (hadFocus) bar.focus();

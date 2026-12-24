@@ -129,6 +129,11 @@ export function chatApi(tauri) {
     knowledgeSet: (chatId, collections) => invoke('chat_knowledge_set', { chatId, collections }),
     /** How each passage a reply used compares with its source now: 'same', 'changed', … */
     knowledgeUsed: (chatId, messageId) => invoke('chat_knowledge_used', { chatId, messageId }),
+    // ---- H7: memory ("Remember this") ----
+    /** Where a note from this chat may be saved: [{ id, name, folder }], [] when nothing is on. */
+    memoryTargets: (chatId) => invoke('memory_targets', { chatId }),
+    /** { scope, title, body, chatId, messageId }: saves it with the reply it came from. */
+    memorySave: (note) => invoke('memory_save', { note }),
     /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
     /** `destination`: 'local' or the other computer's address the dialog named (H8). */
     summarise: ({ chatId, firstId, lastId, model, destination }) => invoke('chat_summarise', { chatId, firstId, lastId, model, destination }),

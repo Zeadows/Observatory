@@ -28,6 +28,10 @@
 //! kind but Reads and Uses the network; a saved ask rule and the kind "Not sure" ask; then the
 //! tool's own setting answers. Chat approvals, saved allow rules and Bypass never apply.
 //!
+//! **H7, `remember`.** Step 1 applies as above (its own limit). Then: never for a model on
+//! another computer, denied when proposing notes is off, else **ask**, in every mode, Bypass
+//! included. Approvals and saved rules never apply.
+//!
 //! **After a plug-in's result entered a reply** ([`after_outside`]), every later command, file
 //! change and plug-in call that does more than read asks, in every mode, Bypass included.
 //!
@@ -109,6 +113,8 @@ pub struct PolicyState {
     pub mode: Mode,
     /// D20: the plug-ins switched on in this chat.
     pub plugins: Vec<String>,
+    /// H7: project memory is on and the model may propose notes.
+    pub proposals: bool,
     /// None is this PC's local Ollama. A remote destination carries only its own grants.
     pub remote: Option<crate::remote_ollama::WorkspaceAccess>,
 }
@@ -303,6 +309,7 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
     }
     if class != Some(ToolClass::Skill) && call.lookups_used >= call.max_lookups {
         let what = match capability {
+            _ if class == Some(ToolClass::Remember) => "proposed notes",
             Some(Capability::Write) => "changes",
             Some(Capability::Execute) => "commands",
             _ => "lookups",
@@ -327,6 +334,9 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
     };
     if class == ToolClass::Mcp {
         return plugin_verdict(state, call, verdict);
+    }
+    if class == ToolClass::Remember {
+        return remember_verdict(state, verdict);
     }
     // 2. Skills are text.
     let ToolClass::Needs(cap) = class else {
@@ -472,6 +482,30 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             cap.label()
         ),
         Some(cap),
+    )
+}
+
+/// H7: the decision for a proposed note. It is shown to future chats, so nothing but the card
+/// allows it: no mode, saved rule or approval is looked at.
+fn remember_verdict(
+    state: &PolicyState,
+    verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
+) -> Verdict {
+    let deny = |rule, reason: &str| verdict(Decision::Deny, rule, reason.to_owned(), None);
+    if state.remote.is_some() {
+        return deny(
+            "memoryRemote",
+            "a model on another computer can't propose notes",
+        );
+    }
+    if !state.proposals || !state.profile().grants_capability(Capability::Read) {
+        return deny("memoryOff", "proposing notes is switched off");
+    }
+    verdict(
+        Decision::Ask,
+        "memoryProposal",
+        "Every note for memory needs your approval, in every mode.".to_owned(),
+        None,
     )
 }
 
@@ -735,7 +769,9 @@ impl Came {
 /// reply (or the plan it carries out), a step that runs a command, changes files or does more than read asks, whatever the
 /// mode, the saved approvals or the project trust say. A denial stays a denial.
 pub fn after_outside(mut verdict: Verdict, outside: Option<&Outside>, mode: Mode) -> Verdict {
-    let reads = verdict.capability == Some(Capability::Read) || verdict.rule == "skill";
+    // A proposed note always asks already, and its card says what was read before it.
+    let reads = verdict.capability == Some(Capability::Read)
+        || matches!(verdict.rule, "skill" | "memoryProposal");
     if let Some(Outside { name, how }) = outside
         && verdict.decision != Decision::Deny
         && !reads
@@ -1010,6 +1046,7 @@ impl PermissionEngine {
             approvals,
             mode: self.mode_for(chat, settings),
             plugins: self.plugins_for(chat),
+            proposals: crate::memory::settings::read(settings).propose,
             remote: None,
             edit_approval: match EditApproval::from_settings(settings) {
                 EditApproval::OncePerTask => EditApproval::OncePerTask,

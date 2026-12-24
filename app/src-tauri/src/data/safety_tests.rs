@@ -11,6 +11,10 @@ use std::path::Path;
 fn stores(paths: &AppPaths) -> Stores {
     let settings = Arc::new(SettingsStore::open(&paths.data).unwrap());
     Stores {
+        memory: Arc::new(crate::memory::MemoryService::new(
+            paths.memory.clone(),
+            observatory_ollama::OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap(),
+        )),
         knowledge: Arc::new(crate::knowledge::KnowledgeService::new(
             paths.knowledge.clone(),
             Arc::clone(&settings),
