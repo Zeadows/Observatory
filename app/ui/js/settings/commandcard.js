@@ -1,7 +1,8 @@
 import { el, setHidden } from '../dom.js';
 import { errorText } from '../chat/chatfmt.js';
-import { COMMAND_ACCESS, commandPath } from '../chat/commandsteps.js';
-import { button, card, row, note, showNote, resetButton } from './ui.js';
+import { commandAccessText, commandPath } from '../chat/commandsteps.js';
+import { isLinux } from '../platform.js';
+import { button, card, row, note, showNote, resetButton, toggle } from './ui.js';
 
 const LIMITS = [
   ['seconds', 'Seconds per command', 120, 300],
@@ -30,10 +31,17 @@ export function buildCommandSettings(panel, settings, saveLimits) {
     });
     return { key, input, initial };
   });
+  // Only Linux can refuse this, so other systems don't show a switch that does nothing.
+  const services = row(limits, 'Block local connections',
+    'Off by default. Stops commands from asking a program that is already running, such as Docker or your desktop’s service manager, to change files or use the network for them. Tools that talk to their own helpers this way fail with “Operation not permitted”: Python’s multiprocessing from 3.14, and signing with an agent.');
+  const block = toggle('Block local connections', (on) => {
+    void saveLimits({ commandLimits: { ...settings.current.commandLimits, blockServices: on } });
+  });
+  services.control.append(block.el);
   const limitsReset = resetButton('Reset command limits', () => saveLimits({ commandLimits: null }));
   limits.append(limitsReset.el);
 
-  const approvals = card(panel, 'Command allow-list', COMMAND_ACCESS
+  const approvals = card(panel, 'Command allow-list', commandAccessText()
     + ' A rule applies to its project and matches the first arguments. An empty prefix matches any arguments eligible for approval. Shells, inline code, package launchers, and arguments that can change the project or toolchain still ask.');
   const list = el('ul', 'folder-list');
   const empty = el('p', 'set-help', 'No command approvals. Commands ask each time.');
@@ -134,7 +142,11 @@ export function buildCommandSettings(panel, settings, saveLimits) {
       if (document.activeElement !== input) input.value = String(current?.commandLimits?.[key] ?? initial);
       input.disabled = disabled;
     }
-    limitsReset.show(inputs.some(({ key, initial }) => (current?.commandLimits?.[key] ?? initial) !== initial));
+    const blocking = current?.commandLimits?.blockServices === true;
+    setHidden(services.row, !isLinux());
+    block.input.checked = blocking;
+    block.input.disabled = disabled;
+    limitsReset.show(blocking || inputs.some(({ key, initial }) => (current?.commandLimits?.[key] ?? initial) !== initial));
     limitsReset.el.disabled = disabled;
     const folders = (current?.allowedFolders ?? []).filter((folder) => !(current?.refusedFolders ?? []).some((r) => r.path === folder));
     const folderSignature = JSON.stringify(folders);

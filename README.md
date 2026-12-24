@@ -55,8 +55,16 @@ only in these cases:
   that setting says, and never without asking before it installs.
 - **Installing Ollama** from the setup downloads its installer from ollama.com when you click
   Install (Windows).
-- **Programs that Coding runs** (tests, builds) run with your account's permissions and can
-  reach the network like any program you start.
+- **Programs that Coding runs** (tests, builds) run with your account's permissions
+  and can read any file your account can. On Linux with Landlock (kernel 5.13 or newer) the
+  system keeps their changes inside your workspace folders and blocks the network. Before kernel
+  6.2 they can still empty files elsewhere. There is no setting for other folders yet: to let
+  commands change one, such as a shared build folder, add it to the workspace. One way round
+  that is open on almost every system today: a program can ask another one that is already
+  running, such as Docker or the desktop's service manager, to do something for it. Settings ›
+  Developer › Command limits › Block local connections closes it, and breaks some tools. On Windows
+  nothing does that yet: they can change other files and reach the network. Each command's
+  details say what was limited and how.
 
 Direction: `docs/VISION.md`. Plan: `docs/ROADMAP.md`. Current state and next steps:
 `docs/HANDOFF.md`. How it fits together: `docs/ARCHITECTURE.md`. Adding a command:
@@ -106,7 +114,12 @@ there is no web backend.
 | Coding | another computer | nothing until you allow reading for that address in Settings › Model | nothing until you allow changes for it | nothing until you allow commands for it. Auto then asks before each project check; Bypass acts as Manual | the chat, attachments, custom instructions and skills as above, the paths of the folders you allowed it, what it was allowed to read, and the output of commands it was allowed to run (even without a Read grant). No automatic project excerpts |
 
 Programs that Coding runs aren't held to the lookup filters: they can read anything your account
-can.
+can. The table's "Changes" column is about the model's file tools. What a program can change
+depends on the system. On Linux with Landlock: only the workspace folders you added (for another
+computer's model, only those you allowed it to run commands in), Observatory's own folder for
+temporary files and caches, and shared memory, unless it asks another running program to act for
+it (see above). Elsewhere: anything your account can. Open a
+command's details to see which it was.
 
 Permission modes apply to Coding chats. The default is **Manual**.
 
@@ -173,6 +186,7 @@ see main chat" choice for each computer.
 | Deleted chats | `trash/` | Removed at the first start 30 days after deletion. Settings › Data › Trash deletes one now or empties it |
 | Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, by folder. A reply that changed several folders is listed under each, and deleting it removes its Undo for all of them (the dialog names them). Deleting a chat or emptying the trash doesn't remove them |
 | Search vectors for Coding context | `workspace-embeddings/` | The same card. They are rebuilt when needed |
+| Temporary files and caches of the programs Coding runs (Linux) | `sandbox/` | Temporary files go when the command ends. The caches stay until you clear them in Settings › Usage or end a project's trust |
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json`, `compatible-server-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |

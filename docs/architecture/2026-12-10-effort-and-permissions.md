@@ -176,6 +176,8 @@ The mode is set per chat; the default is in Settings.
 - The hard floor and the never-allowed list still apply.
 - **Honest limit:** without an OS sandbox, a command can still reach files outside the allowed
   folders, and the network, in ways we can't always detect. The confirmation says so plainly.
+  (2026-12-24: Linux with Landlock now holds a command's changes to the workspace folders and
+  blocks the network, in Bypass too. Reading outside is still open, and Windows is unchanged.)
 
 ### How the modes fit with what exists
 

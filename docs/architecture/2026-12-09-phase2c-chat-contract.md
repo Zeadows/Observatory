@@ -1703,18 +1703,53 @@ can be undone. Branch `h2-edits`.
 ### Execution and limits
 
 - Windows starts the process suspended, assigns it to a kill-on-close Job Object, then resumes
-  it. Linux starts a process group and kills that group. Observatory cleans up on exit, timeout
+  it. Linux starts the program in a session of its own (so it has no terminal) and kills that
+  session's process group. Observatory cleans up on exit, timeout
   or Stop, and reaps the immediate child. Deliberately detached Linux descendants can leave the
   group. Stop ends the command and the current reply.
 - The child starts with an empty environment populated from a fixed list of toolchain, path,
   locale, home and temp variables, offline Cargo, and proxies pointing at an unused loopback
-  address. The record stores the actual names supplied. Programs can look up configuration
+  address. The record's `environment` has the names set for every command. It
+  leaves out the ones the Linux limits change (`sandbox.redirected`) and the extra settings of
+  Observatory's read-only Git. Programs can look up configuration
   files on their own and can ignore proxy settings.
-- Windows commands can reach the network. Linux attempts a fresh network namespace, and on
-  little-endian x86-64 and ARM64 attempts to deny direct network sockets and io_uring with
-  seccomp. The child may reach the network through local services or where these restrictions
-  are unavailable. No elevation, system firewall changes or new packages are required.
+- **What the system limits** (`dev/commands/sandbox.rs`, 2026-12-24). Windows: nothing; a command
+  can change other files and reach the network. Linux: Landlock refuses every change outside the
+  workspace folders and Observatory's `sandbox` folder, and seccomp (x86-64 and ARM64) refuses
+  every socket but a Unix one, io_uring, namespaces and the kernel's key storage. Unless
+  `commandLimits.blockServices` is on, a command can still ask a running program to act for it
+  over a Unix socket (below Landlock ABI 9). There is no approval that opens the network. A kernel
+  without Landlock runs the command without that limit; a kernel that has it but can't apply it
+  runs nothing (`status: "failed"`, `launched: false`). Read-only Git may change nothing and
+  connect to nothing. The workspace folders are compared again under the launch lock, in every
+  mode; if one has gone the command is `refused`.
+  Details: `docs/architecture/2026-12-24-linux-command-sandbox.md`.
+- **`command.sandbox`** is in the record of every command that started. One that was refused or
+  failed to start has none, and neither do records from before; the page then shows nothing.
+
+  | Field | Value |
+  |---|---|
+  | `writesLimited` | whether the system held the command's changes to folders |
+  | `writable` | the workspace folders it could change: `"."` for the project (its path is `project`), and names, not paths, for the others; `[]` with `writesLimited: true` means none |
+  | `ownFolders` | `"temp"` (its temporary files) and `"cache"` (kept for commands with the same folders), never a path |
+  | `sharedFolders` | `/dev/shm`, where it may make plain files that every program can see |
+  | `skipped` | `[{ folder, reason }]`: workspace folders left out (gone, or now a link), by name |
+  | `readsLimited` | always `false` for now |
+  | `network` | `"kernel"` (refused by the system) or `"settings"` (only proxies and offline settings, which a program can ignore) |
+  | `gaps` | what the system can't stop: `"emptyFiles"` (below ABI 3), `"devices"` (5), `"processes"` (6), `"services"` (9, or `blockServices`) |
+  | `alsoBlocked` | side effects: `"localServers"`, `"namespaces"`, `"services"` (local connections), `"moves"` (ABI 1) |
+  | `redirected` | names of the settings changed for the limits |
+  | `mechanism` | for example `"Landlock ABI 4 + seccomp"`, `"seccomp"` or `null` |
+  | `reason` | one sentence when `writesLimited` is `false`, else `null` |
+  | `hint` | only when it ended with an error and something was limited: the sentence the model got too, that the limits may be why |
+
+  A chat exported as JSON has all of this, with the paths in `project`, `cwd` and `executable`.
+- `startup_status.commandAccess { text, changesLimited, networkBlocked, canEmpty, services }`: what commands can reach on
+  this PC, worked out in Rust, for the warnings before one runs.
+- `command_caches_clear` deletes the Linux caches: `{ cleared }`, `false` when a running command
+  delays it. `usage_get` has their size as `folders.commandCaches` (`null` elsewhere).
 - `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
+  `blockServices` is `true` or `false` (the default) and has an effect only on Linux.
   `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and
   `perReply` to 5 (maximum 8). The command budget is separate from reads and edits. Capture
   keeps the end of both output streams under the combined byte limit.
@@ -1724,7 +1759,7 @@ can be undone. Branch `h2-edits`.
 - Commands use the existing `lookup` stream with `scope.kind: "command"` for approval, then
   `running` and `done` or `refused`. Command steps have a `command` object with the program,
   executable, arguments, project, working folder, environment names, status, duration, exit
-  code, output streams and truncation. The reply groups these steps in a collapsed row.
+  code, output streams, truncation and what the system limited (`sandbox`). The reply groups these steps in a collapsed row.
 - Each command's permission decision and result preview are in the request round, and
   `request.commands` keeps the full capped output for commands in the reply budget. What was
   sent opens the command details. The model receives the exit code and up to 2,400 UTF-16

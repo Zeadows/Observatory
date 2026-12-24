@@ -12,7 +12,7 @@ import { askState } from './askstate.js';
 import { pluginAskRows, pluginArgRows, outsideText, PLUGIN_ACCESS } from './pluginfmt.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
-import { commandFacts, commandAskText, COMMAND_ACCESS } from './commandsteps.js';
+import { commandFacts, commandAskText, commandAccessText } from './commandsteps.js';
 import { proposalBody } from './memorycard.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
@@ -72,7 +72,7 @@ export function askCard(lookup) {
   if (outside) extra.push(el('p', 'set-note set-note-warn', outside));
   if (plugin) extra.push(el('p', 'ask-note-static', PLUGIN_ACCESS));
   if (commandText?.note) extra.push(el('p', 'ask-note-static', commandText.note));
-  if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
+  if (command) extra.push(el('p', 'ask-note-static', commandAccessText()));
   if (lookup.scope?.rule === 'remoteProjectCheck') {
     extra.push(el('p', 'ask-note-static', 'Approve this run. Project code and its dependencies can change between runs.'));
   }
