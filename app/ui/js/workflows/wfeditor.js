@@ -208,8 +208,27 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     if (info instanceof kit.WfNode) info.resized();
     changed();
   };
-  // Bends and group sizes change without a word from the library.
-  element.addEventListener('pointerup', () => changed());
+  // Bends and group sizes change without a word from the library. It also keeps the end of a
+  // press to itself, so I listen before it and look after it is done.
+  element.addEventListener('pointerdown', () => {
+    const over = () => {
+      window.removeEventListener('pointerup', over, true);
+      window.removeEventListener('pointercancel', over, true);
+      setTimeout(() => {
+        changed();
+        cursor();
+      });
+    };
+    window.addEventListener('pointerup', over, true);
+    window.addEventListener('pointercancel', over, true);
+  }, true);
+  // The library asks this before it looks at a press itself; true: it is dealt with.
+  graphCanvas.onMouse = (e) => {
+    if (e.button !== 0 || !e.altKey || e.ctrlKey || e.shiftKey || graph.getNodeOnPos(e.canvasX, e.canvasY)) return false;
+    const bend = graph.getRerouteOnPos(e.canvasX, e.canvasY);
+    if (bend) takeOutBend(bend);
+    return Boolean(bend);
+  };
 
   // ---- selection ------------------------------------------------------------------------------------
 
@@ -644,7 +663,6 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     hideCard();
     requestAnimationFrame(cursor);
   });
-  element.addEventListener('pointerup', () => requestAnimationFrame(cursor));
   // Space let go in another window would otherwise leave the hand on.
   window.addEventListener('blur', () => {
     graphCanvas.read_only = false;
@@ -777,7 +795,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
         [cmd('delete', many ? `Delete ${selectedNodes().length} boxes` : 'Delete', { danger: true })],
       ]);
     } else if (bend) {
-      menu(at, 'Bend', [[{ main: 'Take out this bend', run: () => { graph.removeReroute(bend.id); changed(); graphCanvas.setDirty(true, true); } }]]);
+      menu(at, 'Bend', [[{ main: 'Take out this bend', keys: 'Alt+Click', run: () => takeOutBend(bend) }]]);
     } else if (wire) {
       wireMenu(wire, at);
     } else if (group) {
@@ -807,6 +825,12 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       { main: 'Put a box in this wire…', run: () => openAdd({ at, wire: { node: from, index: link.origin_slot, side: 'output', target: { node: to, index: link.target_slot } } }) },
       { main: 'Add a bend here', keys: 'Alt+Click', run: () => addBend(link, spot) },
     ], [{ main: 'Take this wire off', danger: true, run: () => removeLink(link) }]], `${from.title} › ${to.title}`);
+  }
+
+  function takeOutBend(bend) {
+    graph.removeReroute(bend.id);
+    changed();
+    graphCanvas.setDirty(true, true);
   }
 
   /** A bend in the piece of the wire that is there. */

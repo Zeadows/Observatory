@@ -15,7 +15,7 @@ versions must not be taken from there.
 Taken from the package, unchanged: dist/litegraph.es.js (a self-contained ES module) and LICENSE.
 Left out: its stylesheet, type files, source map and the UMD copy.
 
-Not used, and replaced by the page's own (app/ui/js/workflows/editor.js turns them off): its search
+Not used, and replaced by the page's own (app/ui/js/workflows/wfgraph.js turns them off): its search
 box, context menu, dialogs, panels, clipboard and script loading. They build HTML from strings, use
 eval, browser storage or requests. The app's content security policy blocks eval and requests too.
 

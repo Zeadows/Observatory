@@ -106,3 +106,15 @@ test('hidden Labs is excluded from navigation, routes and palette results', () =
   assert.equal(parseRoute('#/labs', false), DEFAULT_ROUTE);
   assert.ok(!paletteItems('labs', [], [], false).some((item) => item.route === 'labs'));
 });
+
+test('Workflows is a page under Labs, gone with Labs or its own switch', () => {
+  assert.equal(parseRoute('#/workflows'), 'workflows');
+  assert.equal(parseRoute('#/workflows', false), DEFAULT_ROUTE);
+  assert.equal(parseRoute('#/workflows', true, false), DEFAULT_ROUTE);
+  assert.ok(!railAreas().some((area) => area.id === 'workflows'));
+  const finds = (labs, workflows) => paletteItems('workflows', [{ id: 'wf-new', label: 'Workflows: new workflow', route: 'workflows' }], [], labs, workflows)
+    .filter((item) => item.route === 'workflows').length;
+  assert.ok(finds(true, true) >= 2);
+  assert.equal(finds(true, false), 0);
+  assert.equal(finds(false, true), 0);
+});
