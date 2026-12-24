@@ -82,9 +82,9 @@ test('palette drops scattered-letter hits and keeps word-anchored ones', () => {
 test('palette lists pages, page actions, then planned areas', () => {
   const actions = [{ id: 'monitor:window:60', label: 'Monitor: show last minute', route: 'monitor' }];
   const all = paletteItems('', actions);
-  assert.deepEqual(all.slice(0, 7).map((i) => i.id), ['go:chat', 'go:models', 'go:library', 'go:labs', 'go:monitor', 'go:settings', 'go:roadmap']);
-  assert.equal(all[7].kind, 'action');
-  assert.ok(all.slice(8).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
+  assert.deepEqual(all.slice(0, 8).map((i) => i.id), ['go:chat', 'go:models', 'go:library', 'go:labs', 'go:monitor', 'go:settings', 'go:workflows', 'go:roadmap']);
+  assert.equal(all[8].kind, 'action');
+  assert.ok(all.slice(9).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
   assert.equal(paletteItems('chat', actions)[0].id, 'go:chat');
   assert.equal(paletteItems('models', actions)[0].id, 'go:models');
   assert.equal(paletteItems('last minute', actions)[0].id, 'monitor:window:60');
