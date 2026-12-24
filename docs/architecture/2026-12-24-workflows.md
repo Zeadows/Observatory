@@ -65,8 +65,9 @@ decides.
 - **Run** works from the output boxes backwards. Boxes that lead to no output are not run.
 - Order follows the wires. One box runs at a time: one graphics card holds about one model.
 - **Cache.** Each box has a key: its type, its settings and the hashes of what came in. The same key
-  gives the same outputs without running. File, Folder and Search knowledge look again in every run;
-  when they find the same, what follows them is reused. It is kept in memory, bounded, and gone when the app closes. A
+  gives the same outputs without running. File and Folder look again in every run, and
+  when they find the same, what follows them is reused. Search knowledge also counts when its
+  collections last changed, and a model box which model it asks. It is kept in memory, bounded, and gone when the app closes. A
   box that asks me something is never cached.
 - **Run from here** runs that box and what follows it again. What comes before it uses the cache.
 - **Branches.** A box after If, Switch or Classify whose branch was not taken is *skipped*, and so
