@@ -6,7 +6,7 @@
 // call when it runs; the page only shows its state (`permissions_get`) and sends the owner's
 // choices. Showing a profile never grants anything.
 
-import { TOOL_LABEL } from './toolfmt.js';
+import { TOOL_LABEL, toolName } from './toolfmt.js';
 
 /** The profiles as the core lists them, used until its answer arrives (all but Chat Only off). */
 export const FALLBACK_PROFILES = [
@@ -191,6 +191,8 @@ export function askScopeButtons(tool, scope) {
     }
     return list;
   }
+  // D20: once only; "Run without asking" is a setting in Library, confirmed natively.
+  if (scope?.kind === 'plugin') return [{ scope: 'once', label: 'Allow once', title: 'Send this call to the plug-in once.' }];
   const name = (TOOL_LABEL[tool] || 'this lookup').toLowerCase();
   const list = [{ scope: 'once', label: 'Allow once', title: 'Run this lookup only.' }];
   // Only what Rust accepts: a lookup for another computer is allowed once (`canChat: false`).
@@ -230,8 +232,8 @@ export function ruleList(perm) {
 /** One rule as { head, where, title }: "Always allow Read file" / "in D:\proj". */
 export function ruleText(rule) {
   const effect = EFFECT[rule?.effect] ?? String(rule?.effect ?? 'Rule');
-  const tool = rule?.tool && rule.tool !== '*' ? (TOOL_LABEL[rule.tool] || rule.tool) : 'every lookup';
-  const where = rule?.scopeKind === 'host' ? `on ${rule.scope}` : `in ${rule?.scope ?? ''}`;
+  const tool = rule?.tool && rule.tool !== '*' ? toolName(rule.tool) : 'every lookup';
+  const where = rule?.scopeKind === 'host' ? `on ${rule.scope}` : rule?.scopeKind === 'server' ? `of the plug-in ${rule.scope}` : `in ${rule?.scope ?? ''}`;
   const added = typeof rule?.addedAt === 'string' && rule.addedAt ? ` Added ${rule.addedAt.slice(0, 10)}.` : '';
   return { head: `${effect} ${tool}`, where, title: `${effect} ${tool} ${where}.${added}` };
 }
@@ -263,6 +265,15 @@ const RULE = {
   askOnce: '“Ask once per task”: the first change of this reply here',
   taskApproval: 'you allowed changes for this reply',
   editsAllowed: '“Allow in the workspace folders” is on',
+  // D20: plug-ins.
+  pluginOff: 'the plug-in is off for this chat',
+  pluginToolOff: 'the plug-in’s tool is switched off or changed',
+  pluginRemote: 'plug-ins are never used by a model on another computer',
+  planReadOnly: 'Plan mode only reads',
+  pluginNotSure: 'you marked what it does as not sure',
+  pluginAllowed: 'you let this tool run without asking',
+  pluginAsk: 'this tool asks every time',
+  afterPlugin: 'the reply had read a plug-in’s result, so every command and change asks',
 };
 const ANSWER = { once: 'you allowed it once', chat: 'you allowed it for this chat', always: 'you always allowed it', task: 'you allowed changes for this reply', deny: 'you denied it', timeout: 'no answer in time', stopped: 'the reply was stopped', revoked: 'permission was withdrawn' };
 
@@ -271,7 +282,7 @@ export const answerWords = (answer) => (answer ? ANSWER[answer] ?? String(answer
 
 /** One recorded decision as a line: "Read file: allowed (the profile allows it; Coding)". */
 export function decisionLine(d) {
-  const tool = TOOL_LABEL[d?.tool] || (d?.tool === 'load_skill' ? 'Load skill' : String(d?.tool ?? 'tool'));
+  const tool = d?.tool === 'load_skill' ? 'Load skill' : toolName(d?.tool ?? 'tool');
   const what = DECISION[d?.decision] ?? String(d?.decision ?? '?');
   const profileRule = d?.decision === 'allow' ? 'the profile allows it' : 'the chat’s profile doesn’t allow it';
   const why = [d?.rule === 'profile' ? profileRule : RULE[d?.rule] ?? d?.rule];

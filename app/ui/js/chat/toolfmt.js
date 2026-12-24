@@ -3,6 +3,7 @@
 
 import { bytesText } from '../format.js';
 import { commandLine } from './commandsteps.js';
+import { isPluginTool, pluginToolLabel } from './pluginfmt.js';
 
 export const TOOL_LABEL = {
   run_command: 'Run command',
@@ -45,8 +46,24 @@ export function sizeText(n) {
 
 // ---- lookups --------------------------------------------------------------------------------
 
+/** A tool's plain name. A plug-in's tool (D20) is named with its plug-in, from the record if there is one. */
+export function toolName(tool, plugin = null) {
+  if (isPluginTool(tool)) return pluginToolLabel(tool, plugin);
+  return TOOL_LABEL[tool] || String(tool ?? 'Lookup');
+}
+
+/** A plug-in call's chip: "search (Offline library)", never the arguments. */
+function pluginChipText(l) {
+  const name = toolName(l.tool, l.plugin);
+  if (l.status === 'running') return `${name}…`;
+  if (l.ok) return name;
+  if (!l.plugin?.outcome) return `Refused ${name}`;
+  return `${name}: ${l.summary || 'failed'}`;
+}
+
 /** A lookup chip's text: "Read file: README.md…" while running, then the core's summary. */
 export function lookupChipText(l) {
+  if (isPluginTool(l?.tool)) return pluginChipText(l);
   const label = TOOL_LABEL[l?.tool] || String(l?.tool ?? 'Lookup');
   if (l?.status === 'running') {
     const what = l.args?.path || l.args?.from || l.args?.query || l.args?.pattern || '';
@@ -105,6 +122,7 @@ export function refusedChipText(l) {
 
 /** The chip's tooltip: the core's full summary for a refusal, otherwise what a click shows. */
 export function lookupChipDetail(l) {
+  if (l?.ok && isPluginTool(l.tool)) return 'See what was sent to the plug-in and what came back';
   if (lookupRefused(l)) return `${l.command?.error || l.summary || 'Refused'} Click for details.`;
   if (l?.command) return 'See command details and output';
   return 'See exactly what the model read';
@@ -112,6 +130,7 @@ export function lookupChipDetail(l) {
 
 export function lookupTitle(l) {
   if (l?.command) return `${commandLine(l.command)}${lookupRefused(l) ? ' (refused)' : ''}`;
+  if (isPluginTool(l?.tool)) return `${toolName(l.tool, l.plugin)}${l.ok ? '' : l.plugin?.outcome ? ' (failed)' : ' (refused)'}`;
   return `${TOOL_LABEL[l?.tool] || l?.tool || 'Lookup'}${l?.ok ? '' : ' (refused)'}`;
 }
 

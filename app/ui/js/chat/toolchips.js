@@ -11,6 +11,7 @@ import { svgIcon } from '../icons.js';
 import {
   lookupChipText, lookupChipDetail, lookupRefused, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
+import { isPluginTool, pluginResultText, PLUGIN_ACCESS, UNVERIFIED } from './pluginfmt.js';
 import { askCard } from './askcard.js';
 import { commandLine, commandStep } from './commandsteps.js';
 import {
@@ -22,6 +23,7 @@ import { el } from '../dom.js';
 
 /** Outline icons (24 × 24) for skills and Developer mode. */
 export const TOOL_ICONS = {
+  plug: ['M9 3v5', 'M15 3v5', 'M6 8h12v3a6 6 0 0 1-12 0Z', 'M12 17v4'],
   chat: ['M4 5h16v11H9l-5 4z'],
   folder: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'],
   file: ['M14 3H6v18h12V7Z', 'M14 3v4h4'],
@@ -162,6 +164,16 @@ export function changeDialog(l) {
 
 const TOOL_LABEL_SAFE = (tool) => lookupTitle({ tool, ok: true });
 
+/** D20: which plug-in a call went to, and how it ended. */
+function pluginFacts(plugin) {
+  const facts = el('dl', 'ask-args');
+  const add = (k, v) => facts.append(el('dt', null, k), el('dd', 'mono', v));
+  add('Plug-in', plugin.unverified ? `${plugin.server} (${UNVERIFIED.toLowerCase()})` : String(plugin.server ?? ''));
+  if (plugin.program) add('Program', plugin.program);
+  add('Call', pluginResultText(plugin));
+  return [facts, el('p', 'preview-note', PLUGIN_ACCESS)];
+}
+
 export function lookupDialog(l) {
   if (l?.change) {
     changeDialog(l);
@@ -177,7 +189,9 @@ export function lookupDialog(l) {
     return;
   }
   body.append(
-    el('p', 'preview-note', l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
+    ...(l.plugin ? pluginFacts(l.plugin) : []),
+    el('p', 'preview-note', l.plugin ? 'The model was told this, marked as data from outside Observatory:'
+      : l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
     textBlock(l.output || ''),
   );
   if (typeof l.output === 'string' && l.output.length >= 20000) {
@@ -220,7 +234,7 @@ export function lookupChip(l) {
     b.addEventListener('click', () => changeDialog(l));
     return b;
   }
-  b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
+  b.append(toolIcon(LOOKUP_ICON[l.tool] || (isPluginTool(l.tool) ? 'plug' : 'alert')), el('span', 'tool-chip-text', lookupChipText(l)));
   if (running && l.tool === 'run_command') {
     b.lastChild.textContent = `Running ${commandLine(l.command)}`;
   }

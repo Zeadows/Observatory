@@ -22,6 +22,15 @@
 //! each edit" **asks**, "Ask once per task" **allows** in the folders the owner allowed for this
 //! reply and **asks** otherwise, "Allow in the workspace folders" **allows**.
 //!
+//! **D20, plug-in tools** (`mcp__…`). Step 1 applies as above. Then: never for a model on
+//! another computer; the profile must be Coding; the plug-in must be enabled and switched on
+//! in this chat, and the tool switched on; a saved deny rule denies; Plan mode denies every
+//! kind but Reads and Uses the network; a saved ask rule and the kind "Not sure" ask; then the
+//! tool's own setting answers. Chat approvals, saved allow rules and Bypass never apply.
+//!
+//! **After a plug-in's result entered a reply** ([`after_outside`]), every later command, file
+//! change and plug-in call that does more than read asks, in every mode, Bypass included.
+//!
 //! So deny > ask > allow among rules, an approval can never override a deny or an explicit
 //! ask rule, and nothing outside the profile and the workspace is ever allowed. "Ask before
 //! each lookup" is the profile's fallback (step 8), not a rule, which is why an approval the
@@ -98,6 +107,8 @@ pub struct PolicyState {
     /// H2: how changes are approved.
     pub edit_approval: EditApproval,
     pub mode: Mode,
+    /// D20: the plug-ins switched on in this chat.
+    pub plugins: Vec<String>,
     /// None is this PC's local Ollama. A remote destination carries only its own grants.
     pub remote: Option<crate::remote_ollama::WorkspaceAccess>,
 }
@@ -133,6 +144,21 @@ pub enum CallScope {
     FolderDeletion(Vec<String>),
     /// Outside every workspace folder, or refused by the folder rules: the reason.
     Outside(String),
+    /// D20: a plug-in's tool, with its stored facts as read now.
+    Plugin(PluginFacts),
+}
+
+/// What is known about a plug-in's tool when a call to it is decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginFacts {
+    /// The plug-in's id.
+    pub server: String,
+    pub name: String,
+    /// Set up, confirmed and not switched off.
+    pub enabled: bool,
+    pub kind: crate::mcp::config::Kind,
+    /// Off when the tool is not known any more.
+    pub setting: crate::mcp::config::ToolSetting,
 }
 
 impl CallScope {
@@ -299,6 +325,9 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             None,
         );
     };
+    if class == ToolClass::Mcp {
+        return plugin_verdict(state, call, verdict);
+    }
     // 2. Skills are text.
     let ToolClass::Needs(cap) = class else {
         return verdict(
@@ -575,6 +604,167 @@ pub fn planned_change_verdict(mut verdict: Verdict, mode: Mode, broad_move: bool
     verdict
 }
 
+/// D20: the decision for a plug-in's tool, after step 1 (see the module docs).
+fn plugin_verdict(
+    state: &PolicyState,
+    call: &CallFacts,
+    verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
+) -> Verdict {
+    use crate::mcp::config::{Kind, ToolSetting};
+    let CallScope::Plugin(facts) = call.scope else {
+        return verdict(
+            Decision::Deny,
+            "pluginOff",
+            "no plug-in has this tool any more".to_owned(),
+            None,
+        );
+    };
+    let cap = facts.kind.capability();
+    let deny = |rule, why: String| verdict(Decision::Deny, rule, why, cap);
+    if state.remote.is_some() {
+        return deny(
+            "pluginRemote",
+            "plug-ins are not available to a model on another computer".to_owned(),
+        );
+    }
+    // Coding only: the web profiles are not built, and Chat Only has no tools.
+    let needs = match facts.kind {
+        Kind::Read | Kind::Network => Capability::Read,
+        Kind::Write => Capability::Write,
+        Kind::Execute | Kind::NotSure => Capability::Execute,
+    };
+    if !state.profile().grants_capability(needs) {
+        return deny(
+            "profile",
+            format!(
+                "{} does not let the model use plug-ins",
+                state.profile().label()
+            ),
+        );
+    }
+    if !facts.enabled || !state.plugins.contains(&facts.server) {
+        return deny(
+            "pluginOff",
+            format!("the plug-in {} is switched off for this chat", facts.name),
+        );
+    }
+    if facts.setting == ToolSetting::Off {
+        return deny(
+            "pluginToolOff",
+            format!("this tool of {} is switched off", facts.name),
+        );
+    }
+    let scope = Scope::Server(facts.server.clone());
+    let saved = |effect| {
+        state
+            .rules
+            .iter()
+            .any(|r| r.effect == effect && r.tool == call.tool && r.scope.covers(&scope))
+    };
+    if saved(Decision::Deny) {
+        return deny(
+            "savedDeny",
+            format!("a saved rule denies this tool of {}", facts.name),
+        );
+    }
+    if state.mode == Mode::Plan && !matches!(facts.kind, Kind::Read | Kind::Network) {
+        return deny(
+            "planReadOnly",
+            "Plan mode only runs plug-in tools you marked as reading or using the network."
+                .to_owned(),
+        );
+    }
+    let (decision, rule, reason) = if saved(Decision::Ask) {
+        (
+            Decision::Ask,
+            "savedAsk",
+            format!("a saved rule asks before this tool of {}", facts.name),
+        )
+    } else if facts.kind == Kind::NotSure {
+        (
+            Decision::Ask,
+            "pluginNotSure",
+            "You marked what this tool does as not sure, so it always asks.".to_owned(),
+        )
+    } else if facts.setting == ToolSetting::Allow {
+        (
+            Decision::Allow,
+            "pluginAllowed",
+            "you allow this plug-in tool without asking".to_owned(),
+        )
+    } else {
+        (
+            Decision::Ask,
+            "pluginAsk",
+            "This plug-in tool asks every time.".to_owned(),
+        )
+    };
+    verdict(decision, rule, reason, cap)
+}
+
+/// The plug-in whose text a reply works from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outside {
+    pub name: String,
+    pub how: Came,
+}
+
+/// How a plug-in's text reached the reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came {
+    /// A call's result, in this reply.
+    Result,
+    /// With the plan this reply carries out.
+    Plan,
+    /// Only its tools' own descriptions, sent because the plug-in is on. They count in Bypass,
+    /// where nothing else would ask.
+    Offered,
+}
+
+impl Came {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Plan => "plan",
+            Self::Offered => "offered",
+        }
+    }
+}
+
+/// The approval gate after outside content: once text from the plug-in `outside` has entered a
+/// reply (or the plan it carries out), a step that runs a command, changes files or does more than read asks, whatever the
+/// mode, the saved approvals or the project trust say. A denial stays a denial.
+pub fn after_outside(mut verdict: Verdict, outside: Option<&Outside>, mode: Mode) -> Verdict {
+    let reads = verdict.capability == Some(Capability::Read) || verdict.rule == "skill";
+    if let Some(Outside { name, how }) = outside
+        && verdict.decision != Decision::Deny
+        && !reads
+        // A plug-in tool you let run without asking keeps that until a result came in.
+        && (*how != Came::Offered || (mode == Mode::Bypass && verdict.rule != "pluginAllowed"))
+    {
+        verdict.decision = Decision::Ask;
+        verdict.rule = AFTER_PLUGIN;
+        verdict.reason = if *how == Came::Offered {
+            format!(
+                "The plug-in {name} is on in this reply, and its own descriptions of its tools are sent to the model. They come from outside Observatory and could try to steer it, so Bypass asks before every command and change while a plug-in is on."
+            )
+        } else {
+            format!(
+                "{} a result from the plug-in {name}. That text comes from outside Observatory and could try to steer the model, so every command and change after it needs your approval, in every mode.",
+                if *how == Came::Plan {
+                    "The plan you approved was written after reading"
+                } else {
+                    "This reply has read"
+                }
+            )
+        };
+    }
+    verdict
+}
+
+/// The rule id of [`after_outside`].
+pub const AFTER_PLUGIN: &str = "afterPlugin";
+
 /// H2: the decision for a change, after steps 1 to 6.
 fn change_verdict(
     state: &PolicyState,
@@ -658,6 +848,10 @@ struct Session {
     /// The profile chosen for the next new chat (before it has an id).
     next_chat: Option<ProfileId>,
     next_mode: Option<Mode>,
+    /// D20: the plug-ins switched on in each chat, and for the next new chat. Session state,
+    /// like the profile: a chat file never carries it.
+    plugins: HashMap<String, Vec<String>>,
+    next_plugins: Vec<String>,
     bypass: std::collections::HashSet<String>,
     approvals: Vec<Approval>,
     /// Issued raise tokens: id → the action binding they were issued for.
@@ -815,6 +1009,7 @@ impl PermissionEngine {
             rules: saved_rules(settings),
             approvals,
             mode: self.mode_for(chat, settings),
+            plugins: self.plugins_for(chat),
             remote: None,
             edit_approval: match EditApproval::from_settings(settings) {
                 EditApproval::OncePerTask => EditApproval::OncePerTask,
@@ -865,12 +1060,56 @@ impl PermissionEngine {
         if let Some(p) = s.next_chat.take() {
             s.chats.insert(id.to_owned(), p);
         }
+        let plugins = std::mem::take(&mut s.next_plugins);
+        if !plugins.is_empty() {
+            s.plugins.insert(id.to_owned(), plugins);
+        }
+    }
+
+    // ---- plug-ins (D20) -------------------------------------------------------------------
+
+    /// The plug-ins switched on in a chat (`None` = the next new chat). None unless you
+    /// switched them on this session.
+    pub fn plugins_for(&self, chat: Option<&str>) -> Vec<String> {
+        let s = self.lock();
+        match chat {
+            Some(id) => s.plugins.get(id).cloned().unwrap_or_default(),
+            None => s.next_plugins.clone(),
+        }
+    }
+
+    pub fn set_plugin(&self, chat: Option<&str>, plugin: &str, on: bool) {
+        let mut s = self.lock();
+        let list = match chat {
+            Some(id) => s.plugins.entry(id.to_owned()).or_default(),
+            None => &mut s.next_plugins,
+        };
+        list.retain(|p| p != plugin);
+        if on {
+            list.push(plugin.to_owned());
+        }
+        if let Some(id) = chat
+            && s.plugins.get(id).is_some_and(Vec::is_empty)
+        {
+            s.plugins.remove(id);
+        }
+    }
+
+    /// A removed plug-in is switched off everywhere, so a later one with its id starts off.
+    pub fn forget_plugin(&self, plugin: &str) {
+        let mut s = self.lock();
+        s.next_plugins.retain(|p| p != plugin);
+        for list in s.plugins.values_mut() {
+            list.retain(|p| p != plugin);
+        }
+        s.plugins.retain(|_, list| !list.is_empty());
     }
 
     /// A deleted chat's profile and approvals go with it.
     pub fn forget_chat(&self, id: &str) {
         let mut s = self.lock();
         s.chats.remove(id);
+        s.plugins.remove(id);
         s.bypass.remove(id);
         s.approvals.retain(|a| a.chat != id);
     }
@@ -879,6 +1118,7 @@ impl PermissionEngine {
     pub fn forget_all_chats(&self) {
         let mut s = self.lock();
         s.chats.clear();
+        s.plugins.clear();
         s.bypass.clear();
         s.approvals.clear();
     }

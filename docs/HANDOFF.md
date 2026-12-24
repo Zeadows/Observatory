@@ -93,6 +93,19 @@ IDs (F1…F22) used below.
     card was known to be waiting, and smaller ones. The fixes have not been reviewed.
   - **Not checked:** the real window, a real model, a screen reader, Linux.
 
+- **MCP plug-ins (D20), first version: merged, unverified in the real window** (2026-12-24;
+  the findings of two security reviews and of the
+  re-check are fixed, the last fixes are not reviewed again). Rust in `app/src-tauri/src/mcp/`
+  (`config` stored entries, `seal` the key that proves a confirmation, `launch` file checks and start, `client` JSON-RPC over stdio,
+  `manager` lifecycle, `offer` tools per reply, `service`/`bridge` commands, `presets`), the
+  reply side in `chat/service/plugins.rs`, the decisions in `permissions/engine.rs`
+  (`plugin_verdict`, `after_outside`). Page: `settings/pluginstab.js`, `chat/pluginpicker.js`,
+  `chat/pluginfmt.js`. Contract: "Stage D20" in the phase 2c contract. Tests run against
+  `app/src-tauri/examples/fake-mcp-server.rs`; a plain `cargo test` builds it, a run with a test
+  name needs `cargo build -p observatory-app --example fake-mcp-server` first. **Not done:** seen
+  in the real window, the native confirmation with a real program, any real plug-in (OpenZIM MCP
+  with its emptied environment included), Linux, and a self-test step.
+
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

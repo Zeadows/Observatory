@@ -53,6 +53,12 @@
 .ask-args dt { color: var(--muted); }
 .ask-args dd { margin: 0; overflow-wrap: anywhere; }
 .ask-args dd.mono { font-family: var(--font-mono); font-size: var(--t-xs); line-height: 1.6; }
+/* D20: what the model sends, apart from Observatory's own rows; spaces and line breaks as they are. */
+.ask-sent { display: grid; gap: var(--s1); min-width: 0; padding: var(--s2) var(--s3); border: 1px dashed var(--border-strong, var(--border)); border-radius: var(--r-sm); background: var(--surface); }
+.ask-sent-head { margin: 0; font: 600 var(--t-sm) var(--font); }
+.ask-sent-args { display: grid; gap: 2px; margin: 0; }
+.ask-sent-args dt { color: var(--muted); font-size: var(--t-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-sent-args dd { margin: 0 0 var(--s1); padding-left: var(--s3); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex-wrap: wrap; }
 .ask-timer { margin-right: auto; font-size: var(--t-xs); color: var(--muted); }
 .ask-note { margin: 0; font-size: var(--t-sm); color: var(--warn); }
@@ -67,7 +73,7 @@
 .ask-bar:focus-visible { outline: none; box-shadow: var(--focus); }
 .ask-bar-text { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s2); min-width: 0; }
 .ask-bar-title { font-size: var(--t-md); overflow-wrap: anywhere; } /* never clamped: Allow approves exactly what it says */
-.ask-bar-where { flex-basis: 100%; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); overflow-wrap: anywhere; }
+.ask-bar-where { flex-basis: 100%; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-bar-warn { font-family: inherit; } /* recipient and "may have changed": words, not a path */
 .ask-bar-count, .ask-bar-timer { font-size: var(--t-xs); color: var(--muted); }
 .ask-bar-actions { display: flex; gap: var(--s2); margin-left: auto; }

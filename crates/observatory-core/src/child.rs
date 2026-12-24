@@ -121,6 +121,41 @@ pub fn spawn_tree(command: &mut Command) -> io::Result<OwnedTree> {
     }
 }
 
+/// [`spawn_tree`] for a program that must not run a single instruction outside its job (a
+/// plug-in, D20): on Windows the process is created suspended, put in its own kill-on-close job
+/// and only then resumed, so even a child it starts at once is in the job. Linux needs nothing
+/// more than [`spawn_tree`]: its guards are set before the program runs.
+pub fn spawn_tree_suspended(command: &mut Command) -> io::Result<OwnedTree> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // The job first: if it can't be made, nothing is started at all.
+        let job = windows::Job::new()?;
+        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let mut child = command.spawn()?;
+        let assigned = job.assign(&child);
+        #[cfg(test)]
+        tests::before_resume(&child, job.handle());
+        match assigned.and_then(|()| windows::resume(&child)) {
+            Ok(()) => Ok(OwnedTree {
+                child,
+                job: Some(job),
+            }),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(err)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        spawn_tree(command)
+    }
+}
+
 impl OwnedTree {
     /// The first process's id.
     pub fn id(&self) -> u32 {
@@ -408,6 +443,20 @@ pub(crate) mod windows {
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
 
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    /// Lets a process created suspended run (every thread of it, which is only the first one).
+    pub fn resume(child: &Child) -> io::Result<()> {
+        // SAFETY: the handle is the child's own, open for as long as `child` lives.
+        if unsafe { NtResumeProcess(child.as_raw_handle()) } < 0 {
+            return Err(io::Error::other("Windows could not resume the new process"));
+        }
+        Ok(())
+    }
+
     /// An owned kill-on-close job object. Dropping it kills every process assigned to it.
     #[derive(Debug)]
     pub struct Job(HANDLE);
@@ -508,9 +557,33 @@ pub(crate) mod windows {
 #[cfg(all(test, windows))]
 mod tests {
     use super::windows::Job;
+    use std::cell::{Cell, RefCell};
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    type Look = Box<dyn FnOnce(&Child, HANDLE)>;
+    thread_local! {
+        static BEFORE_RESUME: RefCell<Option<Look>> = const { RefCell::new(None) };
+    }
+
+    /// Called by `spawn_tree_suspended` when the process is made and not yet resumed.
+    pub(super) fn before_resume(child: &Child, job: HANDLE) {
+        if let Some(look) = BEFORE_RESUME.take() {
+            look(child, job);
+        }
+    }
+
+    fn in_job(child: &Child, job: HANDLE) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let mut inside = 0;
+        // SAFETY: both handles are open.
+        let ok = unsafe { IsProcessInJob(child.as_raw_handle().cast(), job, &raw mut inside) };
+        ok != 0 && inside != 0
+    }
 
     fn long_running() -> Command {
         // A system tool that runs for ~30 s and needs no network: ping to loopback.
@@ -627,6 +700,47 @@ mod tests {
         assert!(running(pid));
         drop(tree);
         wait_until("the dropped tree's process ends", || !running(pid));
+    }
+
+    /// D20: a plug-in runs only once it is in its job, and gets its own output and exit code.
+    #[test]
+    fn a_tree_started_suspended_runs_and_its_child_is_in_the_job() {
+        let mut cmd = Command::new("cmd");
+        // The first process ends at once; the one it started stays.
+        let marker = std::env::temp_dir().join(format!("observatory-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        cmd.args([
+            "/D",
+            "/C",
+            "echo ran>%RAN% & start /B ping -n 30 127.0.0.1 >NUL & exit 3",
+        ])
+        .env("RAN", &marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        // Between the start and the resume it is in a job already and has done nothing, however
+        // long that takes.
+        let looked = Rc::new(Cell::new(false));
+        BEFORE_RESUME.set(Some(Box::new({
+            let (looked, marker) = (Rc::clone(&looked), marker.clone());
+            move |child, job| {
+                std::thread::sleep(Duration::from_millis(700));
+                // Its own job: under cargo every process is in some job.
+                assert!(in_job(child, job), "it is in its job before it runs");
+                assert!(!marker.exists(), "it ran before it was resumed");
+                looked.set(true);
+            }
+        })));
+        let mut tree = super::spawn_tree_suspended(&mut cmd).expect("spawn");
+        assert!(looked.get(), "it is started suspended");
+        let status = tree.child_mut().wait().expect("it was resumed and ended");
+        assert!(marker.exists());
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(status.code(), Some(3));
+        assert!(tree.active_processes().is_some_and(|n| n >= 1));
+        drop(tree);
+        let missing = super::spawn_tree_suspended(&mut Command::new("no-such-program-here.exe"));
+        assert!(missing.is_err());
     }
 
     #[test]

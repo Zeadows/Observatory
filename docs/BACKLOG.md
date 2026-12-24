@@ -114,6 +114,12 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
 
 ## Known gaps
 
+- **Flaky tests (2026-12-24):** `command_cleans_up_descendants_after_stop_timeout_and_normal_exit`
+  gives its helper one second to start and fails on a busy PC (its timing can't simply be
+  raised: the helper's own delays depend on it). `a_linked_checkpoints_folder_keeps_undo_working_but_is_never_cleaned_up`
+  failed once on Linux CI at "the oldest was pruned" and passed on rerun, which points at two
+  Undo records getting the same timestamp. Both need a fix that removes the dependence on time.
+
 - **Release script:** `publish-release.ps1 -Publish -LinuxDir` stops unless the signing key is set again, although `-Build` already signed everything. 0.4.0 was published with the `gh release create` line the dry run prints. Make `-Publish` reuse the existing `.sig` files without the key.
 
 - **Network drives:** the Linux network-folder check (`statvfs`, mount-table file system type)

@@ -197,6 +197,20 @@ pub fn connect_elsewhere(kind: Kind, store: &SettingsStore, fake: &FakeOllama) -
     (origin, model.id.clone())
 }
 
+/// Connects `fake` as your own server on this PC and returns its first model's id.
+pub fn connect_own_server(store: &SettingsStore, fake: &FakeOllama) -> String {
+    let address = json!({ "address": format!("http://{}", openai_front(fake.addr)) });
+    let settings = remote_ollama::save_server(store, &address, |_| {
+        unreachable!("a server on this PC needs no dialog")
+    });
+    let config = Config::of(Kind::Compatible, &settings.unwrap()).unwrap();
+    let model = remote_ollama::remote_catalog(store, &config)
+        .unwrap()
+        .remove(0);
+    assert!(!model.remote && model.server);
+    model.id
+}
+
 /// Turns the connection off, as Settings does.
 pub fn disconnect(kind: Kind, store: &SettingsStore) {
     let off = |_: &_| unreachable!("turning it off asks nothing");

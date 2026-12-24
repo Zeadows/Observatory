@@ -142,7 +142,7 @@ fn switching_never_changes_a_file_and_the_hidden_changes_can_be_undone() {
     let none = w.svc.branch_files(&chat).unwrap();
     assert_eq!(
         none,
-        json!({ "replies": [], "more": 0, "commands": 0, "commandReplies": [] })
+        json!({ "replies": [], "more": 0, "commands": 0, "pluginCalls": 0, "commandReplies": [] })
     );
     // The edited question changes another file. Both changes are on disk.
     let (_, second) = w.edit(&chat, &q, json!([edit_call("src/a.txt", "alpha", "omega")]));

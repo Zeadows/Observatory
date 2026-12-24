@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mcp-tool-definition"
+description = "Enables the mcp_tool_definition command without any pre-configured scope."
+commands.allow = ["mcp_tool_definition"]
+
+[[permission]]
+identifier = "deny-mcp-tool-definition"
+description = "Denies the mcp_tool_definition command without any pre-configured scope."
+commands.deny = ["mcp_tool_definition"]

@@ -12,6 +12,7 @@ import { renderMarkdown, wireReplyControls } from './render.js';
 import { commandStep } from './commandsteps.js';
 import { diffView } from './diffview.js';
 import { argsText } from './toolfmt.js';
+import { visible, pluginArgsLine } from './pluginfmt.js';
 import {
   branchTreeRows, branchTreeHasChoice, branchTreeMove, branchFilesNotice, readSeenCommands, saveSeenCommands,
 } from './branchfmt.js';
@@ -318,9 +319,10 @@ export function startBranchPanel(ctx) {
     }
     if (l.change?.path) out.push(el('p', 'replay-path', l.change.to ? `${l.change.path} → ${l.change.to}` : l.change.path));
     if (s.kind === 'change') out.push(diffView(l.change));
-    const args = argsText(l.args);
+    // A plug-in's arguments and result are shown with nothing hidden, as on its card.
+    const args = l.plugin ? pluginArgsLine(l.args) : argsText(l.args);
     if (args && s.kind !== 'change') out.push(el('h4', null, 'Asked for'), el('pre', 'replay-plain mono', args));
-    if (l.output) out.push(el('h4', null, 'What the model was told'), el('pre', 'replay-plain mono', String(l.output)));
+    if (l.output) out.push(el('h4', null, 'What the model was told'), el('pre', 'replay-plain mono', l.plugin ? visible(l.output, { lines: true }) : String(l.output)));
     else if (s.kind === 'tool') out.push(el('p', 'set-help', 'Its result was not saved.'));
     return out;
   }

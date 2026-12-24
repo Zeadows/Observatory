@@ -1,21 +1,23 @@
 // Words for a step that waits for approval: the card in the reply, the bar above the message box
 // and the status line. Pure: runs under `node --test`.
 
-import { TOOL_LABEL, baseName } from './toolfmt.js';
+import { toolName, baseName } from './toolfmt.js';
+import { kindText, outsideShort, pluginArgsLine } from './pluginfmt.js';
 import { changeCountsText } from './difffmt.js';
 import { commandLine, commandPath, CHANGED_SHORT } from './commandsteps.js';
 
 const ARG_LABEL = { path: 'Path', query: 'Text to find', pattern: 'File name pattern', max_results: 'At most' };
 
 /** The tool's plain name ("Read file"). */
-export function askToolLabel(tool) {
-  return TOOL_LABEL[tool] || String(tool ?? 'Lookup');
+export function askToolLabel(tool, plugin = null) {
+  return toolName(tool, plugin);
 }
 
-/** What is waiting: 'change' (a file or folder), 'command' or 'lookup'. */
+/** What is waiting: 'change' (a file or folder), 'command', 'plugin' (D20) or 'lookup'. */
 export function askKind(lookup) {
   if (lookup?.change || lookup?.scope?.kind === 'change') return 'change';
   if (lookup?.scope?.kind === 'command' || lookup?.tool === 'run_command') return 'command';
+  if (lookup?.scope?.kind === 'plugin') return 'plugin';
   return 'lookup';
 }
 
@@ -35,6 +37,7 @@ export function askTitle(lookup) {
     const counts = changeCountsText(change);
     return [verb, name, counts ? `(${counts})` : ''].filter(Boolean).join(' ');
   }
+  if (kind === 'plugin') return `Use ${askToolLabel(lookup.tool, lookup.scope.plugin)}`;
   const what = lookup?.args?.path ?? lookup?.args?.query ?? lookup?.args?.pattern ?? '';
   return [askToolLabel(lookup?.tool), String(what)].filter(Boolean).join(' ');
 }
@@ -50,6 +53,8 @@ export function askWhere(lookup) {
     const cwd = commandPath(lookup.args?.cwd);
     return cwd ? `In ${cwd}` : '';
   }
+  // Everything a plug-in would be sent, so one click never hides it.
+  if (kind === 'plugin') return `${kindText(lookup.scope.plugin?.kind)} · ${pluginArgsLine(lookup.args, lookup.scope.plugin?.args)}`;
   if (kind !== 'change') return '';
   const change = lookup.change ?? {};
   const from = String(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');
@@ -68,6 +73,8 @@ export function askNotes(lookup) {
   if (typeof origin === 'string' && origin) notes.push(`Recipient: ${origin}`);
   const since = CHANGED_SHORT[lookup?.scope?.changedSince];
   if (since) notes.push(since);
+  const outside = outsideShort(lookup?.scope); // D20
+  if (outside) notes.push(outside);
   return notes;
 }
 
@@ -75,6 +82,7 @@ export function askNotes(lookup) {
 export function pausedText(lookup) {
   const kind = askKind(lookup);
   if (kind === 'command') return 'Paused for command approval';
+  if (kind === 'plugin') return 'Paused: allow or deny the plug-in call below';
   return `Paused: allow or deny the ${kind} below`;
 }
 

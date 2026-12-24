@@ -103,9 +103,13 @@ pub struct Setup {
     /// F3: for a reply on another computer, each folder and capability it was granted when it
     /// started. Every pair must still be granted before each request is sent.
     pub remote_grants: Vec<(crate::permissions::model::Capability, String)>,
-    /// S18a: a quick ask. No file tools, commands, skills or knowledge, whatever the settings say
-    /// ([`Setup::into_chat_only`]).
+    /// S18a: a quick ask. No file tools, commands, skills, plug-ins or knowledge,
+    /// whatever the settings say ([`Setup::into_chat_only`]).
     pub chat_only: bool,
+    /// D20: the plug-ins (ids) this reply uses. Set from the chat by the chat service.
+    pub plugins: Vec<String>,
+    /// D20: the plug-in tools offered, chosen when the reply starts and never changed after.
+    pub mcp: Vec<crate::mcp::offer::Offered>,
     /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
     /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
@@ -116,7 +120,8 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// S18a: takes away everything but talking: folders, lookups, changes, commands and skills.
+    /// S18a: takes away everything but talking: folders, lookups, changes, commands, plug-ins
+    /// and skills.
     pub fn into_chat_only(mut self) -> Self {
         self.chat_only = true;
         self.developer = false;
@@ -125,6 +130,8 @@ impl Setup {
         self.commands = false;
         self.folders.clear();
         self.remote_grants.clear();
+        self.plugins.clear();
+        self.mcp.clear();
         self.permission_mode = crate::permissions::mode::Mode::Manual;
         self
     }
@@ -137,6 +144,11 @@ impl Setup {
         self.destination
             .as_ref()
             .expect("a routed setup has a destination")
+    }
+
+    /// The offered plug-in tool the model calls `name`.
+    pub fn plugin_tool(&self, name: &str) -> Option<&crate::mcp::offer::Offered> {
+        self.mcp.iter().find(|t| t.wire == name)
     }
 
     /// Whether this model can use the file tools: Ollama says it can call tools and its tool
@@ -210,6 +222,8 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             == crate::permissions::mode::Mode::Plan,
         remote_grants: Vec::new(),
         chat_only: false,
+        plugins: Vec::new(),
+        mcp: Vec::new(),
         max_lookups: tools.budget,
         tools,
         settings: settings.clone(),

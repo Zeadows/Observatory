@@ -3315,6 +3315,9 @@ fn allow_once_in_a_subfolder_project_clears_only_its_own_note() {
 #[path = "h2_tests.rs"]
 mod h2;
 
+#[path = "plugin_tests.rs"]
+mod plugin_tests;
+
 #[path = "branch_tests.rs"]
 mod branches;
 

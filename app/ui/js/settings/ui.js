@@ -90,3 +90,55 @@ export function showNote(p, text, kind = 'info') {
   const cls = `set-note set-note-${kind}`;
   if (p.className !== cls) p.className = cls;
 }
+
+/** A form dialog: fields above, a size line, an error line and Cancel / Save. */
+export function formDialog(title, sub) {
+  const dlg = el('dialog', 'dialog form-dialog');
+  const form = el('form', 'dialog-box');
+  form.method = 'dialog';
+  form.noValidate = true;
+  form.append(el('h2', null, title));
+  if (sub) form.append(el('p', 'dialog-message', sub));
+  const fields = el('div', 'form-fields');
+  const count = el('p', 'set-help num form-count');
+  const error = el('p', 'set-note set-note-error');
+  error.hidden = true;
+  error.setAttribute('role', 'alert');
+  const actions = el('div', 'dialog-actions');
+  const cancel = button('Cancel');
+  const ok = el('button', 'btn btn-primary', 'Save');
+  ok.type = 'submit';
+  actions.append(cancel, ok);
+  form.append(fields, count, error, actions);
+  dlg.append(form);
+  cancel.addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  return { dlg, form, fields, count, error, ok };
+}
+
+export function field(parent, label, control, help) {
+  const f = el('label', 'dialog-field');
+  f.append(el('span', null, label), control);
+  if (help) f.append(el('span', 'set-help', help));
+  parent.append(f);
+  return control;
+}
+
+export function input(value, maxLength) {
+  const i = document.createElement('input');
+  i.type = 'text';
+  i.value = value ?? '';
+  i.maxLength = maxLength;
+  i.spellcheck = false;
+  return i;
+}
+
+export function textarea(value, maxLength, rows) {
+  const t = el('textarea', 'set-textarea mono');
+  t.value = value ?? '';
+  t.maxLength = maxLength;
+  t.rows = rows;
+  t.spellcheck = true;
+  return t;
+}

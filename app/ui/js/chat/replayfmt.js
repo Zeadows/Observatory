@@ -7,8 +7,9 @@
 // (`textTo`, `thinkingTo`). Replies saved before that have no such marks: their steps still know
 // their place in the text (`textAt`), and the thinking is shown once, at the start.
 
-import { TOOL_LABEL, lookupChipText, lookupRefused } from './toolfmt.js';
+import { toolName, lookupChipText, lookupRefused } from './toolfmt.js';
 import { changeChipText, changeState } from './difffmt.js';
+import { pluginResultText } from './pluginfmt.js';
 import { replyTimeline } from './timelinefmt.js';
 import { answerWithSeparateCheckLine } from './verifyfmt.js';
 import { agentStopText, msText } from './sentfmt.js';
@@ -25,7 +26,7 @@ function replayApproval(lookup, decision) {
     ?? (lookupRefused(lookup) ? 'it was not allowed (the answer itself was not recorded)' : 'it was allowed (the answer itself was not recorded)');
   return {
     kind: 'approval',
-    title: `Asked before: ${TOOL_LABEL[lookup?.tool] ?? (lookup?.command ? 'Run command' : String(lookup?.tool ?? 'a tool'))}`,
+    title: `Asked before: ${lookup?.command ? 'Run command' : lookup?.tool ? toolName(lookup.tool, lookup.plugin) : 'a tool'}`,
     text: `${said[0].toUpperCase()}${said.slice(1)}.`,
     reason: String(decision?.reason ?? lookup?.permission?.reason ?? ''),
   };
@@ -44,7 +45,8 @@ function replayTool(lookup, undo) {
     else if (state === 'applied' && undo?.state === 'gone') note = 'Its Undo record was cleaned up, so it can’t be undone here.';
     return { kind: 'change', title, lookup, refused: state === 'refused', note };
   }
-  return { kind: 'tool', title: lookupChipText(lookup), lookup, refused: lookupRefused(lookup) };
+  // A plug-in's step (D20) says how its call ended.
+  return { kind: 'tool', title: lookupChipText(lookup), lookup, refused: lookupRefused(lookup), ...(lookup?.plugin ? { note: `${pluginResultText(lookup.plugin)}.` } : {}) };
 }
 
 function replaySkill(skill) {
@@ -119,7 +121,7 @@ export function replaySteps(message, undo = null) {
         const skill = result?.skill ? [...leftSkills].find((s) => s.name === result.skill) : null;
         if (lookup && leftLookups.delete(lookup)) pushLookup(lookup);
         else if (skill && leftSkills.delete(skill)) steps.push(replaySkill(skill));
-        else if (result?.limit) steps.push({ kind: 'note', title: `Not run: ${TOOL_LABEL[result.tool] ?? result.tool ?? 'a tool call'}`, text: String(result.head ?? result.limit) });
+        else if (result?.limit) steps.push({ kind: 'note', title: `Not run: ${result.tool ? toolName(result.tool, result.plugin) : 'a tool call'}`, text: String(result.head ?? result.limit) });
       }
       // Steps Observatory ran itself (a scheduled test, a code check) aren't in a request's
       // results; their place in the text says which request they followed.

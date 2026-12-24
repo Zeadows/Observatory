@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mcp-set-chat"
+description = "Enables the mcp_set_chat command without any pre-configured scope."
+commands.allow = ["mcp_set_chat"]
+
+[[permission]]
+identifier = "deny-mcp-set-chat"
+description = "Denies the mcp_set_chat command without any pre-configured scope."
+commands.deny = ["mcp_set_chat"]

@@ -132,6 +132,7 @@ Read in KoboldCpp's, TabbyAPI's and llama.cpp's own source or documentation; no 
 | Prompt tokens reused from the cache | Shown per request in "What was sent" when reported |
 | Summaries, Side Chat, skills, Coding | Work, with another computer's limits when it is one |
 | Knowledge | With a server on this PC. On another computer the message is refused, as with Ollama there |
+| Plug-ins (D20) | With a server on this PC. On another computer they are never offered, as with Ollama there |
 | Branches, Try again on any reply, Replay | The same code; nothing in them is Ollama's |
 | Usage | Counted like any reply |
 

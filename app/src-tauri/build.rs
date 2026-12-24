@@ -126,6 +126,13 @@ const COMMANDS: &[&str] = &[
     "dev_attach",
     "dev_pdf_bytes",
     // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+    "mcp_get",
+    "mcp_pick",
+    "mcp_save",
+    "mcp_action",
+    "mcp_set_tool",
+    "mcp_tool_definition",
+    "mcp_set_chat",
     "permissions_get",
     "permission_set_profile",
     "permission_set_ask",

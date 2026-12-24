@@ -734,6 +734,47 @@ fn a_restore_keeps_the_record_of_changes_from_another_computer() {
     assert!(mode::changed_remotely(&settings, &project));
 }
 
+/// D20: the backup has one plug-in and this PC another. After the restore only this PC's own is
+/// there: a backup never brings a program, not even a switched-off one.
+#[test]
+fn a_restore_keeps_this_pcs_plugins_and_never_brings_one() {
+    use crate::mcp::{config, seal::SealKey, tests as plugin};
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    let key = SealKey::new(paths.plugins_key.clone());
+    let program = plugin::fake_program(&tmp.0);
+    let set = |id: &str| {
+        observatory_chats::SettingsStore::open(&paths.data)
+            .unwrap()
+            .update(|s| config::store(s, &key, &[plugin::fake_entry(id, &program, &[])]))
+            .unwrap();
+    };
+    set("theirs");
+    let w = backup::write(
+        &paths.data,
+        &tmp.0.join("elsewhere"),
+        "Observatory-backup-1",
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    set("mine");
+    let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    let settings = observatory_chats::SettingsStore::open(&paths.data)
+        .unwrap()
+        .get()
+        .unwrap();
+    let servers = config::servers(&settings, &key);
+    let ids: Vec<&str> = servers.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["mine"]);
+    assert!(servers[0].enabled, "its confirmation still counts");
+    assert!(!Path::new(&w.folder).join("plugins.key").exists());
+}
+
 /// F4: the backup trusted a project; a later change from another computer ended that trust.
 /// Whether or not the owner keeps the current permissions, and wherever the restore is cut off
 /// or fails, the backup's trust never comes back into effect: the safety state is written
