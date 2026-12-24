@@ -12,7 +12,7 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf, roundDeliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { setCommandAccess } from '../js/platform.js';
+import { commandAccess, setCommandAccess } from '../js/platform.js';
 import { bypassText } from '../js/chat/permfmt.js';
 import { sandboxFacts, sandboxLine } from '../js/chat/sandboxfmt.js';
 import { commandStep, commandFacts, commandPath, commandAskText, commandAccessText, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
@@ -108,6 +108,15 @@ test('the details never claim a limit that was not there', () => {
   assert.equal(skipped['Folders left out'], '/gone: It is not a folder.');
 });
 
+test('a workspace folder is never shown as one of Observatory’s own', () => {
+  const names = ['.', 'cache', 'temp', 'constructor', '__proto__'];
+  const rows = Object.fromEntries(sandboxFacts({ ...LIMITED, writable: names, ownFolders: ['temp', 'cache', '.', 'constructor'] }));
+  assert.deepEqual(rows['Could change files in'], ['The project folder', ...names.slice(1)]);
+  const own = rows['Its own temporary files and caches'];
+  assert.match(own[1], /^A cache folder/);
+  assert.deepEqual(own.slice(2), ['.', 'constructor']);
+});
+
 test('with only the network blocked, the line says so', () => {
   const open = { ...OPEN, network: 'kernel', gaps: ['services'], mechanism: 'seccomp', reason: 'This Linux kernel doesn’t have Landlock.' };
   assert.equal(sandboxLine(open), 'Its file changes weren’t limited by the system: This Linux kernel doesn’t have Landlock.');
@@ -125,6 +134,12 @@ test('warnings before a command follow what the core says about this PC', () => 
   assert.match(bypassText({ changesLimited: false, networkBlocked: true }), /access outside files\.$/);
   assert.match(bypassText({ changesLimited: true, networkBlocked: true }), /read files outside your workspace\.$/);
   assert.match(bypassText({ changesLimited: true, networkBlocked: false }), /read files outside your workspace and use the network\.$/);
+  // The ways round the limits are in the banner too.
+  const linux = { changesLimited: true, networkBlocked: true, services: true };
+  assert.equal(bypassText(linux), 'Bypass permissions is on. Commands can read files outside your workspace and ask a program that is already running to change files or use the network for them.');
+  assert.match(bypassText({ ...linux, canEmpty: true }), /read files outside your workspace, empty files there and ask a program/);
+  assert.match(bypassText({ ...linux, changesLimited: false }), /access outside files and ask a program that is already running to use the network for them\.$/);
+  assert.equal(bypassText(commandAccess()), 'Bypass permissions is on. Commands can access outside files and the network.');
   try {
     setCommandAccess({ text: 'The system limits this.', changesLimited: true, networkBlocked: true });
     assert.match(commandAccessText(), /The system limits this\./);

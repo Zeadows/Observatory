@@ -23,15 +23,16 @@ const BREAKS = [
   'Commits in a linked Git worktree whose main repository is outside the workspace',
   'Programs that use the graphics card, make a terminal of their own or always write to /tmp',
   'Gradle, which writes to its folder in your home folder',
+  '.NET builds of several projects, which wait until the time limit unless they run with -m:1',
   'Adding a folder to the workspace lets commands change files there',
 ];
 /** The record has names for Observatory's own folders and the project, not their paths. */
-const FOLDERS = {
-  '.': 'The project folder',
+const PROJECT = { '.': 'The project folder' };
+const OWN = {
   temp: 'A temporary folder of its own, removed when it ended',
   cache: 'A cache folder kept for commands in this workspace',
 };
-const named = (value) => list(value).map((name) => FOLDERS[name] ?? name);
+const named = (value, names) => list(value).map((name) => (Object.hasOwn(names, name) ? names[name] : name));
 const NETWORK = {
   kernel: 'Blocked by the system',
   settings: 'Not blocked by the system. Settings point programs away from it, but a program can ignore them',
@@ -65,8 +66,8 @@ export function sandboxFacts(sandbox) {
   const add = (label, lines, path = false) => { if (lines.length) rows.push([label, lines, path]); };
   const limited = sandbox.writesLimited;
   if (limited) {
-    add('Could change files in', named(sandbox.writable));
-    add('Its own temporary files and caches', named(sandbox.ownFolders));
+    add('Could change files in', named(sandbox.writable, PROJECT));
+    add('Its own temporary files and caches', named(sandbox.ownFolders, OWN));
     add('Memory shared with every program', list(sandbox.sharedFolders), true);
     add('Folders left out', (Array.isArray(sandbox.skipped) ? sandbox.skipped : [])
       .filter((s) => typeof s?.folder === 'string')

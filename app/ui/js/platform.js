@@ -17,6 +17,8 @@ const OPEN = {
   text: 'Programs can access files and the network with your account’s permissions.',
   changesLimited: false,
   networkBlocked: false,
+  canEmpty: false,
+  services: false,
 };
 let access = OPEN;
 

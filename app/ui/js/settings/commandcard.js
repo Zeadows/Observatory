@@ -33,7 +33,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
   });
   // Only Linux can refuse this, so other systems don't show a switch that does nothing.
   const services = row(limits, 'Block local connections',
-    'Off by default. Stops commands from asking a program that is already running, such as Docker or your desktop’s service manager, to change files or use the network for them. Tools that talk to their own helpers this way fail with “Operation not permitted”: Python’s multiprocessing from 3.14, .NET builds, and signing with an agent.');
+    'Off by default. Stops commands from asking a program that is already running, such as Docker or your desktop’s service manager, to change files or use the network for them. Tools that talk to their own helpers this way fail with “Operation not permitted”: Python’s multiprocessing from 3.14, and signing with an agent.');
   const block = toggle('Block local connections', (on) => {
     void saveLimits({ commandLimits: { ...settings.current.commandLimits, blockServices: on } });
   });

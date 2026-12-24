@@ -19,10 +19,20 @@ export const FALLBACK_PROFILES = [
 const PROFILE_ICON = { chatOnly: 'chat', chatWeb: 'chat', coding: 'code', codingWeb: 'code' };
 
 /** The Bypass banner, from what the core says commands can reach on this PC (platform.js). */
-export function bypassText({ changesLimited, networkBlocked }) {
-  const can = changesLimited ? 'read files outside your workspace' : 'access outside files';
-  const net = !networkBlocked ? (changesLimited ? ' and use the network' : ' and the network') : '';
-  return `Bypass permissions is on. Commands can ${can}${net}.`;
+export function bypassText({ changesLimited, networkBlocked, canEmpty = false, services = false }) {
+  const can = [];
+  if (changesLimited) {
+    can.push('read files outside your workspace');
+    if (canEmpty) can.push('empty files there');
+    if (!networkBlocked) can.push('use the network');
+  } else {
+    can.push(networkBlocked ? 'access outside files' : 'access outside files and the network');
+  }
+  // What the system blocks for a command itself, it can ask another program for.
+  const asks = [changesLimited && 'change files', networkBlocked && 'use the network'].filter(Boolean);
+  if (services && asks.length) can.push(`ask a program that is already running to ${asks.join(' or ')} for them`);
+  const last = can.pop();
+  return `Bypass permissions is on. Commands can ${can.length ? `${can.join(', ')} and ${last}` : last}.`;
 }
 
 /** The profiles from a `permissions_get` answer (only well-formed entries), else the fallback. */
