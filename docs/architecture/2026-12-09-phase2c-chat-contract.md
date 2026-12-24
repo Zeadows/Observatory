@@ -2309,7 +2309,7 @@ requests`); `paused`; `ask` (`ask` or `null`); `done` (`outcome, error, ms`).
 
 | Elsewhere | Change |
 |---|---|
-| a chat's messages | "Send to chat" adds a question ("Text from a workflow") and a reply with the text, both with `fromWorkflow: { name }`. A model gets that reply as marked data (`chat/service/from_workflow.rs`), a summary gets it as `text_from_a_workflow`, and its links ask first |
+| a chat's messages | "Send to chat" adds a question ("Text from a workflow") and a reply with the text, both with `fromWorkflow: { name }`. A model gets that reply as marked data (`chat/service/from_workflow.rs`), a summary gets it as `text_from_a_workflow`, and its links ask first. A Quick asks chat is refused, before the run starts. For memory it counts as something the model had read ("text from a workflow" in `readEarlier` and in a note's `source.after`), and `copiedFrom` can name it |
 | settings | none new: `interface.labWorkflows` (S14) shows or hides the page, its route and its palette entries |
 | `usage_get`, backups, manifest | `folders.workflows`; the store `workflows`, with run files and `picks.json`. `workflow-reviews.json` is not backed up |
 | exit | a run is stopped with the replies; Game mode holds it before its next request |

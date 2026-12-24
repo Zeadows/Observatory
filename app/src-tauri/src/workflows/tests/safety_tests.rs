@@ -555,3 +555,86 @@ fn my_server_on_this_pc_gets_files_and_answers_in_fields() {
     let file = fs::read_to_string(case.mine.0.join("out.json")).unwrap();
     assert!(!file.contains("@server"), "{file}");
 }
+
+/// A follow-up in the quick ask box is sent with what its chat holds, so no workflow adds to one.
+#[test]
+fn a_workflow_does_not_add_to_a_quick_asks_chat() {
+    let case = case();
+    let (send, done) = std::sync::mpsc::channel();
+    let sink = Box::new(move |e: Value| drop(send.send(e)));
+    let start = case
+        .chat
+        .quick_ask("Hello", "small:1b", "2026-12-24", None, sink)
+        .unwrap();
+    while done.recv_timeout(Duration::from_secs(10)).unwrap()["type"] != "saved" {}
+    let quick = start["chat"]["id"].as_str().unwrap();
+    let id = case.add(
+        &[text("a", "x"), node("c", "chat", json!({ "chat": quick }))],
+        &["a.text>c.text"],
+    );
+    let problems = case.problems(&id);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].starts_with("c: A workflow can’t add to a Quick asks chat"));
+    // Nor when it is asked directly.
+    assert!(
+        case.chat
+            .add_from_workflow(Some(quick), "Test", "x")
+            .is_err()
+    );
+    let chat = case.chat.store().get(quick).unwrap().unwrap();
+    assert_eq!(chat.messages().len(), 2);
+}
+
+/// The quick ask box may call nothing of Workflows.
+#[test]
+fn the_quick_ask_box_can_not_reach_workflows() {
+    let caps = include_str!("../../../capabilities/quick-ask.json");
+    assert!(caps.contains("allow-quick-ask-send") && !caps.contains("workflow"));
+}
+
+/// Notes are for chats. A workflow sends what its boxes say and nothing more.
+#[test]
+fn saved_notes_are_not_sent_with_a_workflow() {
+    let case = case();
+    case.settings
+        .update(|s| {
+            s.set(
+                "memory",
+                json!({ "about": true, "project": true, "propose": true }),
+            )
+        })
+        .unwrap();
+    let about = crate::memory::Scope::about();
+    let source = crate::memory::store::Source::default();
+    case.chat
+        .memory()
+        .add(&about, "Owls", "I keep 4217 owls.", true, source)
+        .unwrap();
+    let boxes = [
+        node(
+            "m",
+            "ask",
+            json!({ "prompt": "How many owls?", "system": "Be brief." }),
+        ),
+        out(),
+    ];
+    let id = case.add(&boxes, &["m.text>out.value"]);
+    case.run_fine(&id);
+    let body = &case.fake.chat_bodies()[0];
+    assert_eq!(
+        body["messages"],
+        json!([
+            { "role": "system", "content": "Be brief." },
+            { "role": "user", "content": "How many owls?" },
+        ])
+    );
+    assert!(body.get("tools").is_none());
+    // The same question in a chat does get the note.
+    let (send, done) = std::sync::mpsc::channel();
+    let sink = Box::new(move |e: Value| drop(send.send(e)));
+    case.chat
+        .send(None, "How many owls?", "small:1b", sink)
+        .unwrap();
+    while done.recv_timeout(Duration::from_secs(10)).unwrap()["type"] != "saved" {}
+    assert!(case.fake.chat_bodies()[1].to_string().contains("4217 owls"));
+}

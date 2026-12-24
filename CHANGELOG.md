@@ -111,6 +111,8 @@ seen in the real window yet.
   question before a run says how often its loops may go round, and whether a folder is read with the folders
   in it. A run keeps to the models it started with: when Settings change meanwhile, it stops and says so.
 - "Find a pattern" can be stopped and gives up after 10 seconds. It takes texts up to 1 MB.
+- A note made from text a workflow put in a chat says so, in "Remember this" and on the card for a note the
+  model proposes. Workflows don't add to Quick asks chats, and don't send saved notes to a model.
 - Workflows are in backups, restores and Settings › Usage.
 - **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off

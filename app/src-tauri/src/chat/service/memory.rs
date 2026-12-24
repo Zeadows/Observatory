@@ -164,6 +164,9 @@ fn read_in(message: &Message) -> Vec<String> {
     if !message.attachments().is_empty() {
         add_word(&mut out, "attached files");
     }
+    if super::workflow_of(message).is_some() {
+        add_word(&mut out, "text from a workflow");
+    }
     if let Some(record) = message.get("request").map(JsonValue::to_serde_json) {
         read_with_question(
             record.get("knowledge"),
@@ -434,6 +437,12 @@ impl ChatService {
                 }
             };
             let (reply, earlier) = read_before(run, chat, steps);
+            let mut sent = run.sent_texts();
+            sent.extend(chat.messages().iter().rev().filter_map(|m| {
+                let name = super::workflow_of(m)?;
+                let from = format!("the text from the workflow “{name}”");
+                Some((from, m.content().to_owned()))
+            }));
             about = json!({
                 "scope": scope.id(),
                 "scopeName": scope.name(),
@@ -443,7 +452,7 @@ impl ChatService {
                 "flagged": text::reads_like_orders(&draft.title, &draft.body),
                 "readInReply": reply,
                 "readEarlier": earlier,
-                "copiedFrom": copied_from(&draft.body, steps, &run.sent_texts()),
+                "copiedFrom": copied_from(&draft.body, steps, &sent),
             });
             let card = ask::AskScope {
                 profile: verdict.profile.id().to_owned(),

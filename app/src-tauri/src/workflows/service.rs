@@ -4,18 +4,18 @@
 use super::boxes;
 use super::catalogue::{self, Field};
 use super::files;
-use super::graph::{Plan, Problem, title_of};
+use super::graph::{Plan, Planned, Problem, title_of};
 use super::live::{Answer, Emit, Live};
 use super::model::{self, Workflow};
 use super::review;
 use super::run::{Cache, Env, Given, Run};
-use super::store::{Entry, PickKind, Review, WorkflowStore};
+use super::store::{Entry, Pick, PickKind, Review, WorkflowStore};
 use super::templates;
 use crate::data::picker::{FolderPicker, Purpose};
 use crate::remote_ollama::is_connected;
 use observatory_chats::now_iso;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -359,6 +359,16 @@ impl WorkflowService {
         }))
     }
 
+    /// What can be told to be wrong with a box before anything runs.
+    fn check(&self, p: &Planned, picks: &BTreeMap<String, Pick>) -> Result<(), String> {
+        boxes::check(p, picks)?;
+        let chat = p.settings.text("chat");
+        if p.node.kind == "chat" && !chat.is_empty() {
+            self.env.chat.check_workflow_target(chat)?;
+        }
+        Ok(())
+    }
+
     /// Starts a run. Returns `{ run }`, or what stands in the way: `{ problems }` with the boxes
     /// to mark, or `{ review }` when I have to agree first.
     pub fn start(self: &Arc<Self>, start: Start) -> Result<Value, String> {
@@ -375,7 +385,7 @@ impl WorkflowService {
         let wrong: Vec<Problem> = plan
             .nodes
             .iter()
-            .filter_map(|p| Some(Problem::at(&p.node, boxes::check(p, &picks).err()?)))
+            .filter_map(|p| Some(Problem::at(&p.node, self.check(p, &picks).err()?)))
             .collect();
         if !wrong.is_empty() {
             return refuse(wrong);

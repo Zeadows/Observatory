@@ -133,8 +133,13 @@ A workflow file is data from somewhere I may not trust.
   but the new file would not keep the old one's permissions and streams, and the shared file code
   never renames over a file that is there. Use numbered copies for something I can't lose.
 - **Send to chat** adds a question in fixed words and the text as a reply, both marked with the workflow's name.
+  A Quick asks chat is refused before the run starts, because a follow-up in the quick ask box is sent with what
+  its chat holds. The box itself may call no Workflows command.
   The chat shows "From the workflow …" above it. A model gets the text and the name as marked data, since
   either may come from a file or from whoever wrote the workflow. Links in it ask before they open.
+- **Memory.** "Remember this" on such a text says it was copied from a workflow, and a note a model proposes later
+  in that chat lists "text from a workflow" as something it had read. Saved notes are never added to a
+  workflow's model requests.
 - **Text that came through a wire is data, not instructions.** Every value knows whether I typed it.
   Typed text is put into the prompt. Text from a file, a collection or a model is not: the prompt
   names it, and the text follows in one marked block, in the same words the chat uses for passages.

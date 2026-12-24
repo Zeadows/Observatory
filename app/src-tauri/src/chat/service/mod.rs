@@ -1584,7 +1584,7 @@ mod evidence;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
 mod from_workflow;
-pub use from_workflow::model_copy as workflow_text;
+pub use from_workflow::{model_copy as workflow_text, workflow_of};
 /// S16: which knowledge collections a chat may search, and the passages for a question.
 mod knowledge;
 /// H7: the notes a reply uses, and the ones the model proposes.
