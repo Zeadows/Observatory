@@ -59,7 +59,7 @@ export function askCard(lookup) {
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
     : memory ? 'Save this note to memory?' : commandText ? commandText.title : plugin ? `Allow this plug-in call? ${askToolLabel(lookup.tool, plugin)}` : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
-  const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : plugin || memory ? [] : askArgRows(lookup.args);
+  const rows = memory ? [] : change ? changeAskRows(change) : command ? commandFacts(lookup.args) : plugin ? [] : askArgRows(lookup.args);
   const about = plugin ? pluginAskRows(plugin) : [];
   const dl = el('dl', 'ask-args');
   for (const [k, v] of [...about, ...rows]) dl.append(el('dt', null, k), el('dd', 'mono', v));

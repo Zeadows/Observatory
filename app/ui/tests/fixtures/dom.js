@@ -158,6 +158,7 @@ export function installDom() {
   document.body = new FakeElement('body');
   document.activeElement = document.body;
   document.querySelector = (selector) => document.body.querySelector(selector);
+  document.getElementById = (id) => document.body.querySelector(`#${id}`);
   document.querySelectorAll = (selector) => document.body.querySelectorAll(selector);
   return () => Object.assign(globalThis, before);
 }

@@ -45,12 +45,13 @@ export function buildMemoryTab(panel, settings) {
     const r = row(useCard, title, help);
     const control = toggle(title, (on) => save({ [key]: on }));
     const reset = resetLine(title, 'Off', () => save({ [key]: MEMORY_DEFAULTS[key] }));
-    r.text.append(reset.el);
+    // Proposals are for a project's memory, so that has to be on.
+    const needs = el('div', 'set-help', 'Turn on “Use project notes” first.');
+    needs.hidden = true;
+    r.text.append(needs, reset.el);
     r.control.append(control.el);
-    return { key, control, reset };
+    return { key, control, reset, needs };
   });
-  const needs = el('div', 'set-help', 'Turn on “Use project notes” first.');
-  switches[2].reset.el.before(needs);
   const tokensRow = row(useCard, 'Tokens for each message',
     `The most tokens of notes sent with one message, from ${formatInt(TOKENS_MIN)} to ${formatInt(TOKENS_MAX)}. Pinned notes go first, then the ones that match. Less is sent when the chat is nearly full.`);
   const tokens = el('input', 'set-number');
@@ -352,12 +353,12 @@ export function buildMemoryTab(panel, settings) {
   function sync() {
     const now = memorySettings(settings.current);
     const off = !settings.current || saving;
-    for (const { key, control, reset } of switches) {
+    for (const { key, control, reset, needs } of switches) {
       control.input.checked = now[key] && (key !== 'propose' || now.project);
       control.input.disabled = off || (key === 'propose' && !now.project);
       reset.sync(now[key] === MEMORY_DEFAULTS[key]);
+      setHidden(needs, key !== 'propose' || now.project);
     }
-    setHidden(needs, now.project);
     if (document.activeElement !== tokens) tokens.value = String(now.answerTokens);
     tokens.disabled = off;
     tokensReset.sync(now.answerTokens === MEMORY_DEFAULTS.answerTokens);
