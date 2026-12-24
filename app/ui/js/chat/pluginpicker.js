@@ -4,7 +4,7 @@
 //
 // Live-view rule: built once; `render()` only rewrites what changed.
 
-import { chipView, menuNote, menuOption } from './pluginfmt.js';
+import { pluginChipView, menuNote, menuOption } from './pluginfmt.js';
 import { toolIcon } from './toolchips.js';
 import { openPopover } from '../popover.js';
 import { toast } from './dialog.js';
@@ -35,7 +35,7 @@ export function startPluginPicker({ api, parent, busy, remote = () => false }) {
   chip.addEventListener('click', () => (picker?.isOpen() ? picker.close() : open()));
 
   function render() {
-    const view = chipView(state, remote());
+    const view = pluginChipView(state, remote());
     setHidden(chip, !view.shown);
     if (!view.shown) picker?.close({ focus: false });
     setText(label, view.text);

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  argsFromText, envFromText, envToText, checkPluginForm, chipView, menuNote, menuOption, statusView,
+  argsFromText, envFromText, envToText, checkPluginForm, pluginChipView, menuNote, menuOption, statusView,
   toolsLine, toolCounts, commandText, changedFileText, outsideText, unsealedText, pluginResultText, pluginAskRows,
   visible, pluginArgRows, pluginArgsLine,
 } from '../js/chat/pluginfmt.js';
@@ -45,13 +45,13 @@ test('the form names the first field that is wrong', () => {
 });
 
 test('the chip is hidden with nothing set up and counts only what a reply would use', () => {
-  assert.equal(chipView(null).shown, false);
-  assert.equal(chipView(state([])).shown, false);
+  assert.equal(pluginChipView(null).shown, false);
+  assert.equal(pluginChipView(state([])).shown, false);
   const on = server({ onHere: true });
-  assert.deepEqual([chipView(state([on])).text, chipView(state([server()])).text], ['Plug-ins: 1', 'Plug-ins']);
-  assert.equal(chipView(state([on], { coding: false })).on, 0);
-  assert.match(chipView(state([on], { coding: false })).title, /Chat Only/);
-  assert.equal(chipView(state([on]), true).on, 0);
+  assert.deepEqual([pluginChipView(state([on])).text, pluginChipView(state([server()])).text], ['Plug-ins: 1', 'Plug-ins']);
+  assert.equal(pluginChipView(state([on], { coding: false })).on, 0);
+  assert.match(pluginChipView(state([on], { coding: false })).title, /Chat Only/);
+  assert.equal(pluginChipView(state([on]), true).on, 0);
   assert.match(menuNote(state([on]), true), /another computer/);
   assert.match(menuNote(state([on], { coding: true, plan: true }), false), /Plan mode/);
   assert.match(menuNote(state([on], { coding: true, bypass: true }), false), /Bypass asks/);

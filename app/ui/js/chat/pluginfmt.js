@@ -186,7 +186,7 @@ export function checkPluginForm({ name, path, timeoutSecs }, timeout = {}) {
 
 /** The chip: { shown, text, title, on }. Hidden until a plug-in is set up; it counts only what a
  * reply would really use (none in Chat Only, none for a model on another computer). */
-export function chipView(state, remote = false) {
+export function pluginChipView(state, remote = false) {
   const servers = list(state?.servers);
   if (servers.length && (remote || state?.chat?.coding === false)) {
     return { shown: true, on: 0, text: 'Plug-ins', title: menuNote(state, remote) };
