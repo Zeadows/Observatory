@@ -1,7 +1,8 @@
 # Linux command sandbox (2026-12-24)
 
-Status: **built. Type-checked and linted for Linux, not yet run on a Linux kernel.** The tests
-run in the normal suite, so the Linux CI job is the first real run. This is step 1 of section 3
+Status: **built, and partly proved on a real kernel (Linux 6.8, Landlock level 4) by CI.** The changes
+made after that run are only type-checked for Linux until the next one. [What is proved and what
+isn't](#what-is-proved) has the list. This is step 1 of section 3
 in the [roadmap research](2026-12-24-roadmap-research.md). Windows has no equivalent yet; see
 [what I measured there](2026-12-24-windows-command-sandbox.md).
 
@@ -65,14 +66,19 @@ start and a way to pass it the rules, for no gain here.
   Landlock checks files as they are opened, so one leaked by a library would get past it.
 - Each folder is opened once without following a link and checked to be what its path says. The
   rule holds that open folder, so swapping the path afterwards changes nothing.
-- `landlock` 0.4.8 (MIT OR Apache-2.0) builds the rules. The seccomp filter is my own: `seccompiler` 0.5.0 doesn't refuse the x32 system calls, which mine does.
+- `landlock` 0.4.8 (MIT OR Apache-2.0) builds the rules. The seccomp filter is my own:
+  `seccompiler` 0.5.0 doesn't refuse the x32 system calls, which mine does.
+- Commands may not make device files, not even in the workspace. One kind can still be made there on newer
+  kernels (and on older ones with the fix): number 0:0, which overlay file systems use to mark a deleted
+  file. Landlock counts it as a plain file, any account may make one, and it opens no device.
 
 ## Temporary files and caches
 
 `<data>/sandbox/t/<n>` is one command's temporary folder, removed when it ends; leftovers from a
 crash go at the next start, also when a command took its owner's rights off them.
-`<data>/sandbox/c/<project>` keeps caches between commands, one folder per workspace folder, named
-by a hash of its path. All the redirects are in one list with their reasons, in `sandbox/linux.rs`:
+`<data>/sandbox/c/<workspace>` keeps caches between commands. The name is a hash of the folders the
+command may change, so only commands with exactly the same folders share one. All the redirects are
+in one list with their reasons, in `sandbox/linux.rs`:
 `TMPDIR`, `TMP`, `TEMP`, `GOCACHE`, `DOTNET_CLI_HOME`, `npm_config_logs_dir`, `PIP_CACHE_DIR`,
 `UV_CACHE_DIR`, the quick Python check's bytecode folder, and Java's temporary folder for `java`,
 `mvn` and `gradle`.
@@ -81,15 +87,21 @@ by a hash of its path. All the redirects are in one list with their reasons, in 
 that reads them. My first version had one cache folder for all projects, which let a command in
 one project plant something for another's. Now:
 
-- a command can write only in its own project's caches. It could change that project's files anyway,
-  so this gives it nothing new;
+- a command can write only in the caches of commands that may change the same folders. It could
+  change those files anyway, so this gives it nothing new;
+- a model on another computer has caches of its own, so they never carry something past the end of
+  a project's trust. Ending trust in Settings deletes all the caches;
 - bytecode for the quick Python check is always temporary;
 - the quick checks that only read source (`py_compile`, `node --check`) get no kept caches at all.
   The other automatic checks (`cargo test`, `go build` and the like) run the project's own code by
   design, so they keep them.
 
 Cargo's, Go's, npm's and Maven's downloads stay in the home folder, readable and not writable.
-Caches of projects I no longer use stay until I delete the folder.
+NuGet needs one more setting for that: `DOTNET_CLI_HOME` moves its packages too, so `NUGET_PACKAGES`
+points back at `~/.nuget/packages` when it is there.
+
+Settings › Usage shows the size of the caches on Linux, with a button that clears them. While a
+command runs, that waits until it ends.
 
 ## What it doesn't stop
 
@@ -130,11 +142,28 @@ permitted", and the command's details name the cause. Observatory's own read-onl
 - `keyctl`, `add_key` and `request_key`: the kernel's key storage has other programs' keys.
 - `socketpair` for anything but Unix sockets.
 
+## No setting for more folders yet
+
+There is no way to let commands change another folder without adding it to the workspace, which
+also lets the model's file tools use it. For now that is the workaround: a shared build folder or a
+linked worktree's main repository has to be a workspace folder. A setting for it can follow.
+
+## When a command fails because of this
+
+The error is the program's own ("Permission denied"), so a command that ends with an error gets one
+sentence saying that the limits may be why. The model gets the same sentence, only on failure and
+only where something was limited.
+
+The warnings before a command (the approval card, Settings, Bypass and the native dialogs) all use
+one text that Rust works out from this PC's kernel, not from the name of the system.
+
 ## What it breaks
 
 - Tests that start or use a server on this PC, as before.
 - Projects whose build folder or repository data is outside the workspace: a shared Cargo target
   folder, or a linked Git worktree whose main repository isn't in the workspace (commits fail).
+- Gradle: it writes in `~/.gradle`, which isn't redirected because its downloads are there, and its
+  parts talk over local network sockets.
 - Programs that open the graphics card, make their own terminal, or insist on `/tmp`.
 - `uv` offline with its usual cache, and first use of a downloaded crate Cargo hasn't unpacked.
 
@@ -154,11 +183,37 @@ In `dev/commands/sandbox/tests.rs` and `tool_tests.rs`, all in the normal suite:
   names that aren't UTF-8.
 - cargo, node, npm, python (with `multiprocessing`, venv and pytest), git with a hook, and go, each when
   installed and with local connections blocked and not; and sh.
+- .NET builds an empty project, only with local connections allowed.
 
-.NET, Java, uv and pnpm have no test. Without Landlock in the kernel the tests that need it print
-`SKIPPED`; `OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1` makes that a failure. CI doesn't set it yet, because
-I have no proof that GitHub's runner has Landlock. Its "Sandbox tests" step prints that.
+Java, uv and pnpm have no test, and .NET with packages has none beyond checking the setting. Without
+Landlock in the kernel the tests that need it print `SKIPPED`; `OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1`
+makes that a failure. The Linux CI job sets it when the runner's kernel lists Landlock, and warns when it
+doesn't.
 
-**Proved so far: nothing at runtime.** The first CI run stopped in a mistake of mine in a test (it read a
-named pipe that an attempt had made, and waited for ever), so it proved nothing. Levels above the runner's own
-kernel will stay unproved after that too.
+## What is proved
+
+From the Linux CI run of 2026-12-24, on kernel 6.8 with Landlock level 4:
+
+- **Ran under the limits, with local connections allowed and blocked:** cargo build and test, git
+  (add, commit with a hook, status, diff), go test, node, npm test, and python with
+  `multiprocessing` and venv. What `multiprocessing` loses when they are blocked is as described
+  above.
+- **Passed:** a step that fails in the child, a folder swapped for a link, a second folder, caches
+  kept apart by project, leftovers of a crash, the quick syntax checks, and the control without
+  Landlock, where the attempts do their damage.
+- **Not finished: the three tests that try every way out.** Each stopped at its first difference,
+  the 0:0 node above, made inside the workspace. The kernel's source shows that this is intended, so
+  the test expected the wrong thing. The attempts before it in the list were held (network,
+  namespaces, keys, creating, appending and deleting outside), at level 1 and, for programs two
+  starts down, at level 4. **The later ones have no result yet:** among them overwriting, moves,
+  links and swaps outside, other programs' memory, local services and the limits of `/dev/shm`. The
+  test now lists all differences at once, and tries real device numbers too.
+
+No result at all yet:
+
+- everything changed after that run: caches by set of folders, the sentence after a failure, labels
+  in the record, read-only Git trying to write, and .NET;
+- a folder on another mount (the runner's temporary folder isn't one) and pytest (not installed
+  there);
+- levels 2 and 3 through the test hook, and levels above 4, so the refusals that need 5, 6 or 9;
+- the app's own window on Linux.

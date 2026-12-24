@@ -51,7 +51,9 @@ only in these cases:
   Install (Windows).
 - **Programs that Coding runs** (tests, builds) run with your account's permissions
   and can read any file your account can. On Linux with Landlock (kernel 5.13 or newer) the
-  system keeps their changes inside your workspace folders and blocks the network. One way round
+  system keeps their changes inside your workspace folders and blocks the network. Before kernel
+  6.2 they can still empty files elsewhere. There is no setting for other folders yet: to let
+  commands change one, such as a shared build folder, add it to the workspace. One way round
   that is open on almost every system today: a program can ask another one that is already
   running, such as Docker or the desktop's service manager, to do something for it. Settings ›
   Developer › Command limits › Block local connections closes it, and breaks some tools. On Windows
@@ -173,7 +175,7 @@ see main chat" choice for each computer.
 | Deleted chats | `trash/` | Removed at the first start 30 days after deletion. Settings › Data › Trash deletes one now or empties it |
 | Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, by folder. A reply that changed several folders is listed under each, and deleting it removes its Undo for all of them (the dialog names them). Deleting a chat or emptying the trash doesn't remove them |
 | Search vectors for Coding context | `workspace-embeddings/` | The same card. They are rebuilt when needed |
-| Temporary files and caches of the programs Coding runs (Linux) | `sandbox/` | Temporary files go when the command ends. The caches stay; delete the folder by hand while Observatory is closed |
+| Temporary files and caches of the programs Coding runs (Linux) | `sandbox/` | Temporary files go when the command ends. The caches stay until you clear them in Settings › Usage or end a project's trust |
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |

@@ -26,16 +26,18 @@ IDs (F1…F22) used below.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
-- **Linux command sandbox and the sandbox report: built, not yet run on Linux (2026-12-24).**
+- **Linux command sandbox and the sandbox report: built, partly proved on Linux (2026-12-24).**
   Branch `t3/sandbox-linux-report`. Landlock and seccomp around every command on Linux,
   `command.sandbox` in every started command's record on both systems, and a line for it in the
   command's details. Design, limits and the test list:
-  `docs/architecture/2026-12-24-linux-command-sandbox.md`. **Unproved at runtime:** I could only type-check
-  and lint the Linux code from Windows, and the first Linux CI run hung in a test mistake (fixed
-  since). In the next run read the
-  "Sandbox tests" step for the kernel's Landlock level and which tools ran. If that shows
-  Landlock, set `OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1` in `ci.yml`. The new line in the command
-  details has not been seen in the real window.
+  `docs/architecture/2026-12-24-linux-command-sandbox.md`. The second Linux CI run
+  (kernel 6.8, Landlock level 4) ran the common tools under the limits. The three tests that try
+  every way out stopped early at a wrong expectation of mine (corrected since), so most of their attempts
+  have no result yet; "What is proved" in that note has the list. **Next:** the Linux CI run of the
+  corrected tests. A skipped sandbox test fails there when the kernel has Landlock. The new line in the command details, the Linux
+  setting "Block local connections" and the cache row in Settings › Usage have not been seen in the
+  real window. Not built: a setting for folders commands may change besides the workspace (adding
+  the folder to the workspace is the workaround), and hiding private files from commands.
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

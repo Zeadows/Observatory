@@ -1659,7 +1659,9 @@ can be undone. Branch `h2-edits`.
   group. Stop ends the command and the current reply.
 - The child starts with an empty environment populated from a fixed list of toolchain, path,
   locale, home and temp variables, offline Cargo, and proxies pointing at an unused loopback
-  address. The record stores the actual names supplied. Programs can look up configuration
+  address. The record's `environment` has the names set for every command. It
+  leaves out the ones the Linux limits change (`sandbox.redirected`) and the extra settings of
+  Observatory's read-only Git. Programs can look up configuration
   files on their own and can ignore proxy settings.
 - **What the system limits** (`dev/commands/sandbox.rs`, 2026-12-24). Windows: nothing; a command
   can change other files and reach the network. Linux: Landlock refuses every change outside the
@@ -1678,17 +1680,24 @@ can be undone. Branch `h2-edits`.
   | Field | Value |
   |---|---|
   | `writesLimited` | whether the system held the command's changes to folders |
-  | `writable` | the workspace folders it could change; `[]` with `writesLimited: true` means none |
-  | `ownFolders` | Observatory's folders for its temporary files and the project's caches |
+  | `writable` | the workspace folders it could change: `"."` for the project (its path is `project`), and names, not paths, for the others; `[]` with `writesLimited: true` means none |
+  | `ownFolders` | `"temp"` (its temporary files) and `"cache"` (kept for commands with the same folders), never a path |
   | `sharedFolders` | `/dev/shm`, where it may make plain files that every program can see |
-  | `skipped` | `[{ folder, reason }]`: workspace folders left out (gone, or now a link) |
+  | `skipped` | `[{ folder, reason }]`: workspace folders left out (gone, or now a link), by name |
   | `readsLimited` | always `false` for now |
   | `network` | `"kernel"` (refused by the system) or `"settings"` (only proxies and offline settings, which a program can ignore) |
   | `gaps` | what the system can't stop: `"emptyFiles"` (below ABI 3), `"devices"` (5), `"processes"` (6), `"services"` (9, or `blockServices`) |
   | `alsoBlocked` | side effects: `"localServers"`, `"namespaces"`, `"services"` (local connections), `"moves"` (ABI 1) |
-  | `redirected` | names of the settings pointed at `ownFolders` |
+  | `redirected` | names of the settings changed for the limits |
   | `mechanism` | for example `"Landlock ABI 4 + seccomp"`, `"seccomp"` or `null` |
   | `reason` | one sentence when `writesLimited` is `false`, else `null` |
+  | `hint` | only when it ended with an error and something was limited: the sentence the model got too, that the limits may be why |
+
+  A chat exported as JSON has all of this, with the paths in `project`, `cwd` and `executable`.
+- `startup_status.commandAccess { text, changesLimited, networkBlocked }`: what commands can reach on
+  this PC, worked out in Rust, for the warnings before one runs.
+- `command_caches_clear` deletes the Linux caches: `{ cleared }`, `false` when a running command
+  delays it. `usage_get` has their size as `folders.commandCaches` (`null` elsewhere).
 - `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
   `blockServices` is `true` or `false` (the default) and has an effect only on Linux.
   `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and

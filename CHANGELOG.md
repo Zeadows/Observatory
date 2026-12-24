@@ -10,14 +10,20 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - **Linux: programs that Coding runs are held to the workspace by the system.** With Landlock
   (Linux 5.13 or newer) a command and everything it starts can change files only in the
   workspace folders, a temporary folder of its own, a cache folder for the project and shared
-  memory. It can still ask a program that is already running (Docker, the desktop's service
-  manager) to change files or use the network for it; a new setting, off by default, blocks
-  local connections to stop that. The network is refused by the kernel, as before, but a failure to turn that on now
-  stops the command instead of passing unnoticed. Reading isn't limited. Windows is unchanged:
-  nothing in the system limits a command there. Checked for Linux by the compiler only so far;
-  the tests have not run on a Linux kernel yet.
+  memory. Before kernel 6.2 it can still empty files elsewhere. It can also ask a program that is
+  already running (Docker, the desktop's service manager) to change files or use the network for
+  it; a new setting, off by default, blocks local connections to stop that. The network is
+  refused by the kernel, as before, but a failure to turn that on now stops the command instead
+  of passing unnoticed. Reading isn't limited. Windows is unchanged: nothing in the system limits
+  a command there. Common tools have run under the limits on Linux 6.8; the tests that try every
+  way out have not all finished there yet.
+- Linux: commands with exactly the same workspace folders share caches for their tools, and no
+  others do. Settings › Usage shows their size and clears them.
+- A command that fails on Linux says that the limits may be why, to you and to the model.
+- The warnings before a command say what this PC's system really limits.
 - **Each command says what limited it.** Its details have one plain line ("The system kept its
-  changes inside the project folder, unless it asked another running program to make them", or "Not limited by the system" and why) and, folded away,
+  changes inside the project folder, unless it asked another running program to make them. The
+  details list the exceptions.", or "Not limited by the system" and why) and, folded away,
   the folders, the network, what could still get through and the mechanism.
 
 ### Fixed
