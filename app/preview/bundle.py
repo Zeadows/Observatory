@@ -8,7 +8,7 @@
 # Each ES module runs in its own function scope; exports go through a shared object M, so add
 # new modules to ORDER in dependency order. CSS `vh` units become px because the previewer
 # rejects them. Not part of the app: nothing here is bundled into the exe.
-import base64, re, sys
+import base64, glob, json, os, re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ('library' if 'sskills' in mode.split('+') else '')
 ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/popover.js', 'js/fitdot.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/appearance.js', 'js/icons.js', 'js/pages/roadmap.js',
@@ -29,6 +29,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/popover.js', 'js/fitdo
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',
          'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
          'js/pages/modelslibraryfmt.js', 'js/pages/modelsdiscover.js', 'js/pages/pcfit.js', 'js/pages/models.js',
+         'js/workflows/wfdoc.js', 'js/workflows/wfhistory.js', 'js/workflows/wfsearch.js', 'js/workflows/wfkeys.js', 'js/workflows/wfrun.js', 'js/workflows/wftext.js', 'js/workflows/wftheme.js', 'js/workflows/wffield.js', 'js/workflows/wfgraph.js', 'js/workflows/wfsources.js', 'js/workflows/wfinline.js', 'js/workflows/wfminimap.js', 'js/workflows/wfeditor.js', 'js/workflows/wfpanel.js', 'js/workflows/wfdialogs.js', 'js/workflows/wfhome.js', 'js/pages/workflows.js',
          'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
@@ -49,6 +50,8 @@ for f in ORDER:
     s = s.replace("new Worker(WORKER_SRC, { type: 'module' })", 'window.__MOCK_PDFJS__.worker()')
     # S11: Prism's worker cannot start from a file; the preview tokenises on the page instead.
     s = s.replace('new Worker(PRISM_WORKER)', 'window.__PREVIEW_PRISM_WORKER__()')
+    # S17: the workflow canvas's library is a module too; here it runs in its own function below.
+    s = s.replace('import(LITEGRAPH_SRC)', 'Promise.resolve(window.__PREVIEW_LITEGRAPH__())')
     parts.append(f'// {f}\n(() => {{\n{s}\nObject.assign(M, {{ {", ".join(names)} }});\n}})();')
 js = 'const M = {};\n' + '\n'.join(parts)
 h = h.replace('<script type="module" src="js/main.js"></script>', '')
@@ -69,6 +72,19 @@ def vendored():
     out += ('<script>window.__PREVIEW_PRISM_WORKER__=()=>{const w={terminate(){},postMessage(d){setTimeout(()=>'
             'w.onmessage?.({data:{tokens:Prism.tokenize(d.text,Prism.languages[d.lang])}}))}};'
             'setTimeout(()=>w.onmessage?.({data:{ready:true}}));return w};</script>')
+    graph = open(f'{ui}/vendor/litegraph/litegraph.es.js', encoding='utf-8').read()
+    def exports(m):
+        pairs = [p.split(' as ') for p in (x.strip() for x in m.group(1).split(',')) if p]
+        return 'return {' + ', '.join(f'{p[-1].strip()}: {p[0].strip()}' for p in pairs) + '};'
+    graph = re.sub(r'^export \{([\s\S]*?)\};', exports, graph, flags=re.M)
+    graph = re.sub(r'^//# sourceMappingURL.*$', '', graph, flags=re.M)
+    out += f'<script>window.__PREVIEW_LITEGRAPH__=()=>{{{safe(graph)}\n}};</script>'
+    # S17: the mock's boxes and starters are the core's own.
+    templates = {}
+    for path in sorted(glob.glob(f'{ui}/../src-tauri/src/workflows/templates/*.json')):
+        templates[os.path.basename(path)[:-5]] = json.load(open(path, encoding='utf-8'))
+    catalogue = json.load(open(f'{ui}/tests/fixtures/workflow-catalogue.json', encoding='utf-8'))
+    out += f'<script>window.__MOCK_WORKFLOWS__={safe(json.dumps({"catalogue": catalogue, "templates": templates}))};</script>'
     return out
 pre = f'<script>window.__MOCK_MODE__={mode!r};' + (f'window.__MOCK_HASH__={route!r};' if route else '') + '</script>'
 # A "</script" inside a string (sample pages, the self-test's corpus) would end the inline script.

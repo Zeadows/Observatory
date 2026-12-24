@@ -160,6 +160,203 @@
 //   'sideright'  the sidebar on the right
 //   'profdiff'   with 'sprofiles': preview the Writer profile (the diff)
 //   'editpanel'  with 'sappearance': start "Edit appearance" and open the Message box panel
+// S17: Labs > Workflows. The boxes and starters are the core's own (bundle.py puts them in
+// window.__MOCK_WORKFLOWS__); runs are played here with made-up values. Flags:
+//   'wfsome'     two saved workflows, one damaged, and one from a newer version
+//   'wfmany'     open a workflow with 400 boxes
+//   'wfmid'      a run halts while its first model box writes; 'wffail' it fails there
+//   'wfask'      a run stops at a box that asks; 'wfpause' it is paused by a game
+//   'wfproblem'  Run finds boxes that are not finished; 'wfreview' Run asks what it may do first
+//   'wfsavefail' saving fails
+window.__WORKFLOW_MOCK__ = (() => {
+  const FLAGS = (window.__MOCK_MODE__ || 'live').split('+').slice(1);
+  const has = (f) => FLAGS.includes(f);
+  const data = window.__MOCK_WORKFLOWS__ ?? { catalogue: { categories: [], boxes: [], limits: { boxes: 2000, wires: 8000, groups: 500, text: 200000, name: 80 } }, templates: {} };
+  const titles = new Map(data.catalogue.boxes.map((b) => [b.id, b.title]));
+  const reject = (msg) => Promise.reject(msg);
+  let n = 0;
+  const id = () => (n += 1).toString(16).padStart(24, 'a');
+  const now = (ago = 0) => new Date(Date.now() - ago).toISOString();
+  const store = new Map();
+  const picks = { p1: { kind: 'folder', path: 'D:\\notes\\garden', name: 'garden' }, p2: { kind: 'save', path: 'D:\\reports\\report.md', name: 'report.md' } };
+  let emit = () => {};
+  let live = null; // { state, stop }
+  let agreed = false;
+
+  const add = (doc) => {
+    const w = { format: 'observatory-workflow', version: 1, description: '', points: [], groups: [], view: { x: 0, y: 0, zoom: 1, snap: false, minimap: true }, ...structuredClone(doc), id: id(), createdAt: now(), updatedAt: now() };
+    store.set(w.id, { w, runs: [] });
+    return w;
+  };
+  const got = (key) => {
+    const s = store.get(key);
+    return s ? { workflow: structuredClone(s.w), picks, runs: s.runs.map(({ boxes, log, requests, ...r }) => ({ ...r, requests: requests.length })) } : reject('That workflow no longer exists.');
+  };
+
+  if (has('wfsome')) {
+    const a = add({ ...data.templates['folder-report'], name: 'Garden notes report' });
+    a.updatedAt = now(3 * 3600e3);
+    store.get(a.id).runs.push({ run: id(), startedAt: now(3 * 3600e3), finishedAt: now(3 * 3600e3 - 41e3), outcome: 'done', error: null, boxes: {}, log: [], requests: [] });
+    const b = add({ ...data.templates['sort-files'], name: 'Sort the inbox folder by what each letter is about' });
+    b.updatedAt = now(50 * 3600e3);
+  }
+
+  const words = 'The garden notes cover three seasons. Tomatoes did best in the raised bed, and the slugs were worst in the wet June. The plan for spring is to move the beans.';
+  function order(w) {
+    const out = [];
+    const seen = new Set();
+    const visit = (b) => {
+      if (seen.has(b)) return;
+      seen.add(b);
+      for (const x of w.wires) if (x.to[0] === b && x.to[1] !== 'result') visit(x.from[0]);
+      out.push(b);
+    };
+    for (const b of w.boxes) if (b.type !== 'note') visit(b.id);
+    return out.map((k) => w.boxes.find((b) => b.id === k));
+  }
+
+  function play(w) {
+    const list = order(w);
+    const s = { run: id(), workflow: w.id, name: w.name, seq: 0, startedAt: now(), finishedAt: null, outcome: null, error: null, paused: false, ask: null, boxes: {}, log: [], logDropped: 0, requests: [] };
+    for (const b of list) s.boxes[b.id] = { state: 'waiting' };
+    const began = Date.now();
+    const tell = (e) => { s.seq += 1; emit({ payload: { ...e, seq: s.seq, run: s.run, workflow: s.workflow } }); };
+    const set = (b, state, more = {}) => {
+      Object.assign(s.boxes[b.id], { state }, more);
+      tell({ type: 'box', box: b.id, state, ...more, ...(state === 'running' ? { fresh: true } : {}) });
+    };
+    const log = (b, text, level = 'info') => {
+      const line = { at: now(), ms: Date.now() - began, box: b?.id ?? null, level, text };
+      s.log.push(line);
+      tell({ type: 'log', line });
+    };
+    const finish = (outcome, error = null) => {
+      Object.assign(s, { outcome, error, finishedAt: now(), ask: null });
+      for (const b of Object.values(s.boxes)) if (b.state === 'running' || b.state === 'asking') b.state = 'stopped';
+      tell({ type: 'done', outcome, error, ms: Date.now() - began });
+      store.get(w.id)?.runs.unshift({ ...s });
+    };
+    live = { state: s, over: false, stop: () => { live.over = true; finish('stopped'); }, answer: () => {} };
+    const me = live;
+    const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+    (async () => {
+      tell({ type: 'start', name: w.name });
+      log(null, `Started: ${list.length} boxes.`);
+      for (const b of list) {
+        await wait(10);
+        if (me.over) return;
+        set(b, 'running');
+        const kind = data.catalogue.boxes.find((x) => x.id === b.type);
+        const ai = kind?.category === 'AI';
+        if (ai) {
+          const body = { model: 'qwen3:8b', messages: [{ role: 'system', content: 'You write clearly and to the point.' }, { role: 'user', content: 'Write one report.\n\n<data from="files">\n# Spring\nMoved the beans.\n</data>' }], options: { num_ctx: 8192 }, think: false, stream: true };
+          s.requests.push({ box: b.id, kind: 'model', model: 'qwen3:8b', destination: 'http://127.0.0.1:11434', remote: false, body, reply: words, thinking: null, error: null, stopped: false, promptTokens: 812, outputTokens: 164, totalMs: 4200, delivery: 'answered', at: now() });
+          s.boxes[b.id].requests = 1;
+          tell({ type: 'request', box: b.id, requests: 1 });
+          log(b, 'Asked qwen3:8b on this PC.');
+          let text = '';
+          for (const word of words.split(' ')) {
+            if (has('wfmid') && text.length > 90) {
+              if (has('wfpause')) { s.paused = true; tell({ type: 'paused', paused: true }); }
+              return;
+            }
+            text += `${word} `;
+            s.boxes[b.id].text = text;
+            tell({ type: 'text', box: b.id, text: `${word} ` });
+            await wait(2);
+          }
+          if (has('wffail')) {
+            const why = 'The model ran out of room: the prompt is 9,214 tokens and its context is 8,192.';
+            set(b, 'failed', { error: why });
+            log(b, why, 'error');
+            finish('failed', `${b.title || titles.get(b.type)}: ${why}`);
+            return;
+          }
+        }
+        if (['approve', 'ask-me'].includes(b.type) || (has('wfask') && b.type === 'show')) {
+          s.ask = { id: id(), box: b.id, kind: b.type === 'ask-me' ? 'text' : 'approve', question: 'Save this report?', title: b.title || titles.get(b.type), value: words, cut: false, edit: b.type === 'ask-me' };
+          set(b, 'asking');
+          tell({ type: 'ask', ask: s.ask });
+          const yes = await new Promise((r) => { me.answer = r; });
+          s.ask = null;
+          tell({ type: 'ask', ask: null });
+          log(b, yes ? 'You said yes.' : 'You said no.');
+        }
+        const outputs = {};
+        for (const o of kind?.outputs ?? []) {
+          outputs[o.id] = o.kind === 'list' ? { kind: 'list', items: 12, text: '- 2026-03-02.md\n- 2026-04-11.md\n- 2026-05-30.md', cut: true }
+            : { kind: o.kind === 'any' ? 'text' : o.kind, text: { number: '12', toggle: 'yes' }[o.kind] ?? words, chars: words.length, cut: false };
+        }
+        const more = { outputs, ms: ai ? 4210 : 12 };
+        if (b.type === 'show') Object.assign(more, { shown: `# Garden report\n\n${words}\n\n- Move the beans\n- Order netting\n\n> Kept from last year: water in the morning.`, as: 'markdown', cut: false });
+        set(b, 'done', more);
+      }
+      log(null, 'Finished.');
+      finish('done');
+    })();
+    return s.run;
+  }
+
+  async function invoke(cmd, a) {
+    const s = a.id ? store.get(a.id) : null;
+    switch (cmd) {
+      case 'workflow_catalogue': return structuredClone(data.catalogue);
+      case 'workflow_list': {
+        const workflows = [...store.values()].map(({ w, runs }) => ({ id: w.id, name: w.name, description: w.description, state: 'ok', createdAt: w.createdAt, updatedAt: w.updatedAt, boxes: w.boxes.length, bytes: 4000, lastRun: runs[0] ?? null })).sort((x, y) => (x.updatedAt < y.updatedAt ? 1 : -1));
+        if (has('wfsome')) {
+          workflows.push({ id: 'n', name: 'Picture maker', state: 'newer', bytes: 9000, reason: 'Made by a newer version of Observatory. It can’t be opened here.' },
+            { id: 'd', name: 'A damaged workflow', state: 'damaged', bytes: 12, reason: 'Its file can’t be read. The copy kept beside it has what was there.' });
+        }
+        const templates = Object.entries(data.templates).map(([key, t]) => ({ id: key, name: t.name, description: t.description, boxes: t.boxes.length, kinds: [...new Set(t.boxes.filter((b) => b.type !== 'note').map((b) => titles.get(b.type)))] }));
+        return { workflows, templates, running: live ? structuredClone(live.state) : null };
+      }
+      case 'workflow_get': return got(a.id);
+      case 'workflow_create': return got(add({ ...(data.templates[a.template] ?? { boxes: [], wires: [] }), name: a.name }).id);
+      case 'workflow_save':
+        if (has('wfsavefail')) return reject('The disk is full.');
+        Object.assign(store.get(a.workflow.id).w, structuredClone(a.workflow), { updatedAt: now() });
+        return { updatedAt: store.get(a.workflow.id).w.updatedAt };
+      case 'workflow_rename': s.w.name = a.name; return { name: a.name, updatedAt: s.w.updatedAt };
+      case 'workflow_duplicate': { const w = add({ ...s.w, name: `${s.w.name} copy` }); return { id: w.id, name: w.name }; }
+      case 'workflow_delete': store.delete(a.id); return null;
+      case 'workflow_delete_all': { const count = store.size; store.clear(); return count; }
+      case 'workflow_import': { const w = add({ ...data.templates['folder-report'], name: 'Imported report' }); return { id: w.id, name: w.name, choices: 2, unknown: 0 }; }
+      case 'workflow_export': return { name: 'workflow.json' };
+      case 'workflow_pick': return a.kind === 'folder' ? { id: 'p1', ...picks.p1 } : { id: 'p2', ...picks.p2, kind: a.kind };
+      case 'workflow_review': return { imported: false, ask: false, abilities: abilities() };
+      case 'workflow_run': {
+        if (has('wfproblem')) return { problems: s.w.boxes.filter((b) => ['folder', 'save'].includes(b.type)).map((b) => ({ box: b.id, message: b.type === 'folder' ? 'Choose a folder first.' : 'Choose where to save first.' })) };
+        if (has('wfreview') && !agreed && !a.agreed) return { review: { imported: true, abilities: abilities() } };
+        agreed = true;
+        return { run: play(s.w) };
+      }
+      case 'workflow_stop': if (live && !live.state.outcome) live.stop(); return true;
+      case 'workflow_status': return live ? structuredClone(live.state) : null;
+      case 'workflow_answer': live?.answer(a.yes); return true;
+      case 'workflow_record': return structuredClone(live?.state.run === a.run ? live.state : store.get(a.workflow).runs.find((r) => r.run === a.run));
+      default: return undefined;
+    }
+  }
+  const abilities = () => [
+    { key: 'write:number:x', kind: 'write', text: 'Makes numbered copies of D:\\reports\\report.md', care: true },
+    { key: 'model:', kind: 'model', text: 'Asks your default model (qwen3:8b) on this PC', care: false },
+    { key: 'folder:x', kind: 'read', text: 'Reads the text files in D:\\notes\\garden', care: false },
+  ];
+
+  function many(count) {
+    const boxes = [];
+    const wires = [];
+    for (let i = 0; i < count; i++) {
+      const type = ['text', 'ask', 'template', 'show'][i % 4];
+      boxes.push({ id: `b${i + 1}`, type, x: (i % 20) * 380, y: Math.floor(i / 20) * 420, w: 300, h: 0, settings: type === 'template' ? { text: 'About {{thing}}: write it better.' } : type === 'text' ? { text: 'Some words to begin with, long enough to need a second line.' } : {} });
+      if (i % 4) wires.push({ id: `w${i}`, from: [`b${i}`, 'text'], to: [`b${i + 1}`, type === 'show' ? 'value' : type === 'template' ? 'slot.thing' : 'data'] });
+    }
+    return { name: 'Many boxes', boxes, wires };
+  }
+  if (has('wfmany')) add(many(400));
+  return { invoke, listen: (fn) => { emit = fn; } };
+})();
+
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -1695,6 +1892,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'knowledge_delete': case 'knowledge_delete_all': case 'knowledge_add': case 'knowledge_remove_source':
       case 'knowledge_index': case 'knowledge_check': case 'knowledge_cancel':
         return knowledgeCommand(cmd, a);
+      case 'workflow_catalogue': case 'workflow_list': case 'workflow_get': case 'workflow_create': case 'workflow_save':
+      case 'workflow_rename': case 'workflow_duplicate': case 'workflow_delete': case 'workflow_delete_all':
+      case 'workflow_import': case 'workflow_export': case 'workflow_pick': case 'workflow_review': case 'workflow_run':
+      case 'workflow_stop': case 'workflow_status': case 'workflow_answer': case 'workflow_record':
+        return window.__WORKFLOW_MOCK__.invoke(cmd, a);
       case 'chat_summarise': {
         const c = store.get(a.chatId);
         if (!c) return reject('That chat no longer exists.');
@@ -1780,6 +1982,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
     return {
       folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36), knowledge: f(`${base}\\knowledge`, 1_240_000, 5),
+        workflows: f(`${base}\\workflows`, 61_000, 3),
         checkpoints: f(`${base}\\checkpoints`, 2_310_000, 14), vectors: f(`${base}\\workspace-embeddings`, 1_920_000, 2),
         logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
       models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
@@ -2212,6 +2415,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     event: {
       // S10: the pop-out gets the last reply's speed from the main window ('monitor-speed').
       listen: async (name, fn) => {
+        if (name === 'workflow-run') window.__WORKFLOW_MOCK__.listen(fn);
         if (name === 'monitor-speed' && FLAGS.includes('popout')) {
           setTimeout(() => fn({ payload: { model: 'qwen3:8b', tokensPerSec: 41.7, live: false, exact: true, at: Date.now() - 90e3 } }), 10);
         }
