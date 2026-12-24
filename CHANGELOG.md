@@ -105,6 +105,12 @@ seen in the real window yet.
   text from files, folders and collections never goes to another computer, whether that runs Ollama or
   a server of my own. A server of my own on this PC works like Ollama here. No box offers a model tools
   or plug-ins.
+- What a workflow sends to a chat is headed "From the workflow …" there, and a model gets it as marked data,
+  not as something I or the model said.
+- One run asks a model at most 500 times, writes at most 500 files or texts and starts at most 50 chats. The
+  question before a run says how often its loops may go round, and whether a folder is read with the folders
+  in it. A run keeps to the models it started with: when Settings change meanwhile, it stops and says so.
+- "Find a pattern" can be stopped and gives up after 10 seconds. It takes texts up to 1 MB.
 - Workflows are in backups, restores and Settings › Usage.
 - **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off

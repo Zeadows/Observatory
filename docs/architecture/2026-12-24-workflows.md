@@ -67,7 +67,8 @@ decides.
 - **Cache.** Each box has a key: its type, its settings and the hashes of what came in. The same key
   gives the same outputs without running. File and Folder look again in every run, and
   when they find the same, what follows them is reused. Search knowledge also counts when its
-  collections last changed, and a model box which model it asks. It is kept in memory, bounded, and gone when the app closes. A
+  collections last changed, and a model box which model it asks and, for Ollama, that model's digest, so a
+  model pulled again under the same name is asked again. A server of my own gives no digest. It is kept in memory, bounded, and gone when the app closes. A
   box that asks me something is never cached. Nor is one that writes: Save to file and Send to chat do
   so in every run, also when nothing changed, because what they wrote before may be gone.
 - **Run from here** runs that box and what follows it again. What comes before it uses the cache.
@@ -76,6 +77,14 @@ decides.
 - **Loop.** Wires may not go in a circle, except back into a Loop box's `result`. What is reachable
   from its `item` is its body, and runs once per item, up to its limit (20 unless changed). Loops can
   nest. Two loops that share boxes without one being inside the other are refused.
+- **Limits for one run**, so a loop that got out of hand ends by itself: 500 requests to models (an answer
+  used again is none), 50 new chats, 500 files written or texts added to a chat I chose, 50,000 boxes
+  started, 256 MB on the wires. They are fixed numbers in `run.rs`, not settings.
+- **Patterns.** "Find a pattern" and If use Rust's `regex`, which never backtracks: one match takes at most
+  the length of the text times the size of the pattern. Finding every match can take that long for each
+  of them. So the text may be 1 MB at most, the pattern's program too, and the search runs on its own
+  thread: Stop ends the box at once, and so does a limit of 10 seconds. One search that was given up may
+  go on for the match it is at; the next search waits for it, so there is never more than one.
 - One run at a time. It has its own thread and does not need the page. Coming back shows its state.
   Closing the app stops it. Game mode pauses it before the next request, as it does the agent.
 - Each box shows waiting, running, done, reused, skipped or failed. Text streams into the box.
@@ -109,14 +118,23 @@ A workflow file is data from somewhere I may not trust.
   comes from a workflow file.
 - **Before the first run** of a workflow that was imported, or whose abilities changed, the app says
   what it can do: which models and on which computer, which files, folders and collections it reads,
-  where it writes, whether it adds to chats. I say yes once. The answer is kept on this PC outside
+  where it writes, whether it adds to chats, and how often its loops may do that. For a folder it says
+  whether the folders in it count and which file endings. I say yes once. The answer is kept on this PC outside
   the workflow, covers exactly that list, and is not in backups or exports. Changing words in
-  a prompt asks nothing; reading another folder does.
+  a prompt asks nothing; reading another folder, more of the same one, or going round more often does.
+- **The model I agreed to.** Every model is looked up once before the question, and each request checks that
+  it would still go to that model on that computer. If Settings changed meanwhile, the run stops there.
 - **Paths.** A box stores the id of a choice. The system dialog runs in Rust, and the path stays there
   (`picks.json`). The workspace rules check it when chosen and again at each use: no secrets files,
-  links, system or network folders, cloud placeholders. Reads and writes go through checked handles.
+  links, hard links, system or network folders, cloud placeholders. Reads and writes go through checked handles.
 - **Save to file** writes only to the file I chose for that box. Each run replaces it, adds to it, or makes a
-  numbered copy beside it.
+  numbered copy beside it. "Replace" empties the file and then writes it, through the one handle that was
+  checked: a power cut in between can leave it empty or cut short. Writing beside it and swapping would avoid that,
+  but the new file would not keep the old one's permissions and streams, and the shared file code
+  never renames over a file that is there. Use numbered copies for something I can't lose.
+- **Send to chat** adds a question in fixed words and the text as a reply, both marked with the workflow's name.
+  The chat shows "From the workflow …" above it. A model gets the text and the name as marked data, since
+  either may come from a file or from whoever wrote the workflow. Links in it ask before they open.
 - **Text that came through a wire is data, not instructions.** Every value knows whether I typed it.
   Typed text is put into the prompt. Text from a file, a collection or a model is not: the prompt
   names it, and the text follows in one marked block, in the same words the chat uses for passages.
@@ -127,7 +145,7 @@ A workflow file is data from somewhere I may not trust.
   A server of my own on this PC counts as this PC.
 - **No tools.** A box never offers a model tools, so no plug-in can be called from a workflow.
 - **What was sent.** Every request is kept with its exact text, model, computer and counts, and can
-  be read from the box that made it.
+  be read from the box that made it. After 12 MB in one run the texts are kept shortened, and say so.
 - Nothing goes online.
 
 ## Stored on this PC
@@ -136,7 +154,12 @@ A workflow file is data from somewhere I may not trust.
 and `<data>/workflows/picks.json`. Atomic writes; a file that can't be read is renamed to
 `*.damaged-<time>.json` and never replaced by an empty one. In backups, restores and Settings › Usage. The
 page has "Delete all workflows". The answers to the first-run question are in
-`<data>/workflow-reviews.json`, which is not backed up, so a restore asks again.
+`<data>/workflow-reviews.json`, which is not in a backup. A restore on the same PC leaves that file and
+my answers as they are; on another PC, or without the file, every workflow asks again.
+
+The Show boxes of one run hold 8 MB of text together; after that they show the start of theirs. A record over
+32 MB is shortened before it is written, so a backup, which takes files up to 64 MB here, never fails on one.
+An import takes what can be saved, 5 MiB.
 
 ## Not in part 1
 

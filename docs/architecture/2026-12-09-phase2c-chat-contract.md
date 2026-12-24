@@ -2296,7 +2296,11 @@ Errors are plain sentences. The page never sends a path.
 error, boxes: { <id>: BoxRun }, log, logDropped, seq, paused, ask }`. `BoxRun` is `{ state, text?, note?,
 error?, progress?: { done, of }, outputs?: { <socket>: { kind, text, … } }, ms?, shown?, as?, cut?,
 requests? }`, where `state` is `waiting`, `running`, `asking`, `done`, `reused`, `skipped`, `failed` or
-`stopped`.
+`stopped`. A record on disk that had to be shortened has `cut: true`; so does a request in it, and a
+`BoxRun` whose `shown` was too long.
+
+An ability's `kind` is `model`, `read`, `search`, `write`, `chat` or `loop`. A key `loop:<n>` is the most times
+round; a yes to it holds for a smaller `n` too.
 
 The event `workflow-run` carries `{ type, seq, run, workflow, … }`. `seq` rises by one, so a page that
 missed one asks for the status. Types: `start`; `box` (`box, state`, changed fields, `null` takes one
@@ -2305,6 +2309,7 @@ requests`); `paused`; `ask` (`ask` or `null`); `done` (`outcome, error, ms`).
 
 | Elsewhere | Change |
 |---|---|
+| a chat's messages | "Send to chat" adds a question ("Text from a workflow") and a reply with the text, both with `fromWorkflow: { name }`. A model gets that reply as marked data (`chat/service/from_workflow.rs`), a summary gets it as `text_from_a_workflow`, and its links ask first |
 | settings | none new: `interface.labWorkflows` (S14) shows or hides the page, its route and its palette entries |
 | `usage_get`, backups, manifest | `folders.workflows`; the store `workflows`, with run files and `picks.json`. `workflow-reviews.json` is not backed up |
 | exit | a run is stopped with the replies; Game mode holds it before its next request |

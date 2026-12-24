@@ -22,7 +22,8 @@ IDs (F1…F22) used below.
   "Stage S17". Rust: `app/src-tauri/src/workflows/`. Page: `app/ui/js/pages/workflows.js`,
   `app/ui/js/workflows/`, `css/workflows.css`. Canvas: litegraph 0.17.2 (MIT), vendored
   unchanged in `app/ui/vendor/litegraph/`; no later version may be taken, they are GPL.
-  - The first review (the editor) is done and its findings are fixed; a second one, on safety, is still to come.
+  - Both reviews (the editor, and safety) are done and their findings are fixed. The safety fixes have not
+    been reviewed again.
     `app/ui/tests/workflows-editor.test.js` runs the real editor on the vendored library with a stub page
     (`wf-stage.js`): add a case there for anything about undo, groups, pasting or pressing.
   - A new box is an entry in `catalogue.rs`, a function in `boxes/` and, only if it draws something

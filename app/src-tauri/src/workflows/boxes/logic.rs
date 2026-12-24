@@ -370,14 +370,23 @@ mod tests {
     fn a_search_ends_at_its_time_limit_or_when_stopped() {
         let text = "A".repeat(900_000);
         let slow = || pattern(SLOW, true).unwrap();
+        // Stopped while it searches.
+        let stopped = CancelToken::new();
+        let later = stopped.clone();
         let began = Instant::now();
+        let stopper = std::thread::spawn(move || {
+            while !SEARCHING.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            later.cancel();
+        });
+        let ended = search(slow(), text.clone(), MAX_ITEMS, &stopped, SEARCH_TIME);
+        assert_eq!(ended, Err(Fail::Stopped));
+        stopper.join().unwrap();
         let limit = Duration::from_millis(200);
         let ended = search(slow(), text.clone(), MAX_ITEMS, &CancelToken::new(), limit);
         assert!(matches!(ended, Err(Fail::Error(why)) if why.contains("too long")));
-        let stopped = CancelToken::new();
-        stopped.cancel();
-        let ended = search(slow(), text, MAX_ITEMS, &stopped, SEARCH_TIME);
-        assert_eq!(ended, Err(Fail::Stopped));
         assert!(began.elapsed() < Duration::from_secs(5));
         // One that was given up does not stand in the way of the next.
         let next = search(
