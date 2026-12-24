@@ -87,6 +87,9 @@ pub struct AppPaths {
     pub plugins_key: PathBuf,
     /// H5: rebuildable vectors for local workspace retrieval.
     pub workspace_embeddings: PathBuf,
+    /// Linux: temporary files and caches of the commands the model runs. With the workspace
+    /// folders, the only place on disk they may write (`dev/commands/sandbox.rs`).
+    pub sandbox: PathBuf,
     /// S13: measurements from local model tests, keyed by model digest.
     pub model_tests: PathBuf,
     /// S16: knowledge collections, one folder each (`knowledge/store.rs`).
@@ -116,6 +119,7 @@ impl AppPaths {
             plugins: data.join("plugins"),
             plugins_key: data.join("plugins.key"),
             workspace_embeddings: data.join("workspace-embeddings"),
+            sandbox: data.join("sandbox"),
             model_tests: data.join("model-tests.json"),
             knowledge: data.join("knowledge"),
             data,
@@ -171,6 +175,7 @@ mod tests {
             &p.restore,
             &p.downloads,
             &p.workspace_embeddings,
+            &p.sandbox,
             &p.plugins,
             &p.plugins_key,
             &p.model_tests,

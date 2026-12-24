@@ -2,10 +2,13 @@
 mod git_read;
 mod process;
 mod safety;
+pub mod sandbox;
 #[cfg(test)]
 mod tests;
 
-pub use process::{run, run_checked, run_readonly_git};
+#[cfg(test)]
+pub use process::run;
+pub use process::{run_checked, run_readonly_git};
 
 use super::policy::{self, Allowed};
 use crate::win_fs::Opened;
@@ -25,6 +28,11 @@ pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
     ("perReply", 20, 20),
 ];
 
+/// In [`LIMITS`]: whether a command may not connect to other running programs. Only Linux can
+/// refuse that (`sandbox/linux.rs`). Off by default, because it stops tools that talk to their
+/// own helpers the same way (Python's `multiprocessing` since 3.14).
+pub const BLOCK_SERVICES: &str = "blockServices";
+
 pub fn limits(value: Option<&Value>) -> Value {
     let fields = LIMIT_FIELDS.into_iter().map(|(key, default, max)| {
         let n = value
@@ -32,7 +40,9 @@ pub fn limits(value: Option<&Value>) -> Value {
             .filter(|n| (1..=max).contains(n));
         (key.to_owned(), Value::from(n.unwrap_or(default)))
     });
-    Value::Object(fields.collect())
+    let block = value.is_some_and(|v| v[BLOCK_SERVICES] == true);
+    let block = (BLOCK_SERVICES.to_owned(), Value::Bool(block));
+    Value::Object(fields.chain([block]).collect())
 }
 
 pub fn validate_limits(value: &Value) -> Result<Value, String> {
@@ -43,6 +53,12 @@ pub fn validate_limits(value: &Value) -> Result<Value, String> {
         .as_object()
         .ok_or("Command limits must be an object.")?;
     for (key, n) in obj {
+        if key == BLOCK_SERVICES {
+            if !n.is_boolean() {
+                return Err(format!("{key} must be true or false."));
+            }
+            continue;
+        }
         let (_, _, max) = LIMIT_FIELDS
             .iter()
             .find(|(k, _, _)| k == key)
@@ -310,6 +326,12 @@ pub struct Plan {
     target: PathBuf,
     pub args: Vec<String>,
     pub place: Allowed,
+    /// The workspace folders the command may change where the system can hold it to them
+    /// (`sandbox.rs`). Always read with `place.root`, which it starts in.
+    folders: Vec<PathBuf>,
+    /// Asked for by a model on another computer.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    remote: bool,
     env: Vec<(&'static str, OsString)>,
 }
 
@@ -359,10 +381,21 @@ impl Plan {
             target,
             args: args_list,
             place,
+            folders: folders.iter().map(PathBuf::from).collect(),
+            remote: false,
             env,
         };
         safety::validate(&plan)?;
         Ok(plan)
+    }
+
+    /// The same command, held to the workspace as it is now: a folder that left while the
+    /// command waited for an answer is no longer one it may change.
+    /// `remote`: a model on another computer asked for it.
+    pub fn within(mut self, folders: &[String], remote: bool) -> Self {
+        self.remote = remote;
+        self.folders = folders.iter().map(PathBuf::from).collect();
+        self
     }
 
     pub fn requires_approval(&self) -> bool {
@@ -377,6 +410,19 @@ impl Plan {
             return None;
         }
         self.project_runner(&safety::name(&self.executable))
+    }
+
+    /// A quick check that only reads source files and runs none of the project
+    /// (`code_checks.rs`). It gets no caches kept from earlier commands, so nothing planted
+    /// there can run in it.
+    #[cfg(target_os = "linux")]
+    fn syntax_check(&self) -> bool {
+        let program = safety::name(&self.executable);
+        program.starts_with("python")
+            && self
+                .args
+                .starts_with(&super::code_checks::PY_COMPILE.map(str::to_owned))
+            || program == "node" && self.args.first().is_some_and(|arg| arg == "--check")
     }
 
     /// The runner a recognised task is trusted under, and its project folder. Each runner is

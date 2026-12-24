@@ -113,6 +113,8 @@ const COMMANDS: &[&str] = &[
     "recovery_get",
     "recovery_clean_checkpoints",
     "recovery_clean_vectors",
+    // The caches of commands (Linux)
+    "command_caches_clear",
     // 2d-3/4: skills and Developer mode
     "skills_list",
     "skills_audit",

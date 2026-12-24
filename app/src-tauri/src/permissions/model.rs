@@ -165,7 +165,7 @@ impl ProfileId {
     }
 
     /// One plain-English sentence for the picker.
-    pub fn summary(self) -> &'static str {
+    pub fn summary(self) -> String {
         match self {
             Self::ChatOnly => {
                 "The model sees this chat, your attachments, your custom instructions and skills you turn on. No workspace tools: it can't read your files, run anything or go online."
@@ -174,10 +174,14 @@ impl ProfileId {
                 "Chat Only, plus web search and pages. Anything sent to the web leaves this PC."
             }
             Self::Coding => {
-                "The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). Commands ask for your approval unless a project command rule matches. Programs can access files and the network with your account's permissions."
+                return format!(
+                    "The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). Commands ask for your approval unless a project command rule matches. {}",
+                    crate::dev::commands::sandbox::access().text()
+                );
             }
             Self::CodingWeb => "Coding, plus web search and pages.",
         }
+        .to_owned()
     }
 
     /// What the profile grants. H2: Coding grants Write too; each change is then decided by the

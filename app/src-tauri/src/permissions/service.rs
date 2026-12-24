@@ -587,5 +587,10 @@ pub fn revoke_test_trust(svc: &ChatService, project: &str) -> Result<Value, Stri
             s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
         })
         .map_err(store_error)?;
+    // What its commands left in their caches would run in the next ones, trusted again or not.
+    // The trust is gone either way, so a failure here isn't one of ending it.
+    if let Err(e) = crate::dev::commands::sandbox::clear_caches() {
+        crate::applog::info(&format!("ending a project's trust: {e}"));
+    }
     state(svc, None)
 }
