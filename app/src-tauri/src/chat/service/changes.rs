@@ -463,12 +463,34 @@ impl ChatService {
         if !is_valid_message_id(message_id) {
             return Err("Invalid message id".to_owned());
         }
+        let chat = self
+            .store
+            .get(chat_id)
+            .map_err(store_error)?
+            .ok_or_else(|| super::NOT_FOUND.to_owned())?;
+        // S15: a reply of a branch not shown is undone only while nothing is being written in
+        // this chat: the reply being written is not on its line, and its changes aren't saved yet.
+        let hidden = !chat.messages().iter().any(|m| m.id() == message_id);
+        let _held = if hidden {
+            Some(self.claim(chat_id)?)
+        } else {
+            None
+        };
         let settings = self.settings.get().ok();
         let folders = self
             .permissions
             .state_for(Some(chat_id), settings.as_ref())
             .workspace;
-        let report = edits::undo(&self.checkpoints, &folders, chat_id, message_id, step)?;
+        let others = self.recorded(&chat).other_changes(message_id);
+        let report = edits::undo_beside(
+            &self.checkpoints,
+            &folders,
+            chat_id,
+            message_id,
+            step,
+            &|s| others.iter().find_map(|o| o.keeps(s)),
+            false,
+        )?;
         let undone = report.undone.clone();
         let task = self.checkpoints.task(message_id)?;
         let steps_now: Vec<u32> = task
@@ -490,6 +512,14 @@ impl ChatService {
                     if m.id() == message_id {
                         changed |= mark_undone(m, message_id, &steps_now);
                     }
+                }
+                // S15: a reply of a branch not shown is marked where it is stored.
+                if c.branch_messages().iter().any(|m| m.id() == message_id) {
+                    c.map_branch_messages(|m| {
+                        if m.id() == message_id {
+                            changed |= mark_undone(m, message_id, &steps_now);
+                        }
+                    });
                 }
                 changed
             })

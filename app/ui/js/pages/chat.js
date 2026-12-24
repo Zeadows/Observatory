@@ -1,6 +1,6 @@
 // Chat page: LOCAL's chat (public/js/chat.js, sidebar.js and context.js) as an Observatory page.
 // Chat list with search, rename and delete; a conversation per chat, built once and patched;
-// streaming replies with reasoning, stop, edit the last message, regenerate and copy; a model
+// streaming replies with reasoning, stop, edit your messages, try again and copy; a model
 // picker with the model's thinking switch; the context meter and its "start a new chat"
 // banner; attachments (chat/attachments.js: attach button, paste, drag and drop, chips and
 // their preview). Chats go through chat/api.js, settings through settings/store.js (the contract in
@@ -15,6 +15,7 @@
 //   chat/emptystate.js    the start screen of a new chat, with starter suggestions
 //   chat/turns.js         running a reply, its stream, stop, replies started before a reload
 //   chat/compact.js       S5: summarise older messages, a new chat with a summary, undo
+//   chat/branchpanel.js   S15: the branch tree, replay, and files from another branch
 //   chat/composer.js      the message box, Send/Stop and attaching files
 //   chat/knowledgechip.js S16: which knowledge collections the chat may search
 //   chat/replyactions.js  copy, preview and links inside replies
@@ -32,6 +33,7 @@ import { toast } from '../chat/dialog.js';
 import { undoResultText } from '../chat/difffmt.js';
 import { navigate, sidebarControl } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
+import { startBranchPanel } from '../chat/branchpanel.js';
 import { startDevBar } from '../chat/devbar.js';
 import { startFind } from '../chat/find.js';
 import { startFitCheck } from '../chat/fitpicker.js';
@@ -202,13 +204,15 @@ export function startChat(tauri, settings) {
     ctx.devBar?.setChat(state.current?.chat.id ?? null); // the permission indicator follows the chat
     ctx.side?.sync();
     ctx.knowledge?.sync(); // S16: so does the Knowledge chip
+    ctx.branches?.sync();
   }
 
   const handlers = {
     copy: (text, button) => ctx.copyText(text, button),
     modelBlocker: () => selectedModelBlocker(state.models, state.selectedModel),
     edit: (view, msg, text) => ctx.editMessage(view, msg, text),
-    regenerate: (view) => ctx.regenerate(view),
+    regenerate: (view, msg) => ctx.regenerate(view, msg),
+    replay: (view, msg) => ctx.branches.openReplay(view, msg),
     transcriptDetail: detail,
     approvePlan: (view, msg, mode) => ctx.approvePlan(view, msg, mode),
     retry: (view) => ctx.regenerate(view),
@@ -244,6 +248,14 @@ export function startChat(tauri, settings) {
       return;
     }
     scrollEl.scrollTop += el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - offset;
+  }
+
+  /** S15: goes to a message of the conversation shown (drawn in full first). */
+  function scrollToMessage(view, id) {
+    const at = view.chat.messages.findIndex((m) => m.id === id);
+    if (at === 0) scrollEl.scrollTop = 0;
+    else if (at > 0) keepRowAt(view, id, 12);
+    updateJump();
   }
 
   function show(view, { focus = true } = {}) {
@@ -340,7 +352,7 @@ export function startChat(tauri, settings) {
   };
 
   Object.assign(ctx, {
-    visible, shown, nearBottom, scrollToBottom, showReasoning, renderStage, renderHead, makeView, rowOffset, keepRowAt,
+    visible, shown, nearBottom, scrollToBottom, showReasoning, renderStage, renderHead, makeView, rowOffset, keepRowAt, scrollToMessage,
     show, newChat, openChat, openFromList, updateJump, searchAll,
   });
 
@@ -394,6 +406,7 @@ export function startChat(tauri, settings) {
       const { text, kind } = undoResultText(report);
       done?.(text, kind === 'ok');
       toast(text, kind === 'ok' ? {} : { kind: 'error', timeout: 10000 });
+      ctx.branches.sync(); // S15: what other branches left on disk, and what they can undo now
     } catch (err) {
       failed?.(errorText(err));
       toast(errorText(err), { kind: 'error' });
@@ -445,7 +458,9 @@ export function startChat(tauri, settings) {
     onCopy: ctx.copyText,
     onLink: ctx.linkAction,
     onPreview: ctx.preview,
+    onOpen: () => ctx.branches?.close({ restore: false }),
   });
+  ctx.branches = startBranchPanel(ctx); // S15: takes Side chat's place while it is open
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && state.active && !document.querySelector('dialog[open]')) {
       e.preventDefault();

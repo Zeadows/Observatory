@@ -502,7 +502,16 @@ impl ChatStore {
                 continue;
             }
             let in_title = chat.title().to_lowercase().contains(q);
-            let snippet = chat.messages().iter().find_map(|m| snippet(m.content(), q));
+            // S15: a version not shown is found too, and the result says where the text is.
+            let snippet = chat
+                .messages()
+                .iter()
+                .find_map(|m| snippet(m.content(), q))
+                .or_else(|| {
+                    let hidden = chat.branch_messages();
+                    let found = hidden.iter().find_map(|m| snippet(m.content(), q))?;
+                    Some(format!("{IN_ANOTHER_VERSION}{found}"))
+                });
             if in_title || snippet.is_some() {
                 results.push(ChatSummary {
                     snippet,
@@ -514,6 +523,9 @@ impl ChatStore {
         Ok(Some(results))
     }
 }
+
+/// Leads the snippet of a match that only a version not shown has (S15).
+pub const IN_ANOTHER_VERSION: &str = "In another version: ";
 
 /// A chat file [`ChatStore::list`] had to leave out, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]

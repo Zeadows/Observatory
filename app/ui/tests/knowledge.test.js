@@ -458,7 +458,7 @@ test('a source says why only part of it was used, or that it was not looked for'
 
 test('the export dialog says that a JSON export holds the passages', (t) => {
   t.after(installDom());
-  const dlg = openExportDialog({}, 'chat-1', 'Boiler');
+  const dlg = openExportDialog({ branches: async () => ({ rows: [] }) }, 'chat-1', 'Boiler');
   const json = dlg.querySelectorAll('.export-format').find((l) => l.textContent.startsWith('JSON'));
   assert.match(json.textContent, /knowledge passages/);
   dlg.close();

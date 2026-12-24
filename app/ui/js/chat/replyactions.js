@@ -5,6 +5,7 @@
 
 import { errorText, linkForBrowser, outboundLinkDialog } from './chatfmt.js';
 import { chatIcon } from './view.js';
+import { wireReplyControls } from './render.js';
 import { confirmDialog, toast } from './dialog.js';
 import { openPreview } from './preview.js';
 import { startMathCopy } from './richtext.js';
@@ -37,9 +38,10 @@ export function startReplyActions(ctx) {
   /**
    * Whether the conversation behind `link` read files from the computer (rows marked by
    * chat/view.js): this message or any before it in the main chat. A side-chat link counts the
-   * main chat, which the side chat may have been shown.
+   * main chat, which the side chat may have been shown. Replay marks its own steps (S15).
    */
   function readFiles(link) {
+    if (link.closest('[data-read-files]')) return true;
     const row = link.closest('.msg');
     if (!row || !scrollEl.contains(row)) return Boolean(scrollEl.querySelector('.msg[data-read-files]'));
     for (let r = row; r; r = r.previousElementSibling) if (r.dataset?.readFiles) return true;
@@ -141,25 +143,7 @@ export function startReplyActions(ctx) {
     }
   });
 
-  scrollEl.addEventListener('click', (e) => {
-    const link = e.target.closest('a.md-link');
-    if (link) {
-      e.preventDefault();
-      linkAction(link);
-      return;
-    }
-    const code = () => e.target.closest('.md-code')?.querySelector('pre')?.textContent ?? '';
-    const copy = e.target.closest('[data-copy="code"]');
-    if (copy) copyText(code(), copy);
-    else if (e.target.closest('[data-preview="code"]')) preview(code());
-  });
-  scrollEl.addEventListener('keydown', (e) => {
-    const link = e.target.closest?.('a.md-link');
-    if (link && e.key === 'Enter') {
-      e.preventDefault();
-      linkAction(link);
-    }
-  });
+  wireReplyControls(scrollEl, { onLink: linkAction, onCopy: copyText, onPreview: preview });
 
   // S11: a selection with drawn maths in it copies the maths' LaTeX source.
   startMathCopy(document);

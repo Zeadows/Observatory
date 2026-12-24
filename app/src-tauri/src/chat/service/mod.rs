@@ -84,6 +84,8 @@ pub const STILL_STOPPING: &str =
 pub const EDIT_GONE: &str = "That message is no longer in this chat";
 /// Only your own messages can be edited (a reply is regenerated instead).
 pub const ONLY_YOURS: &str = "Only your own messages can be edited";
+/// The reply to answer again, or to replay, is not there (any more).
+pub const REPLY_GONE: &str = "That reply is no longer in this chat";
 pub const NOTHING_TO_REGENERATE: &str = "Nothing to regenerate";
 
 /// Receives the turn's stream events (`start`, Ollama's turn events, `saved`), in order.
@@ -144,6 +146,23 @@ pub(crate) fn versions_json(chat: &Chat) -> Value {
         map.insert("end".to_owned(), json!({ "after": after, "ids": ids }));
     }
     Value::Object(map)
+}
+
+/// Where the reply to answer again is in the conversation shown: `reply`, or the last message when
+/// that is a reply (`None` when the last message is a question).
+fn reply_index(chat: &Chat, reply: Option<&str>) -> Result<Option<usize>, String> {
+    let messages = chat.messages();
+    match reply {
+        None => Ok(messages
+            .last()
+            .filter(|m| m.role() == "assistant")
+            .map(|_| messages.len() - 1)),
+        Some(id) => messages
+            .iter()
+            .position(|m| m.id() == id && m.role() == "assistant")
+            .map(Some)
+            .ok_or_else(|| REPLY_GONE.to_owned()),
+    }
 }
 
 /// The chat as the page gets it: the stored chat without the versions not shown (they can be
@@ -319,6 +338,8 @@ struct TurnPlan {
     skills: SkillSession,
     /// S5: the context this reply runs in (never the trained length).
     limits: ContextLimits,
+    /// S15: what a new branch ended ("Allow for this chat", Bypass), for the page.
+    permissions_note: Option<String>,
 }
 
 pub struct ChatService {
@@ -800,42 +821,6 @@ impl ChatService {
         reply
     }
 
-    /// S6a: shows another version of a message (`message_id`, one of the ids in `versions`). The
-    /// conversation shown from that point is kept as a version; nothing is deleted, and the
-    /// chat keeps its place in the list (`updatedAt` does not move). Refused while a reply is
-    /// being written in the chat, and for a read-only chat. Returns what `chat_get` returns.
-    pub fn switch_version(&self, chat_id: &str, message_id: &str) -> Result<Value, String> {
-        check_chat_id(chat_id)?;
-        if !is_valid_message_id(message_id) {
-            return Err("Invalid message id".to_owned());
-        }
-        // Holds the chat like a reply does, so no turn can start meanwhile.
-        let guard = self.claim(chat_id)?;
-        let mut problem: Option<String> = None;
-        let chat = self
-            .store
-            .update_keep_time(chat_id, |c| {
-                if let Some(reason) = c.read_only_reason() {
-                    problem = Some(reason);
-                    return false;
-                }
-                match c.switch_version(message_id) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        problem = Some(e);
-                        false
-                    }
-                }
-            })
-            .map_err(store_error)?
-            .ok_or_else(|| NOT_FOUND.to_owned())?;
-        drop(guard);
-        if let Some(problem) = problem {
-            return Err(problem);
-        }
-        Ok(self.get_reply(chat_id, Some(&chat)))
-    }
-
     /// Gives uploads back after a message that held them could not be saved (best effort: a
     /// failure is logged, and the file then reads as sent, as before).
     fn unmark_sent(&self, ids: &[String], chat_id: &str) {
@@ -1222,6 +1207,7 @@ impl ChatService {
                 replaced_id: None,
                 skills,
                 limits,
+                permissions_note: None,
             },
             sink,
         )
@@ -1333,6 +1319,9 @@ impl ChatService {
         if let Some(problem) = problem {
             return Err(problem);
         }
+        // S15: a new branch starts without what was allowed in the other one.
+        let permissions_note = self.leave_branch(&chat, false);
+        let setup = self.with_profile(setup, Some(chat_id));
         self.start_turn(
             TurnPlan {
                 chat,
@@ -1342,6 +1331,7 @@ impl ChatService {
                 replaced_id: Some(message_id.to_owned()),
                 skills,
                 limits,
+                permissions_note,
             },
             sink,
         )
@@ -1359,8 +1349,8 @@ impl ChatService {
         self.regenerate_resending(chat_id, model, &switch::Resend::default(), sink)
     }
 
-    /// [`Self::regenerate`] with your answer for the question's files (H6). The question goes
-    /// again as it was, so leaving its files out means editing it instead.
+    /// [`Self::regenerate`] with your answer for the question's files (H6).
+    #[cfg(test)]
     pub fn regenerate_resending(
         self: &Arc<Self>,
         chat_id: &str,
@@ -1368,7 +1358,25 @@ impl ChatService {
         resend: &switch::Resend,
         sink: Sink,
     ) -> Result<Value, String> {
+        self.try_again(chat_id, None, model, resend, sink)
+    }
+
+    /// Answers a question again. `reply` is the reply to replace, anywhere in the conversation
+    /// shown (S15): it and everything after it are kept as a version. Without it, the last
+    /// question is answered (again). The question goes as it was, so leaving its files out means
+    /// editing it instead (H6).
+    pub fn try_again(
+        self: &Arc<Self>,
+        chat_id: &str,
+        reply: Option<&str>,
+        model: &str,
+        resend: &switch::Resend,
+        sink: Sink,
+    ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
+        if reply.is_some_and(|id| !is_valid_message_id(id)) {
+            return Err("Invalid message id".to_owned());
+        }
         let (setup, limits) = self.resolve_model(model)?;
         switch::usable(setup.destination())?;
         let setup = self.with_profile(setup, Some(chat_id));
@@ -1377,8 +1385,8 @@ impl ChatService {
             .get(chat_id)
             .map_err(store_error)?
             .ok_or_else(|| NOT_FOUND.to_owned())?;
-        let last_user_text = existing
-            .messages()
+        let end = reply_index(&existing, reply)?.unwrap_or(existing.messages().len());
+        let last_user_text = existing.messages()[..end]
             .iter()
             .rev()
             .find(|m| m.role() == "user")
@@ -1391,17 +1399,23 @@ impl ChatService {
         let chat = self
             .store
             .update(chat_id, |c| {
-                let Some(last) = c.messages().last() else {
+                if c.messages().is_empty() {
                     problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
+                }
+                let replaced = match reply_index(c, reply) {
+                    Ok(at) => at,
+                    Err(e) => {
+                        problem = Some(e);
+                        return false;
+                    }
                 };
                 if let Err(e) = knowledge::check_local(&setup, &knowledge::chosen(c)) {
                     problem = Some(e);
                     return false;
                 }
-                let replaced = (last.role() == "assistant").then(|| last.id().to_owned());
-                // The reply being replaced is not sent again.
-                let kept = c.messages().len() - usize::from(replaced.is_some());
+                // The reply being replaced, and what follows it, are not sent again.
+                let kept = replaced.unwrap_or(c.messages().len());
                 // H6: the question is sent again, so it goes through the history choice like
                 // any earlier message, and "Start fresh" never replays it.
                 let sent = &c.messages()[..kept];
@@ -1432,13 +1446,17 @@ impl ChatService {
                         }
                     }
                 }
-                if let Some(replaced) = replaced {
+                if let Some(at) = replaced {
                     if let Some(reason) = c.read_only_reason() {
                         problem = Some(reason);
                         return false;
                     }
-                    removed_id = Some(replaced);
-                    let at = c.messages().len() - 1;
+                    // Checked before the fork, so a refusal leaves the chat as it was.
+                    if at == 0 || c.messages()[at - 1].role() != "user" {
+                        problem = Some(NOTHING_TO_REGENERATE.to_owned());
+                        return false;
+                    }
+                    removed_id = Some(c.messages()[at].id().to_owned());
                     if let Err(e) = c.fork_at(at) {
                         problem = Some(e);
                         return false;
@@ -1458,6 +1476,13 @@ impl ChatService {
         if let Some(problem) = problem {
             return Err(problem);
         }
+        // S15: a new branch starts without what was allowed in the other one. Answering a
+        // question that has no reply yet starts no branch.
+        let permissions_note = removed_id
+            .is_some()
+            .then(|| self.leave_branch(&chat, false))
+            .flatten();
+        let setup = self.with_profile(setup, Some(chat_id));
         self.start_turn(
             TurnPlan {
                 chat,
@@ -1467,6 +1492,7 @@ impl ChatService {
                 replaced_id: removed_id,
                 skills,
                 limits,
+                permissions_note,
             },
             sink,
         )
@@ -1476,6 +1502,8 @@ impl ChatService {
 /// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
 mod agent;
 mod ask;
+/// S15: showing a branch, the branch tree, what a branch may keep, and replay.
+mod branching;
 mod changes;
 mod checks;
 /// S5: the pre-send estimate and manual summaries ("Summarise older messages…").

@@ -98,7 +98,7 @@ pub struct ModelUsage {
     pub counted: u64,
     /// Of `counted`: replies saved before every request was recorded (last request only).
     pub legacy: u64,
-    /// Of `replies`: versions not shown in the chat (kept by Regenerate or an edit).
+    /// Of `replies`: versions not shown in the chat (kept by "Try again" or an edit).
     pub hidden: u64,
     /// Requests sent to Ollama for these replies (a reply with tools makes several), and for
     /// the summaries counted in `summaries`.

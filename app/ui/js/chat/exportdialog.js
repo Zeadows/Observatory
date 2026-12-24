@@ -77,6 +77,30 @@ export function openExportDialog(api, id, title) {
     places.append(lab);
     return input;
   });
+  // S15: Markdown is the conversation shown; the other versions only when asked (JSON has them
+  // always). Offered only for a chat that has some.
+  const versions = el('label', 'export-format export-versions');
+  const versionsBox = el('input');
+  versionsBox.type = 'checkbox';
+  const versionsText = el('span', 'export-format-text');
+  const versionsHelp = el('span', 'export-format-help');
+  versionsText.append(el('span', 'export-format-label', 'Include other versions'), versionsHelp);
+  versions.append(versionsBox, versionsText);
+  versions.hidden = true;
+  let hasVersions = false;
+  const syncVersions = () => {
+    const json = radios.find((r) => r.checked)?.value === 'json';
+    versions.hidden = !hasVersions;
+    versionsBox.disabled = json;
+    versionsHelp.textContent = json
+      ? 'JSON is the whole chat file, so it always has every version.'
+      : 'Adds the versions that edits and “Try again” kept, after the conversation.';
+  };
+  choices.addEventListener('change', syncVersions);
+  api.branches(id).then((got) => {
+    hasVersions = (got?.rows ?? []).some((r) => !r.shown);
+    syncVersions();
+  }).catch(() => { /* the export itself says what is wrong with the chat */ });
   const err = el('p', 'set-note set-note-error');
   err.hidden = true;
   err.setAttribute('role', 'alert');
@@ -101,7 +125,7 @@ export function openExportDialog(api, id, title) {
   copyText.hidden = true;
   close.hidden = true;
   actions.append(cancel, openDir, copyPath, copyText, go, close);
-  box.append(h, sub, choices, places, err, done, actions);
+  box.append(h, sub, choices, versions, places, err, done, actions);
   dlg.append(box);
   document.body.append(dlg);
 
@@ -125,7 +149,8 @@ export function openExportDialog(api, id, title) {
       if (format === 'markdown') {
         const got = await api.get(id);
         if (!got?.chat) throw new Error('That chat no longer exists');
-        text = chatMarkdown(got.chat, { exportedAt: new Date().toISOString() });
+        const branches = hasVersions && versionsBox.checked ? (await api.branches(id, true))?.rows : null;
+        text = chatMarkdown(got.chat, { exportedAt: new Date().toISOString(), branches });
       }
       const r = await api.exportChat(id, format, text, choose);
       if (r?.cancelled) {
@@ -141,6 +166,7 @@ export function openExportDialog(api, id, title) {
       path.textContent = r.path;
       done.hidden = false;
       choices.hidden = true;
+      versions.hidden = true;
       places.hidden = true;
       sub.hidden = true;
       go.hidden = true;

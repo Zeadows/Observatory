@@ -1171,6 +1171,55 @@ without versions). Send, edit, regenerate and a reply's save report it like any 
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
   80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
 
+## Stage S15: branching and replay (added 2026-12-24)
+
+Builds on S6a's versions. The design, and what every feature does with branches, is in
+[the design note](2026-12-24-branching-and-replay.md). No new crates. The chat file format and
+its version number are unchanged.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
+| `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `commandReplies` are the ids of the replies that ran the `commands`. Changes nothing | invalid id, chat not found |
+| `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
+
+Changed commands:
+
+- `chat_regenerate` takes `messageId?: string`: the reply to try again. It and everything after it
+  are kept as a version. Without it, the last question is answered again, as before.
+- `chat_version_switch` and the `start` event of `chat_edit` and `chat_regenerate` may carry
+  `permissionsNote`: what ended with the branch that was shown. "Allow for this chat" and Bypass
+  always end. Showing a branch goes by its last reply: a stricter mode it ran in is saved again
+  (Manual when it names none), and one without workspace tools makes the chat Chat Only. Neither
+  the mode nor the profile is ever made wider.
+- `chat_undo` accepts a reply that is not shown (refused while a reply is being written in the
+  chat). A step is refused when a later change of a reply on another branch line, still on disk,
+  touches the same path or a folder around or inside it.
+- `chats_list` with a query also finds hidden versions; such a snippet starts with "In another
+  version: ".
+- `request.rounds[]` gains `textTo` and `thinkingTo`: how long the reply's text and thinking were
+  (UTF-16 units) when that request ended. Written when the request offered tools or was not the
+  first. Replies without them replay with their thinking shown once, at the start.
+
+### UI rules (added)
+
+- `chat/branchpanel.js` (`branchfmt.js`, `replayfmt.js`): one panel, in Side Chat's place, for the
+  branch tree (`role="tree"`, arrow keys, Home, End, Enter) and Replay (a range input whose
+  `aria-valuetext` names the step, Back and Next, the same keys). It calls only
+  `chat_branches`, `chat_branch_files` and `chat_replay`, plus the page's own switch and Undo.
+- The Branches button and the switcher are hidden while a chat has one version.
+- `#chat-files-notice` names files another version left on disk, with that reply's Undo or the
+  reason it is refused. Closing it lasts until there is something new to say. With commands only,
+  it comes once for each reply in `commandReplies` (`localStorage`
+  `observatory.branches.commandsSeen`, the newest 500 ids).
+- After a refusal of `chat_edit` or `chat_regenerate` the page reads `chat_get` and shows what the
+  file has if its messages differ.
+- `wireReplyControls` (`chat/render.js`) makes the links and code buttons of drawn replies work, in the
+  conversation, Side Chat and Replay.
+- "Try again" (was "Regenerate") is on every reply that answers a question.
+- The Markdown export dialog offers "Include other versions" when there are some.
+
 ## Stage S8a: setup and the Local AI control (added 2026-12-09)
 
 Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,

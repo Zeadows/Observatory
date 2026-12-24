@@ -31,9 +31,10 @@ function attachmentLine(a) {
 /**
  * The whole chat as Markdown. `chat` is the chat file (LOCAL v1): { title, model, createdAt,
  * updatedAt, messages: [{ role, content, thinking?, attachments?, createdAt?, model?, stopped?,
- * error? }] }.
+ * error? }] }. `branches` (S15): the rows of chat_branches with their messages; those not shown
+ * follow the conversation under "Other versions", each once.
  */
-export function chatMarkdown(chat, { exportedAt = null } = {}) {
+export function chatMarkdown(chat, { exportedAt = null, branches = null } = {}) {
   const out = [];
   out.push(`# ${headingText(chat?.title)}`);
   out.push('');
@@ -54,8 +55,8 @@ export function chatMarkdown(chat, { exportedAt = null } = {}) {
     out.push('_This chat has no messages._');
     out.push('');
   }
-  for (const m of messages) {
-    if (!m || typeof m !== 'object') continue;
+  const write = (m) => {
+    if (!m || typeof m !== 'object') return;
     const when = utcText(m.createdAt);
     const who = m.role === 'user' ? 'You' : m.role === 'assistant' ? (m.model || chat?.model || 'Model') : String(m.role || 'Message');
     out.push(`## ${headingText(who)}${when ? ` · ${when}` : ''}`);
@@ -83,6 +84,19 @@ export function chatMarkdown(chat, { exportedAt = null } = {}) {
     if (typeof m.error === 'string' && m.error) {
       out.push(`_Error: ${m.error.replace(/\s+/g, ' ').trim()}_`);
       out.push('');
+    }
+  };
+  messages.forEach(write);
+  const rows = Array.isArray(branches) ? branches : [];
+  const other = rows.filter((r) => r && !r.shown && Array.isArray(r.content) && r.content.length);
+  if (other.length) {
+    out.push('---', '', '# Other versions', '');
+    for (const r of other) {
+      const version = r.count > 1 ? `Version ${r.index} of ${r.count}` : 'Another version';
+      const before = rows[r.parent]?.content?.at(-1);
+      const after = headingText(String(before?.content ?? '')).slice(0, 60);
+      out.push(`# ${version}${before?.content ? `, after “${after}”` : ', from the start of the chat'}`, '');
+      r.content.forEach(write);
     }
   }
   // Trailing line breaks dropped by hand: `/\n+$/` was quadratic on a reply with a long run of

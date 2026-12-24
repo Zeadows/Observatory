@@ -110,7 +110,7 @@ is inside, and a test fails if another module builds these paths. The one except
 
 The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory` on Windows. Its
 storage holds small page preferences (theme, Settings tab, Monitor view, Side Chat's "Can see
-main chat" choice per computer), apart from the data folder and not in backups.
+main chat" choice per computer, which other versions' commands were mentioned), apart from the data folder and not in backups.
 
 ## Chat storage format
 
@@ -120,7 +120,8 @@ so an unchanged part stays byte for byte. Observatory's additions are extra keys
 ignores: each assistant message's `request` (the compact "What was sent" record, S1a),
 summaries (S5) and **versions** (S6a): `messages` is always the conversation shown; versions
 not shown live under a top-level `branches: [{ parent, message }]`, absent when there are none,
-so a chat without versions is identical to LOCAL's. Files from a newer version open read-only.
+so a chat without versions is identical to LOCAL's. What each feature does with them is in the
+[branching note](architecture/2026-12-24-branching-and-replay.md) (S15). Files from a newer version open read-only.
 Ids must match `^[a-f0-9]{24}$`. Every save is written to a temporary file, flushed and renamed;
 a save over the 32 MiB read limit is refused. The full rules are in the
 [chat contract](architecture/2026-12-09-phase2c-chat-contract.md) (sections S1a, S3, S5, S6a)

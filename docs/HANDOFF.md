@@ -46,6 +46,18 @@ IDs (F1…F22) used below.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
+- **S15 chat branching and replay (2026-12-24, merged after an independent review,
+  not reviewed).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
+  `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
+  `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
+  - Its safety review (2026-12-24) found nine things, all fixed on the branch: a panic on Try again
+    or Edit inside a summarised part with a remote model (`switch::unchosen_summary`), a Chat Only
+    version keeping the other version's workspace access, "Allow for this chat" stored before its
+    card was known to be waiting, and smaller ones. The fixes have not been reviewed.
+  - **Not checked:** the real window, a real model, a screen reader, Linux.
+
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

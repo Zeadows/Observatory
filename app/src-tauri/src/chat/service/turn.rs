@@ -272,6 +272,7 @@ impl ChatService {
             replaced_id,
             mut skills,
             limits,
+            permissions_note,
         } = plan;
         // Settings › Data won't delete Undo records of the folders this reply can change.
         guard.set_folders(&self.writable_folders(&setup));
@@ -364,7 +365,7 @@ impl ChatService {
         run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
         run.record.estimate = Some(estimate);
 
-        let start = json!({
+        let mut start = json!({
             "type": "start",
             "chat": summary_of(&chat),
             "userMessage": user_message.as_ref().map(message_json),
@@ -373,6 +374,10 @@ impl ChatService {
             // S6a: the versions of the messages shown (an edit or a regenerate adds one).
             "versions": versions_json(&chat),
         });
+        // S15: only when a new branch ended an approval or a mode.
+        if let Some(note) = permissions_note {
+            start["permissionsNote"] = Value::from(note);
+        }
         sink(start.clone());
         for record in &run.skills.records {
             // /name, before the answer.
@@ -1049,6 +1054,9 @@ impl ChatService {
             let round_text = js_slice(&content[round_text_from..], TOOL_ROUND_TEXT_MAX);
             // Everything this round does happens after its text.
             marks.push((lookups.len(), run.skills.records.len(), js_len(&content)));
+            if with_tools || round_no > 0 {
+                round.ended_at = Some((js_len(&content), js_len(&thinking)));
+            }
             if run.record.workspace_context.is_some() {
                 round.workspace_context_attempts = outcome
                     .sent_attempts
@@ -1143,6 +1151,7 @@ impl ChatService {
                     content.truncate(round_text_from);
                     thinking.truncate(round_thinking_from);
                     marks.pop();
+                    round.ended_at = Some((js_len(&content), js_len(&thinking)));
                     sink(json!({
                         "type": "round_rewind",
                         "textChars": js_len(&content),

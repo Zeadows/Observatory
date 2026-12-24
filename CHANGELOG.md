@@ -26,6 +26,28 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - Keyword search, in collections and in the workspace context, finds words inside Chinese,
   Japanese and Thai sentences.
 
+### Chat branches and replay
+
+Built and tested; not yet checked in the real window. Design:
+`docs/architecture/2026-12-24-branching-and-replay.md`.
+
+- **Try again on any reply.** It was "Regenerate" and worked on the last reply only. The old reply
+  and everything after it stay as another version, as they do when I edit a message.
+- **Branches panel.** A chat with more than one version has a Branches button. It opens a small
+  tree beside the chat, and choosing a row shows that branch. The "‹ 2 / 3 ›" switcher is unchanged.
+- **Switching versions never changes files.** When the files may hold another version's changes, the
+  chat says so, names the files and offers that reply's Undo. Undo is refused, with the reason,
+  when a later change in another version touches the same file or folder.
+- **Permission doesn't cross versions.** "Allow for this chat" and Bypass end when the version
+  changes. A version gets back the stricter mode its last reply ran in, and is Chat Only again if
+  that reply had no workspace tools. Neither ever gets wider.
+- **Replay.** A reply that used tools has a Replay button: its thinking, tool calls, approvals,
+  diffs, commands and output in order, with a scrubber and arrow keys. It only reads, and says when
+  a record is incomplete. New replies also record where each request's text and thinking ended.
+- Search finds text in versions that aren't shown and says so. The Markdown export can include
+  other versions; by default it has the conversation shown.
+- Existing chats open unchanged, and the file format is the same.
+
 ### Changed
 
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
@@ -39,7 +61,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
+- MCP plug-ins with web search and the offline library; quick-ask hotkey.
 - A connection to any compatible local server; project memory.
 - Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.

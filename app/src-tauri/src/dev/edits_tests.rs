@@ -699,3 +699,33 @@ fn only_a_replacement_of_most_of_a_long_enough_file_counts_as_whole() {
         json!({"path": "fresh.txt", "content": "new\n"})
     ));
 }
+
+/// S15: what "the same path, or a folder around or inside it" means for Undo across branches.
+#[test]
+fn paths_overlap_compares_whole_folder_names() {
+    use super::paths_overlap;
+    let both = |a: &str, b: &str| {
+        assert_eq!(paths_overlap(a, b), paths_overlap(b, a), "{a} / {b}");
+        paths_overlap(a, b)
+    };
+    assert!(both("/work/src/a.txt", "/work/src/a.txt"));
+    // A folder and what is in it, however deep; a trailing separator changes nothing.
+    assert!(both("/work/src", "/work/src/a.txt"));
+    assert!(both("/work", "/work/src/deep/er/a.txt"));
+    assert!(both("/work/src/", "/work/src/a.txt"));
+    // Beside each other: a name that only starts the same is another folder.
+    assert!(!both("/work/src", "/work/src2"));
+    assert!(!both("/work/src/a.txt", "/work/src2/a.txt"));
+    assert!(!both("/work/src/a.txt", "/work/src/a.txt.bak"));
+    assert!(!both("/work/src/a.txt", "/work/src/b.txt"));
+    // Several workspace folders holding the same names.
+    assert!(!both("/one/src/a.txt", "/two/src/a.txt"));
+    if cfg!(windows) {
+        assert!(both("C:\\Work\\SRC\\A.txt", "c:/work/src/a.TXT"));
+        assert!(both("C:\\Work\\Src", "c:\\work\\src\\a.txt"));
+        assert!(!both("C:\\Work\\Src", "c:\\work\\src2\\a.txt"));
+        assert!(!both("C:\\work\\a.txt", "D:\\work\\a.txt"));
+    } else {
+        assert!(!both("/work/SRC/a.txt", "/work/src/a.txt"));
+    }
+}
