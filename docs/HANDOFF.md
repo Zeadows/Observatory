@@ -25,6 +25,9 @@ IDs (F1…F22) used below.
     `side_chat/service.rs` (all streams go through the provider), `settings/servercard.js` and
     `serverfmt.js`. Tests: `compat_tests.rs`, `chat/service/server_tests.rs`,
     `remote_ollama.rs`, `app/ui/tests/compatibleserver.test.js`.
+  - main (knowledge collections, branches and replay) is merged in. The existing tests for another
+    computer now run for both kinds of connection (`test_support.rs`: `both_kinds`,
+    `connect_elsewhere`), so a new consent test should use them too.
   - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
     run, no second computer was used, and nothing was looked at in the real window (the new
     card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:

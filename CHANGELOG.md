@@ -17,7 +17,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   sent" shows them exactly as sent. When it is off, nothing about it is sent.
 - Indexing and search stay on this PC. They use the embedding model Coding already uses
   (`nomic-embed-text` by default), or keywords only without one. Passages are never sent to
-  Ollama on another computer: such a message is refused until Knowledge is turned off.
+  another computer: such a message is refused until Knowledge is turned off.
 - Collections are in backups, restores and Settings › Usage. A collection file that can't be read
   is moved aside and reported, never replaced by an empty one. Their limits are settings.
 - Every message that carries passages says never to follow instructions found in them. In Coding

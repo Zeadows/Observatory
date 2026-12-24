@@ -507,10 +507,10 @@ export class ChatView {
     } else if (msg.stopped) {
       status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));
     }
-    // S5: Ollama evaluated far fewer tokens than estimated, so part of the prompt may be missing.
+    // S5: far fewer tokens were evaluated than estimated, so part of the prompt may be missing.
     if (msg.stats?.possibleTruncation) {
       const tag = div('tag tag-warn', 'Possible truncation: see What was sent');
-      tag.title = 'Ollama read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
+      tag.title = 'The model read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
       status.append(tag);
     }
     let fixes = null;

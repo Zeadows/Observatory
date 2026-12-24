@@ -65,7 +65,9 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 ## Trust model
 
 - **Observatory stays local-only.** Loopback addresses (`127.0.0.0/8`, `::1`, and `localhost`, saved
-  as `127.0.0.1`) are accepted directly and count as this PC, like this PC's Ollama. An address may
+  as `127.0.0.1`) are accepted directly and count as this PC, like this PC's Ollama. With HTTPS
+  `localhost` keeps its name, because its certificate may be for that name only; it still connects
+  to loopback and nowhere else. An address may
   end in `/v1`, as other apps ask for it; anything else after the port is refused.
 - **Any other computer is "another computer"** for every consent rule, through the same code as
   Ollama on another computer (`remote_ollama.rs`, now written for both kinds of server): the
@@ -77,11 +79,16 @@ A server is treated as llama-server only when `/props` answers with `build_info`
   with Ollama. **Link-local, 100.64/10 (Tailscale and similar) and host names** get the native
   confirmation.
 - **Host names are pinned.** Every address the name points to must be local or private when I
-  save it; the machine that is approved is recorded; and each request checks the name again and
+  save it. It is looked up before the question and nothing is contacted until I say yes. A name
+  that also has a public address (common with IPv6) is refused, and the message gives the number
+  to use instead. The machine that is approved is recorded; and each request checks the name again and
   connects only to that machine. This holds for HTTPS too (for Ollama only plain HTTP is pinned),
   because the promise here is stronger: public addresses are never used at all.
 - **Public internet addresses and known cloud API hosts are refused**, with the reason, and there
-  is no way to confirm past it.
+  is no way to confirm past it. So are the addresses where cloud machines hand out their
+  credentials, for both kinds of connection.
+- **What a server says is bounded.** At most 1,000 models are taken from its list, and a count over
+  a billion tokens is treated as not given (from Ollama too).
 - **No keys.** There is no secret storage, so no key can be entered. A server that asks for one is
   reported as "needs a key, not supported yet".
 - **What I can't see:** a server on my own network can itself pass requests on to a cloud service.
@@ -101,6 +108,8 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 | Tokens and speed | The server's counts and timings; missing ones are unavailable, never 0 |
 | Prompt tokens reused from the cache | Shown per request in "What was sent" when reported |
 | Summaries, Side Chat, skills, Coding | Work, with another computer's limits when it is one |
+| Knowledge | With a server on this PC. On another computer the message is refused, as with Ollama there |
+| Branches, Try again on any reply, Replay | Same as Ollama |
 | Usage | Counted like any reply |
 
 ## What doesn't
@@ -113,7 +122,7 @@ A server is treated as llama-server only when `/props` answers with `build_info`
 | The local model test | It reads Ollama's placement |
 | Game mode's unload | It pauses replies and says the server's model was not unloaded. While a server on this PC writes a reply, heavy graphics use alone doesn't start Game mode, since it is probably that server; a full-screen game still does |
 | Local AI On/Off | It is Ollama's switch |
-| Embeddings for Coding context | They stay on this PC's Ollama, else keyword search |
+| Embeddings for Coding context and Knowledge | They stay on this PC's Ollama, else keyword search |
 | Model load time | Not reported |
 | The bench | It talks to Ollama only |
 

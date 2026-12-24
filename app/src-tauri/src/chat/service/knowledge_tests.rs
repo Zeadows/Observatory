@@ -5,7 +5,10 @@
 use super::*;
 use crate::data::picker::FixedPicker;
 use crate::knowledge::store::SourceKind;
-use crate::test_support::{FakeOllama, TempDir, json_reply, show_reply, stream_lines};
+use crate::remote_ollama::Kind;
+use crate::test_support::{
+    FakeOllama, TempDir, both_kinds, connect_elsewhere, json_reply, show_reply, stream_lines,
+};
 use observatory_ollama::RetryPolicy;
 use std::fs;
 use std::sync::mpsc;
@@ -236,23 +239,14 @@ fn the_choice_is_saved_per_chat_and_off_leaves_the_file_as_it_was() {
 
 #[test]
 fn a_model_on_another_computer_never_gets_passages() {
+    both_kinds(a_model_on_another_computer_never_gets_passages_for);
+}
+
+fn a_model_on_another_computer_never_gets_passages_for(kind: Kind) {
     let case = case();
     let remote = server();
     let (id, _) = case.send(None, QUESTION, "qwen3:8b", &case.ids()).unwrap();
-    let settings = crate::remote_ollama::save(
-        &case.svc.settings,
-        &json!({"address": format!("http://{}", remote.addr)}),
-        |_| unreachable!("a home-network address needs no dialog"),
-    )
-    .unwrap();
-    let config = crate::remote_ollama::Config::read(&settings).unwrap();
-    let models = crate::remote_ollama::remote_catalog(&case.svc.settings, &config).unwrap();
-    let model = models
-        .iter()
-        .find(|m| m.id.contains("qwen3"))
-        .unwrap()
-        .id
-        .clone();
+    let (_, model) = connect_elsewhere(kind, &case.svc.settings, &remote);
     let chats = case.svc.list(None).unwrap().len();
 
     // A new chat, the next message, an edit and a retry: refused before anything is saved.

@@ -11,7 +11,8 @@
 
 use crate::chat::{
     ChatEvent, ChatRequestInput, FinishReason, Lines, MAX_TOOL_CALLS_PER_RESPONSE, Protocol,
-    ReplyBudget, StreamConfig, TurnOutcome, TurnStats, build_chat_request, too_many_tool_calls,
+    ReplyBudget, StreamConfig, TurnOutcome, TurnStats, build_chat_request, token_count,
+    too_many_tool_calls,
 };
 use crate::client::{DEFAULT_ADDR, Link, SelfHostedTransport};
 use crate::error::{ErrorKind, OllamaError, Result, server_overflow_text};
@@ -32,6 +33,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const AFTER_FINISH: Duration = Duration::from_secs(5);
 /// The most of a server's own error text that is shown.
 const MAX_ERROR_CHARS: usize = 600;
+/// The most models taken from one server's list, in the server's own order.
+const MAX_MODELS: usize = 1_000;
 
 /// One server that speaks the OpenAI chat API. Cheap to clone; holds no open response.
 #[derive(Clone, Debug)]
@@ -164,7 +167,7 @@ impl Props {
             build,
             context: v
                 .pointer("/default_generation_settings/n_ctx")
-                .and_then(positive),
+                .and_then(context),
             vision: v.pointer("/modalities/vision").and_then(Value::as_bool),
             tools: caps.get("supports_tools").and_then(Value::as_bool),
             thinking,
@@ -178,8 +181,14 @@ impl Props {
     }
 }
 
+/// A size or parameter count: above zero, and small enough for the page to hold exactly.
 fn positive(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|n| *n > 0)
+    v.as_u64().filter(|n| (1..=1 << 53).contains(n))
+}
+
+/// A context length the server reports.
+fn context(v: &Value) -> Option<u64> {
+    token_count(v).filter(|n| *n > 0)
 }
 
 /// The models this app can offer from `/v1/models`. One of Ollama's cloud names (`x:cloud`) is
@@ -265,6 +274,7 @@ impl InferenceProvider for CompatibleProvider {
                     quantization: None,
                 })
             })
+            .take(MAX_MODELS)
             .collect();
         models.sort_by(|a, b| a.name.cmp(&b.name));
         models.dedup_by(|a, b| a.name == b.name);
@@ -312,12 +322,12 @@ impl InferenceProvider for CompatibleProvider {
                 .map(parameter_size),
             quantization: props.quantization,
             format: llama_server.then(|| "gguf".to_owned()),
-            max_context: entry.pointer("/meta/n_ctx_train").and_then(positive),
+            max_context: entry.pointer("/meta/n_ctx_train").and_then(context),
             // What the server says it runs the model at; `context_limits` reads it.
             configured_context: props
                 .context
-                .or_else(|| entry.pointer("/meta/n_ctx").and_then(positive))
-                .or_else(|| entry.get("context_length").and_then(positive)),
+                .or_else(|| entry.pointer("/meta/n_ctx").and_then(context))
+                .or_else(|| entry.get("context_length").and_then(context)),
             parameters: Map::new(),
             capabilities,
             vision,
@@ -534,7 +544,7 @@ fn error_from(status: u16, error: &Value) -> OllamaError {
              it here.",
         );
     }
-    let count = |key: &str| error.get(key).and_then(positive);
+    let count = |key: &str| error.get(key).and_then(context);
     let overflow = if field("type") == "exceed_context_size_error"
         || field("code") == "context_length_exceeded"
     {
@@ -732,7 +742,7 @@ impl Reader<'_> {
 
     /// The counts and timings the server gave. `prompt_tokens` includes the cached ones.
     fn stats(&self) -> TurnStats {
-        let whole = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64);
+        let whole = |v: &Value, key: &str| v.get(key).and_then(token_count);
         let ms = |key: &str| {
             self.timings
                 .get(key)
@@ -772,7 +782,7 @@ impl Reader<'_> {
             cached_tokens: self
                 .usage
                 .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(Value::as_u64)
+                .and_then(token_count)
                 .or(cache_n),
         }
     }

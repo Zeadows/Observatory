@@ -142,6 +142,8 @@ fn cloud_host(host: &str) -> bool {
     })
 }
 
+const NOT_FOUND: &str =
+    "Could not find this computer on the network. Check the address and try again.";
 const PUBLIC_REFUSED: &str = "Observatory only connects to servers on this PC or your own network, so a public internet address can't be used.";
 
 impl Address {
@@ -180,8 +182,10 @@ impl Address {
                 Kind::Compatible => "Enter a server and a valid port, with no path.".to_owned(),
             });
         }
-        if kind == Kind::Compatible && url.host_str() == Some("localhost") {
-            // One name for this PC, so its model ids don't depend on how it was typed.
+        if kind == Kind::Compatible && url.scheme() == "http" && url.host_str() == Some("localhost")
+        {
+            // One name for this PC, so its model ids don't depend on how it was typed. HTTPS
+            // keeps the name: the server's certificate may be for `localhost` only.
             let _ = url.set_host(Some("127.0.0.1"));
         }
         let host = url.host_str().unwrap_or_default();
@@ -219,7 +223,9 @@ impl Address {
 
     /// A compatible server on this PC: it is treated like this PC's own Ollama.
     fn this_pc(&self) -> bool {
-        self.kind == Kind::Compatible && self.ip().is_some_and(|ip| canonical_ip(ip).is_loopback())
+        self.kind == Kind::Compatible
+            && (self.url.host_str() == Some("localhost")
+                || self.ip().is_some_and(|ip| canonical_ip(ip).is_loopback()))
     }
 
     /// Where such a server is reached directly, without the transport other computers need.
@@ -305,45 +311,66 @@ impl Address {
         Ok(client)
     }
 
-    /// The machine to approve for a pinned host name: the one that answers now, or else the
-    /// address its name points to (IPv4 first).
-    fn approval_peer(&self, lookup: &LookupFn) -> Result<Option<IpAddr>, String> {
-        if !self.pinned_name() {
-            return Ok(None);
-        }
-        let answering = match self.kind {
-            Kind::Ollama => self.probe_peer(),
-            Kind::Compatible => None,
-        };
-        if answering.is_some() {
-            return Ok(answering);
+    /// What a compatible server's host name points to, looked up before the user is asked, so
+    /// a public one is refused without a question. This only looks the name up: nothing is
+    /// contacted before the user says yes.
+    fn own_addresses(&self, lookup: &LookupFn) -> Result<Vec<IpAddr>, String> {
+        if self.kind != Kind::Compatible || !self.pinned_name() {
+            return Ok(Vec::new());
         }
         let host = self.url.host_str().unwrap_or_default();
         let ips = lookup(host).unwrap_or_default();
-        if self.kind == Kind::Compatible {
-            // Checked before anything is contacted, so a public address never is.
-            if ips.iter().any(|ip| !own_network(*ip)) {
-                return Err(format!(
-                    "{host} points to a public internet address. {PUBLIC_REFUSED}"
-                ));
-            }
-            let port = self.url.port_or_known_default().unwrap_or(80);
-            if let Some(ip) = ips.iter().find(|ip| {
-                let wait = Duration::from_secs(1);
-                TcpStream::connect_timeout(&SocketAddr::new(**ip, port), wait).is_ok()
-            }) {
-                return Ok(Some(*ip));
-            }
+        if ips.is_empty() {
+            return Err(NOT_FOUND.into());
         }
-        ips.iter()
-            .find(|ip| ip.is_ipv4())
-            .or_else(|| ips.first())
-            .copied()
+        if ips.iter().all(|ip| own_network(*ip)) {
+            return Ok(ips);
+        }
+        let own = ips.iter().find(|ip| own_network(**ip));
+        Err(match own {
+            // Home routers often give a computer a public IPv6 address as well as its own one.
+            Some(ip) => format!(
+                "{host} points to a public internet address as well as one on your own network, so Observatory can't be sure where it leads. Use the computer's number instead: {}://{}",
+                self.url.scheme(),
+                SocketAddr::new(*ip, self.url.port_or_known_default().unwrap_or(80))
+            ),
+            None => format!("{host} points to a public internet address. {PUBLIC_REFUSED}"),
+        })
+    }
+
+    /// The machine to approve for a pinned host name, found once the user has said yes: the one
+    /// that answers now, or else the address its name points to (IPv4 first). `checked` is what
+    /// [`Self::own_addresses`] allowed; a compatible server is contacted at no other address.
+    fn approval_peer(
+        &self,
+        checked: Vec<IpAddr>,
+        lookup: &LookupFn,
+    ) -> Result<Option<IpAddr>, String> {
+        if !self.pinned_name() {
+            return Ok(None);
+        }
+        let (answering, ips) = match self.kind {
+            Kind::Ollama => match self.probe_peer() {
+                Some(ip) => (Some(ip), Vec::new()),
+                None => {
+                    let host = self.url.host_str().unwrap_or_default();
+                    (None, lookup(host).unwrap_or_default())
+                }
+            },
+            Kind::Compatible => {
+                let port = self.url.port_or_known_default().unwrap_or(80);
+                let wait = Duration::from_secs(1);
+                let answers = |ip: &&IpAddr| {
+                    TcpStream::connect_timeout(&SocketAddr::new(**ip, port), wait).is_ok()
+                };
+                (checked.iter().find(answers).copied(), checked)
+            }
+        };
+        answering
+            .or_else(|| ips.iter().find(|ip| ip.is_ipv4()).copied())
+            .or_else(|| ips.first().copied())
             .map(Some)
-            .ok_or_else(|| {
-                "Could not find this computer on the network. Check the address and try again."
-                    .to_owned()
-            })
+            .ok_or_else(|| NOT_FOUND.to_owned())
     }
 
     fn probe_peer(&self) -> Option<IpAddr> {
@@ -389,11 +416,23 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The addresses where cloud machines hand out their own details and credentials. Some are in
+/// ranges a home network or Tailscale uses, so they are refused by number.
 fn metadata_ip(ip: IpAddr) -> bool {
-    matches!(
-        canonical_ip(ip),
-        IpAddr::V4(ip) if ip == Ipv4Addr::new(169, 254, 169, 254)
-    ) || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254))
+    match canonical_ip(ip) {
+        IpAddr::V4(ip) => [
+            Ipv4Addr::new(169, 254, 169, 254), // AWS, Azure, Google and most others
+            Ipv4Addr::new(169, 254, 170, 2),   // AWS containers
+            Ipv4Addr::new(169, 254, 170, 23),  // AWS Kubernetes
+            Ipv4Addr::new(100, 100, 100, 200), // Alibaba
+        ]
+        .contains(&ip),
+        IpAddr::V6(ip) => [
+            Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254), // AWS
+            Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x23),  // AWS Kubernetes
+        ]
+        .contains(&ip),
+    }
 }
 
 /// The addresses a host name points to now, without the cloud metadata address.
@@ -997,11 +1036,7 @@ fn save_connection(
         // record so its workspace grants start empty and Reset forgets them.
         Some(Approval::new(&address, None))
     } else {
-        // A compatible server's name is looked up first: a public one is refused, not asked about.
-        let checked = match kind {
-            Kind::Ollama => None,
-            Kind::Compatible => Some(address.approval_peer(lookup)?),
-        };
+        let checked = address.own_addresses(lookup)?;
         let (title, no_login) = match kind {
             Kind::Ollama => ("Use this Ollama address?", "Ollama has no login."),
             Kind::Compatible => ("Use this server?", "Observatory sends it no login or key."),
@@ -1016,10 +1051,7 @@ fn save_connection(
             confirm_label: "Use this address".into(),
         }) {
             Confirmation::Confirmed => {
-                let peer = match checked {
-                    Some(peer) => peer,
-                    None => address.approval_peer(lookup)?,
-                };
+                let peer = address.approval_peer(checked, lookup)?;
                 Some(Approval::new(&address, peer))
             }
             Confirmation::Declined => {
@@ -1295,6 +1327,11 @@ impl Destination {
     /// A compatible server running on this PC.
     pub fn is_server_here(&self) -> bool {
         self.is_server() && !self.remote
+    }
+
+    /// The connection's name in Settings › Model.
+    pub fn setting(&self) -> &'static str {
+        self.kind.setting()
     }
 
     /// What messages call it.
@@ -2400,8 +2437,18 @@ mod tests {
         ] {
             assert!(save(address).contains("is a cloud service"), "{address}");
         }
-        for address in ["http://169.254.169.254", "http://metadata.google.internal"] {
+        for address in [
+            "http://169.254.169.254",
+            "http://[::ffff:169.254.169.254]",
+            "http://169.254.170.2",
+            "http://169.254.170.23",
+            "http://100.100.100.200",
+            "http://[fd00:ec2::254]",
+            "http://[fd00:ec2::23]",
+            "http://metadata.google.internal",
+        ] {
             assert!(save(address).contains("metadata"), "{address}");
+            assert!(Address::parse(Kind::Ollama, address).is_err(), "{address}");
         }
         assert!(save("http://0.0.0.0:8080").contains("127.0.0.1"));
         for address in [
@@ -2423,7 +2470,14 @@ mod tests {
     #[test]
     fn a_name_that_points_to_the_internet_is_refused_before_any_dialog_or_contact() {
         let (_area, store) = server_store();
-        for ips in [vec!["93.184.216.34"], vec!["192.168.1.20", "93.184.216.34"]] {
+        for (ips, advice) in [
+            (vec!["93.184.216.34"], "can't be used"),
+            (
+                vec!["2606:4700::1111", "192.168.1.20"],
+                "Use the computer's number instead: https://192.168.1.20:8443",
+            ),
+            (vec!["fd12::5", "93.184.216.34"], "https://[fd12::5]:8443"),
+        ] {
             let ips: Vec<IpAddr> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
             let lookup = move |_: &str| Ok(ips.clone());
             let error = save_connection(
@@ -2435,11 +2489,64 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                error.contains("points to a public internet address"),
+                error.contains("points to a public internet address") && error.contains(advice),
                 "{error}"
             );
         }
         assert!(store.get().unwrap().get(SERVER_KEY).is_none());
+        assert!(!Approval::file(Kind::Compatible, &store).exists());
+    }
+
+    /// The name is looked up before the question; the computer hears nothing until the answer.
+    #[test]
+    fn a_host_name_is_contacted_only_after_a_yes() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let contacted = || listener.accept().is_ok();
+        let (_area, store) = server_store();
+        let port = listener.local_addr().unwrap().port();
+        let address = json!({"address": format!("http://{TEST_COMPUTER}:{port}")});
+        for answer in [Confirmation::Declined, Confirmation::Confirmed] {
+            let yes = matches!(answer, Confirmation::Confirmed);
+            let saved = save_server(&store, &address, |_| {
+                assert!(!contacted(), "contacted before the answer");
+                answer.clone()
+            });
+            assert_eq!((saved.is_ok(), contacted()), (yes, yes));
+        }
+        // A name nobody knows is said at once, not after a question.
+        let error = save_connection(
+            Kind::Compatible,
+            &store,
+            &json!({"address": "http://nobody.example:8080"}),
+            &|_| Err(io::Error::other("no such name")),
+            no_dialog,
+        )
+        .unwrap_err();
+        assert!(error.contains("Could not find this computer"), "{error}");
+    }
+
+    /// A certificate made for `localhost` does not cover 127.0.0.1, so HTTPS keeps the name. It
+    /// is still this PC: nothing is looked up or approved, and it only connects to loopback.
+    #[test]
+    fn https_localhost_keeps_its_name_and_stays_on_this_pc() {
+        let (_area, store) = server_store();
+        let settings = save_connection(
+            Kind::Compatible,
+            &store,
+            &json!({"address": "https://localhost:8443/v1"}),
+            &no_lookup,
+            no_dialog,
+        )
+        .unwrap();
+        let public = Config::public(Kind::Compatible, &settings);
+        assert_eq!(public["address"], "https://localhost:8443");
+        assert_eq!(public["thisPc"], true);
+        let config = Config::of(Kind::Compatible, &settings).unwrap();
+        assert!(!config.address.pinned_name() && config.address.direct().is_none());
+        assert!(!is_remote(&config.address.model_id("m")));
+        assert!(!config.destination(&store).unwrap().remote);
         assert!(!Approval::file(Kind::Compatible, &store).exists());
     }
 

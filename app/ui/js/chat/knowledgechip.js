@@ -9,8 +9,8 @@ import { el, setText, setHidden } from '../dom.js';
 import { openPopover } from '../popover.js';
 import { toolIcon } from './toolchips.js';
 import { toast } from './dialog.js';
-import { errorText } from './chatfmt.js';
-import { chipView, chipOptions, keepExisting, isRemoteModel, REMOTE_BLOCKER } from './knowledgefmt.js';
+import { errorText, isRemoteId } from './chatfmt.js';
+import { chipView, chipOptions, keepExisting, REMOTE_BLOCKER } from './knowledgefmt.js';
 
 const smallButton = (label, onClick) => {
   const b = el('button', 'btn btn-small', label);
@@ -50,7 +50,7 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
   /** The open chat's saved choice. */
   const saved = (view = state.current) => (Array.isArray(view?.chat.knowledge) ? view.chat.knowledge : []);
   const ids = () => keepExisting(saved(), list);
-  const blocker = () => (ids().length && isRemoteModel(state.selectedModel) ? REMOTE_BLOCKER : null);
+  const blocker = () => (ids().length && isRemoteId(state.selectedModel) ? REMOTE_BLOCKER : null);
 
   /**
    * Reads the collections. After a failure the choice is kept, the chip says so, and the next try
@@ -90,7 +90,7 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
     }
     const now = ids();
     if (now.length && !list && !loading && !failed) load();
-    const v = chipView(now, list, { remote: isRemoteModel(state.selectedModel), failed });
+    const v = chipView(now, list, { remote: isRemoteId(state.selectedModel), failed });
     setText(label, v.label);
     if (chip.title !== v.title) {
       chip.title = v.title;
@@ -143,7 +143,7 @@ export function startKnowledgeChip(ctx, { notify = (text) => toast(text, { kind:
       anchor: chip,
       label: 'Knowledge collections this chat may search',
       heading: 'Knowledge',
-      note: isRemoteModel(state.selectedModel)
+      note: isRemoteId(state.selectedModel)
         ? 'Works only with models on this PC. Passages are never sent to another computer.'
         : 'Passages that match your question are sent with it, and listed under the reply. Pick one or more.',
       groups: groups(),

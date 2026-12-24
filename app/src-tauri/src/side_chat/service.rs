@@ -581,9 +581,9 @@ impl SideChatService {
                 let mut tally = relock(&self.tally);
                 let t = tally.entry(model.clone()).or_default();
                 t.replies += 1;
-                t.prompt_tokens += s.prompt_tokens.unwrap_or(0);
-                t.output_tokens += s.output_tokens.unwrap_or(0);
-                t.eval_ms += s.eval_ms.unwrap_or(0);
+                t.prompt_tokens = t.prompt_tokens.saturating_add(s.prompt_tokens.unwrap_or(0));
+                t.output_tokens = t.output_tokens.saturating_add(s.output_tokens.unwrap_or(0));
+                t.eval_ms = t.eval_ms.saturating_add(s.eval_ms.unwrap_or(0));
                 (false, None, JsonValue::Object(o).to_serde_json())
             }
             FinishReason::Cancelled => (true, None, Value::Null),

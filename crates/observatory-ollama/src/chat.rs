@@ -248,11 +248,20 @@ pub struct TurnStats {
     pub cached_tokens: Option<u64>,
 }
 
+/// More tokens than one request could ever have. A larger count is a mistake (or a made-up
+/// number), so it counts as not given rather than being added to anyone's totals.
+const MAX_TOKEN_COUNT: u64 = 1_000_000_000;
+
+/// A token count a server sent, or `None` when it sent none that can be true.
+pub(crate) fn token_count(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= MAX_TOKEN_COUNT)
+}
+
 impl TurnStats {
     pub(crate) fn from_final(line: &Value) -> Self {
         let ns = |k: &str| line.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
         let ms = |k: &str| ns(k).map(|n| n.saturating_add(500_000) / 1_000_000);
-        let output_tokens = line.get("eval_count").and_then(Value::as_u64);
+        let output_tokens = line.get("eval_count").and_then(token_count);
         let decode_tokens_per_sec = match (output_tokens, ns("eval_duration")) {
             (Some(tokens), Some(eval_ns)) if tokens > 0 => {
                 Some(tokens as f64 / (eval_ns as f64 / 1e9))
@@ -264,7 +273,7 @@ impl TurnStats {
                 .get("done_reason")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            prompt_tokens: line.get("prompt_eval_count").and_then(Value::as_u64),
+            prompt_tokens: line.get("prompt_eval_count").and_then(token_count),
             output_tokens,
             total_ms: ms("total_duration"),
             load_ms: ms("load_duration"),

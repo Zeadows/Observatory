@@ -31,7 +31,12 @@ const MARK: &str = "historyChoice";
 
 /// Refused before anything is saved when the other computer's connection has no lasting id:
 /// with none, no choice or recipient can be kept for it.
-const NO_RECORD: &str = "I could not record this connection, so nothing was saved or sent. Turn Ollama on another computer off and on again in Settings › Model.";
+fn no_record(destination: &Destination) -> String {
+    format!(
+        "I could not record this connection, so nothing was saved or sent. Turn {} off and on again in Settings › Model.",
+        destination.setting()
+    )
+}
 
 /// M7: the plan an approval names is not the chat's last reply.
 pub const PLAN_GONE: &str = "This plan is no longer the latest reply. Ask for the plan again.";
@@ -48,7 +53,7 @@ const MAX_FILES_SENT_TO: usize = 8;
 /// saved for it (a question's recipient, a history choice).
 pub fn usable(destination: &Destination) -> Result<(), String> {
     if destination.remote && destination.address_id.is_none() {
-        return Err(NO_RECORD.to_owned());
+        return Err(no_record(destination));
     }
     Ok(())
 }

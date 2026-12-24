@@ -655,3 +655,44 @@ fn ollamas_body_goes_out_byte_for_byte() {
     assert_eq!(sent, serde_json::to_string(&body).unwrap());
     assert_eq!(sent.len(), expected.len());
 }
+
+#[test]
+fn a_servers_numbers_and_lists_have_limits() {
+    let huge: Vec<Value> = (0..1_500)
+        .map(|n| {
+            json!({"id": format!("model-{n:04}"),
+                        "meta": {"size": u64::MAX, "n_params": u64::MAX, "n_ctx": u64::MAX}})
+        })
+        .collect();
+    let (addr, _) = serve(vec![listed(json!(huge))]);
+    let models = provider(addr).list_models().unwrap();
+    assert_eq!(models.len(), 1_000);
+    assert_eq!(models[999].name, "model-0999", "the server's own order");
+    assert!(models[0].size.is_none() && models[0].parameter_size.is_none());
+
+    // Counts no request could have are "not given", never added to a total.
+    let (addr, _) = serve(vec![reply(vec![
+        delta(json!({"content": "hi"})),
+        finish("stop"),
+        event(&json!({"choices": [],
+            "usage": {"prompt_tokens": u64::MAX, "completion_tokens": u64::MAX,
+                      "prompt_tokens_details": {"cached_tokens": u64::MAX}}})),
+        DONE.to_vec(),
+    ])]);
+    let stats = run(addr).0.stats;
+    assert_eq!(
+        (
+            stats.prompt_tokens,
+            stats.output_tokens,
+            stats.cached_tokens
+        ),
+        (None, None, None)
+    );
+    let ollama = TurnStats::from_final(&json!({"eval_count": u64::MAX, "eval_duration": 1,
+                                               "prompt_eval_count": 12}));
+    assert_eq!(
+        (ollama.prompt_tokens, ollama.output_tokens),
+        (Some(12), None)
+    );
+    assert!(ollama.decode_tokens_per_sec.is_none());
+}

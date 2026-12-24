@@ -381,7 +381,12 @@ fn a_server_on_another_computer_reads_the_workspace_only_once_allowed() {
     let model = connect(&svc, &origin);
     assert!(remote_ollama::is_remote(&model) && remote_ollama::is_server(&model));
 
-    let _ = send(&svc, None, "What does it say?", &model);
+    // Sent and answered, with no workspace tools offered. This fake asks for the file anyway.
+    let (_, refused) = send(&svc, None, "What does it say?", &model).unwrap();
+    let first = fake.bodies(CHAT);
+    assert!(!first.is_empty(), "the message itself arrived: {refused}");
+    assert!(first[0].to_string().contains("What does it say?"));
+    assert!(first.iter().all(|b| b.get("tools").is_none()), "{first:?}");
     let leaked = |bodies: &[Value]| bodies.iter().any(|b| b.to_string().contains("4217"));
     assert!(!leaked(&fake.bodies(CHAT)), "nothing was read for it");
 

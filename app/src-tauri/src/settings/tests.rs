@@ -101,7 +101,7 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 38);
+    assert_eq!(s.as_object().unwrap().len(), 39);
     assert_eq!(s["workspaceEmbeddingModel"], "");
     assert_eq!(s["workspaceEmbeddingCpu"], true);
     assert_eq!(s["autoCompact"], true);
