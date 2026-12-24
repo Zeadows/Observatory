@@ -16,7 +16,7 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
-- **S18a quick ask and the tray are built on branch `t3/quick-ask-tray` (2026-12-24, main with the MCP
+- **S18a quick ask and the tray are merged to main (2026-12-24, reviewed once, CI green on Windows and Linux; built on branch `t3/quick-ask-tray`, main with the MCP
   plug-ins merged in), not reviewed or merged yet.** Design, Linux findings and the manual checklist:
   `docs/architecture/2026-12-24-quick-ask-and-tray.md`; commands: the contract doc, "Stage S18a".
   - Rust: `quick_ask/` (`shortcut` rules, `mod` keeps the setting and the registration in step,
