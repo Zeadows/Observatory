@@ -16,7 +16,7 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
-- **S16 knowledge collections are built** on branch `t3/knowledge-collections`, not merged.
+- **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
   contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,
   `search`, `service`, `limits`, `bridge`), `chat/service/knowledge.rs`, and `retrieval.rs`, which
