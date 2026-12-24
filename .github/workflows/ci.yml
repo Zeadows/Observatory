@@ -182,22 +182,30 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # With Landlock in the kernel, a sandbox test that skips is a failure. Without it nothing
+      # about the sandbox is proved here, and the run says so where it can't be missed.
+      - name: Does this kernel have Landlock?
+        run: |
+          uname -r
+          cat /sys/kernel/security/lsm && echo
+          if grep -qw landlock /sys/kernel/security/lsm; then
+            echo "OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::This runner has no Landlock, so the command sandbox was not tested."
+          fi
+
       - name: Rust tests
         if: ${{ !cancelled() }}
         # Every crate's tests run even when one crate fails, so one run shows every failure.
         run: cargo test --workspace --locked --no-fail-fast
 
-      # The tests above skip the command sandbox's Landlock checks when the kernel lacks it, and
-      # cargo hides that. This shows the runner's kernel, what was skipped and which tools ran.
-      # OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1 would make a skip fail; it is left unset until a run
-      # here has shown that the runner has Landlock.
+      # The same tests again with their output, which cargo hides above: the kernel's Landlock
+      # level and which tools ran. No test matching the name is a failure too.
       - name: Sandbox tests (with what ran and what was skipped)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          uname -r
-          cat /sys/kernel/security/lsm || true
-          echo
+          cargo test -p observatory-app --locked commands::sandbox -- --list | grep -c ': test$'
           cargo test -p observatory-app --locked commands::sandbox -- --nocapture --test-threads=1
 
       - name: Build the .deb and .AppImage (unsigned)
