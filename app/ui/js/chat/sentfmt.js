@@ -6,6 +6,7 @@ import { toolName } from './toolfmt.js';
 import { isPluginTool, pluginResultText, visible } from './pluginfmt.js';
 import { decisionLine } from './permfmt.js';
 import { usedView } from './knowledgefmt.js';
+import { memoryUsedView } from './memoryfmt.js';
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
 
@@ -170,7 +171,7 @@ export function truncationText(flag, server = 'Ollama') {
 function tokenBreakdownRows(breakdown) {
   return [
     ['system', 'System instructions'], ['instructions', 'Your custom instructions'], ['tools', 'Tool definitions'],
-    ['history', 'History'], ['workspace', 'Workspace context'], ['knowledge', 'Knowledge passages'],
+    ['history', 'History'], ['workspace', 'Workspace context'], ['knowledge', 'Knowledge passages'], ['memory', 'Notes from memory'],
     ['attachments', 'Attachments'], ['skills', 'Skills'], ['template', 'Message formatting'],
   ].filter(([key]) => num(breakdown?.[key])).map(([key, label]) => [label, fmt(breakdown[key])]);
 }
@@ -509,6 +510,7 @@ export function sentView(req) {
       ? { note: 'Workspace context was omitted after Read access was revoked.' }
       : workspace ?? null,
     knowledge: usedView(req.knowledge), // S16
+    memory: memoryUsedView(req.memory), // H7
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null, server),

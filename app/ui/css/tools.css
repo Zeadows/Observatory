@@ -488,3 +488,23 @@
 @media (forced-colors: active) {
   .know-chip.is-on, .know-chip.is-blocked { border-color: Highlight; }
 }
+
+/* ---- H7: memory (settings/memorytab.js, chat/memorycard.js, chat/memoryused.js) ---- */
+:root:not([data-memory-on]) .msg-remember { display: none; }
+.mem-search { flex: 1 1 14rem; min-width: 0; padding: var(--s2) var(--s3); font: inherit; font-size: var(--t-md); color: var(--text); background: var(--bg); border: 1px solid var(--border-field); border-radius: var(--r-sm); }
+.mem-search:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.know-item[data-state="unread"] { border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); }
+.know-item[hidden], .mem-folder[hidden], .ask-args[hidden] { display: none; }
+.mem-folder { overflow-wrap: anywhere; }
+.mem-notes { list-style: none; display: grid; gap: var(--s3); margin: 0; padding: 0; }
+.mem-notes:empty { display: none; }
+.mem-note { display: grid; gap: var(--s1); min-width: 0; padding-top: var(--s3); border-top: 1px solid var(--border); }
+.mem-note-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); }
+.mem-note-title { min-width: 0; overflow-wrap: anywhere; }
+.mem-note-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.mem-note .set-help { overflow-wrap: anywhere; }
+.mem-note-actions { flex-wrap: wrap; justify-content: flex-start; }
+.mem-chats { display: grid; gap: 2px; margin: var(--s1) 0 0; padding-left: 1.2em; font-size: var(--t-sm); overflow-wrap: anywhere; }
+.mem-chats .btn-link { white-space: normal; text-align: left; }
+.mem-proposal-text { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.ask-bar-where { max-height: 9.5em; overflow: auto; }

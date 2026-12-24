@@ -216,6 +216,19 @@ export function settingsApi(tauri) {
     /** The bytes (ArrayBuffer) of the PDF a job asked about, by its one-time id. */
     knowledgePdfBytes: (id) => invoke('knowledge_pdf_bytes', { id }),
     knowledgePdfText: (id, pdf, error) => invoke('knowledge_pdf_text', { id, pdf, error }),
+    // ---- H7: memory (the contract's "Stage H7" section) ----
+    /** { scopes: [{ id, kind, name, folder, state, reason, current, memories }], damaged, maxTitle, maxBody }. */
+    memoryList: () => invoke('memory_list'),
+    /** Saves a new note, or with an `id` an edited one: { scope, id?, title, body }. */
+    memorySave: (note) => invoke('memory_save', { note }),
+    memoryPin: (scope, id, pinned) => invoke('memory_pin', { scope, id, pinned }),
+    memoryDelete: (scope, id) => invoke('memory_delete', { scope, id }),
+    /** Deletes a scope's notes (null: all of them). Resolves how many. */
+    memoryForget: (scope) => invoke('memory_forget', { scope }),
+    /** Opens the system dialog (in Rust). Resolves { path } or { cancelled: true }. */
+    memoryExport: (scope) => invoke('memory_export', { scope }),
+    /** Opens the system dialog (in Rust). Resolves { added, double, flagged, refused } or { cancelled: true }. */
+    memoryImport: (scope) => invoke('memory_import', { scope }),
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),
     // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----

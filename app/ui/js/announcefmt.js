@@ -55,6 +55,7 @@ export function askAnnouncement(what, kind = 'lookup') {
     change: `make a change: ${what}`,
     command: `run a command: ${what}`,
     plugin: `call a plug-in: ${what}`,
+    memory: `save a note for future chats: ${what}`,
     lookup: `look something up${what ? ` (${what})` : ''}`,
   }[kind];
   return `The model is asking to ${asking}. Allow or deny it above the message box, or in the card in the reply.`;

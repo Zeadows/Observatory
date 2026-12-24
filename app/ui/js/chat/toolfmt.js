@@ -17,6 +17,7 @@ export const TOOL_LABEL = {
   create_folder: 'Create folder',
   move: 'Move',
   delete: 'Delete',
+  remember: 'Note for memory', // H7
 };
 
 /** LOCAL's defaults (settings.js), shown next to each setting with a reset. */
@@ -64,6 +65,11 @@ function pluginChipText(l) {
 /** A lookup chip's text: "Read file: README.md…" while running, then the core's summary. */
 export function lookupChipText(l) {
   if (isPluginTool(l?.tool)) return pluginChipText(l);
+  if (l?.tool === 'remember') { // H7
+    if (l.status === 'running') return 'Note for memory…';
+    if (l.ok) return l.summary || 'Saved to memory';
+    return /you chose Deny/i.test(l.summary ?? '') ? 'Note not saved (denied)' : 'Note not saved';
+  }
   const label = TOOL_LABEL[l?.tool] || String(l?.tool ?? 'Lookup');
   if (l?.status === 'running') {
     const what = l.args?.path || l.args?.from || l.args?.query || l.args?.pattern || '';
@@ -123,6 +129,7 @@ export function refusedChipText(l) {
 /** The chip's tooltip: the core's full summary for a refusal, otherwise what a click shows. */
 export function lookupChipDetail(l) {
   if (l?.ok && isPluginTool(l.tool)) return 'See what was sent to the plug-in and what came back';
+  if (l?.ok && l.tool === 'remember') return 'See the note that was saved';
   if (lookupRefused(l)) return `${l.command?.error || l.summary || 'Refused'} Click for details.`;
   if (l?.command) return 'See command details and output';
   return 'See exactly what the model read';
@@ -131,6 +138,7 @@ export function lookupChipDetail(l) {
 export function lookupTitle(l) {
   if (l?.command) return `${commandLine(l.command)}${lookupRefused(l) ? ' (refused)' : ''}`;
   if (isPluginTool(l?.tool)) return `${toolName(l.tool, l.plugin)}${l.ok ? '' : l.plugin?.outcome ? ' (failed)' : ' (refused)'}`;
+  if (l?.tool === 'remember') return `Note for memory${l.ok ? '' : ' (not saved)'}`;
   return `${TOOL_LABEL[l?.tool] || l?.tool || 'Lookup'}${l?.ok ? '' : ' (refused)'}`;
 }
 

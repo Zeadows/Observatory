@@ -51,6 +51,7 @@ export function startUsageTab(panel, api, settings) {
     chats: folderRow('Chats'),
     uploads: folderRow('Attached files'),
     knowledge: folderRow('Knowledge collections'),
+    memory: folderRow('Memory'),
     settings: folderRow('Settings'),
     checkpoints: folderRow('Undo records'),
     vectors: folderRow('Search vectors'),
@@ -189,6 +190,8 @@ export function startUsageTab(panel, api, settings) {
     line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages', opens(f.uploads));
     if (f.knowledge) line(rows.knowledge, folderText(f.knowledge), f.knowledge.path, 'text and search data of your collections; in backups', opens(f.knowledge));
     setHidden(rows.knowledge.r.row, !f.knowledge);
+    if (f.memory) line(rows.memory, folderText(f.memory), f.memory.path, 'your saved notes; in backups', opens(f.memory));
+    setHidden(rows.memory.r.row, !f.memory);
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
       u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
     // M3: older builds' answers have no such folders.
