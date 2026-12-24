@@ -49,6 +49,29 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   - Observatory doesn't manage the server: its models can't be downloaded, unloaded, deleted,
     tested or fitted from the app, and Game mode says it left the server's model loaded.
 
+### Quick ask and the tray
+
+Built and tested without a desktop: the real shortcut, tray icon and box are not yet checked. What to
+try is listed in `docs/architecture/2026-12-24-quick-ask-and-tray.md`. Both are off by default.
+
+- **Quick ask.** A shortcut (Ctrl+Alt+Space unless I change it) opens a small box over whatever is on
+  the screen. Enter sends, the reply appears in the box, Esc hides it. It has a model picker, Copy,
+  Stop and "Open in Observatory", and I can follow up in it. Turn it on in Settings › General.
+- **Answers are kept** in one ordinary chat a day, "Quick asks, 24 December 2026". Each new question
+  starts fresh, so earlier ones in that chat aren't sent with it; "What was sent" says so.
+- It is Chat Only and uses models on this PC only: no files, commands, plug-ins, skills or knowledge.
+- **The shortcut** can be changed or removed. If another program holds it, Settings says so and keeps
+  the old one. Combinations Windows or Observatory use are refused. On Linux it works on X11; Wayland
+  allows no such shortcut, so there the box opens from the tray or the command palette.
+- During a game the question is saved and waits, as in any chat. Nothing is loaded.
+- **Keep running in the tray when I close the window** (Settings › General). The first time, the
+  window says where it goes and how to quit. The icon's menu has Open Observatory, Quick ask, what is
+  loaded, Game mode (Windows) and Quit.
+- **File › Quit** ends Observatory and everything it started, in either mode, and asks about unsaved
+  text first.
+- On Linux the icon needs a desktop that shows tray icons and the library
+  `libayatana-appindicator3`. Without them closing the window ends Observatory, and Settings says why.
+
 ### Chat branches and replay
 
 Built and tested; not yet checked in the real window. Design:
@@ -86,9 +109,9 @@ Built and tested; not yet checked in the real window. Design:
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- MCP plug-ins with web search and the offline library; quick-ask hotkey.
+- MCP plug-ins with web search and the offline library.
 - Project memory.
-- Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
+- Workflows as a node graph inside the app; background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 
 ## 0.6.0 (2026-12-17)
