@@ -92,6 +92,27 @@ fn knowledge_limits_save_validate_and_reset() {
 }
 
 #[test]
+fn memory_settings_save_validate_and_reset() {
+    let dir = TempDir::new();
+    let svc = service("127.0.0.1:9".parse().unwrap(), &dir);
+    let saved = svc
+        .save(&json!({"memory": {"project": true, "answerTokens": 900}}))
+        .unwrap();
+    assert_eq!(
+        saved["memory"],
+        json!({"about": false, "project": true, "propose": false, "answerTokens": 900})
+    );
+    assert!(
+        svc.save(&json!({"memory": {"answerTokens": 5}})).is_err()
+            && svc.save(&json!({"memory": {"other": 1}})).is_err()
+    );
+    assert_eq!(svc.get().unwrap()["memory"]["answerTokens"], 900);
+    let reset = svc.save(&json!({"memory": null})).unwrap();
+    assert_eq!(reset["memory"]["project"], false);
+    assert_eq!(reset["memory"]["answerTokens"], 600);
+}
+
+#[test]
 fn defaults_are_locals() {
     let fake = fake();
     let dir = TempDir::new();
@@ -101,7 +122,7 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 39);
+    assert_eq!(s.as_object().unwrap().len(), 40);
     assert_eq!(s["workspaceEmbeddingModel"], "");
     assert_eq!(s["workspaceEmbeddingCpu"], true);
     assert_eq!(s["autoCompact"], true);
@@ -123,6 +144,10 @@ fn defaults_are_locals() {
     assert_eq!(
         s["knowledgeLimits"],
         json!({"fileMib": 20, "files": 2000, "passages": 10000, "answerTokens": 1500})
+    );
+    assert_eq!(
+        s["memory"],
+        json!({"about": false, "project": false, "propose": false, "answerTokens": 600})
     );
     assert_eq!(s["commandRules"], json!([]));
     assert_eq!(s["editApproval"], "askEach");

@@ -1446,14 +1446,34 @@ pub struct Catalog {
 /// off does not hold up the others.
 pub fn catalog(store: &SettingsStore, settings: &Settings, local: &OllamaClient) -> Catalog {
     let config = Config::read(settings);
-    let server = Config::of(Kind::Compatible, settings);
     let include_local = config.as_ref().is_none_or(Config::includes_local);
+    let server = Config::of(Kind::Compatible, settings);
+    list_all(store, config, server, include_local.then_some(local))
+}
+
+/// The models on this PC only (S18a, quick ask). Another computer is not even contacted.
+pub fn catalog_on_this_pc(
+    store: &SettingsStore,
+    settings: &Settings,
+    local: &OllamaClient,
+) -> Catalog {
+    let include_local = Config::read(settings).is_none_or(|config| config.includes_local());
+    let server = Config::of(Kind::Compatible, settings).filter(|config| config.address.this_pc());
+    list_all(store, None, server, include_local.then_some(local))
+}
+
+fn list_all(
+    store: &SettingsStore,
+    config: Option<Config>,
+    server: Option<Config>,
+    local: Option<&OllamaClient>,
+) -> Catalog {
     let (mut result, remote, server) = std::thread::scope(|scope| {
         let list = |config: Option<Config>| {
             config.map(|config| scope.spawn(move || remote_catalog(store, &config)))
         };
         let (remote, server) = (list(config), list(server));
-        let local = local_catalog(include_local.then_some(local));
+        let local = local_catalog(local);
         // Listing does not panic; if it ever did, that server just has no models.
         let done = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| {
             handle.map(|h| {

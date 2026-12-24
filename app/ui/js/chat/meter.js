@@ -59,7 +59,7 @@ export function startMeter(ctx) {
     const args = { chatId, model: state.selectedModel, draft, attachments };
     const ids = ctx.knowledge?.ids() ?? []; // S16: a saved chat's own choice is read by the core
     if (!chatId && ids.length) args.knowledge = ids;
-    return { args, key: estimateKey({ ...args, knowledge: ids, messages: countedMessages(), summaries: view.chat.summaries }) };
+    return { args, key: estimateKey({ ...args, knowledge: ids, memory: ctx.settings?.current?.memory ?? null, messages: countedMessages(), summaries: view.chat.summaries }) };
   }
 
   /** The estimate for the chat and model on screen, or null (then the meter uses real counts). */

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-ask",
+  "description": "The quick ask box (S18a): listens to events (it can't send any), asks a model on this PC in the Quick asks chat, stops that reply, changes its own height, hides itself, opens that chat in the main window, opens a checked web link, and logs page errors. No other chat, no settings, no files, and no way to register a shortcut.",
+  "windows": ["quick"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-log-ui-error",
+    "allow-open-external",
+    "allow-quick-ask-state",
+    "allow-quick-ask-send",
+    "allow-quick-ask-stop",
+    "allow-quick-ask-hide",
+    "allow-quick-ask-fit",
+    "allow-quick-ask-open-chat"
+  ]
+}

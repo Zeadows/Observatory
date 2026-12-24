@@ -145,6 +145,7 @@ impl Measured {
         request: &Value,
         workspace_chars: usize,
         knowledge_chars: usize,
+        memory_chars: usize,
         skill_system_chars: usize,
         custom_chars: usize,
         per_token: f64,
@@ -159,7 +160,8 @@ impl Measured {
             .sum();
         let workspace = workspace_chars.min(self.history);
         let knowledge = knowledge_chars.min(self.history - workspace);
-        let skill_history = skill_history_chars.min(self.history - workspace - knowledge);
+        let memory = memory_chars.min(self.history - workspace - knowledge);
+        let skill_history = skill_history_chars.min(self.history - workspace - knowledge - memory);
         let skill_system = skill_system_chars.min(self.system);
         // The owner's own instructions sit in the system message; they are counted by
         // themselves.
@@ -169,7 +171,7 @@ impl Measured {
             "system": tokens(self.system - skill_system - custom),
             "instructions": tokens(custom),
             "tools": tokens(self.tools),
-            "history": tokens(self.history - workspace - knowledge - skill_history),
+            "history": tokens(self.history - workspace - knowledge - memory - skill_history),
             "workspace": tokens(workspace),
             "attachments": tokens(self.attachments) + self.images as u64 * IMAGE_TOKENS,
             "skills": tokens(skill_system + skill_history),
@@ -177,6 +179,9 @@ impl Measured {
         });
         if knowledge > 0 {
             parts["knowledge"] = json!(tokens(knowledge));
+        }
+        if memory > 0 {
+            parts["memory"] = json!(tokens(memory));
         }
         parts
     }
@@ -589,6 +594,12 @@ pub fn covered_range(chat: &Chat, first_id: &str, last_id: &str) -> Result<(usiz
                 .to_owned(),
         );
     }
+    if first < crate::chat::service::switch::quick_start(messages) {
+        return Err(
+            "Those messages are from before a quick ask, so they are not sent any more and need no summary. Pick later messages."
+                .to_owned(),
+        );
+    }
     if active(chat)
         .iter()
         .any(|a| first <= a.last && a.first <= last)
@@ -706,6 +717,8 @@ pub(crate) fn compact_range(
         .filter_map(|(i, m)| (m.role() == "user").then_some(i))
         .chain(std::iter::once(messages.len()))
         .collect();
+    // S18a: messages before a quick ask are not sent, so there is nothing to shorten there.
+    let from = crate::chat::service::switch::quick_start(messages);
     let keep_from = starts
         .windows(2)
         .rev()
@@ -716,7 +729,11 @@ pub(crate) fn compact_range(
         .flatten();
     let mut range = None;
     let mut chars = 0;
-    for turn in starts.windows(2).take_while(|turn| turn[0] < keep_from) {
+    for turn in starts
+        .windows(2)
+        .skip_while(|turn| turn[0] < from)
+        .take_while(|turn| turn[0] < keep_from)
+    {
         let (first, end) = (turn[0], turn[1]);
         let last = end - 1;
         let blocked = !complete_reply(&messages[last])

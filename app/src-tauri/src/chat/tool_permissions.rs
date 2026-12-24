@@ -9,6 +9,8 @@
 //! - `load_skill` is not a file tool: it returns the text of one turned-on skill by name, and is
 //!   allowed in either mode only when the reply was built with skills on. A skill can never add
 //!   a tool to this list.
+//! - H7: `remember` proposes a note for the project's memory. It saves nothing by itself, and is
+//!   offered only when project memory and proposals are both on.
 //! - D20: a plug-in's tools are offered only in a chat where you switched the plug-in on, and
 //!   only the ones chosen when the reply started.
 //!
@@ -17,6 +19,7 @@
 use serde_json::Value;
 
 pub const SKILL_TOOL: &str = "load_skill";
+pub const REMEMBER_TOOL: &str = "remember";
 const READ_TOOLS: [&str; 4] = ["list_folder", "read_file", "search_text", "find_files"];
 const WRITE_TOOLS: [&str; 5] = ["write_file", "edit_file", "create_folder", "move", "delete"];
 

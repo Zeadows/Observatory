@@ -88,7 +88,9 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   when the driver reports them. Reply details include an estimate of board energy.
 - **Library** manages skills, plug-ins (local MCP servers, off by default), and knowledge
   collections: files and folders on this PC that a chat may search when you turn them on with its
-  Knowledge button. The reply lists the passages used.
+  Knowledge button. The reply lists the passages used. **Library › Memory** keeps short notes
+  about you and about each project, which chats use when they fit the message. It is off by
+  default, and nothing is saved unless you write it or approve it.
   Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features. The first is **Workflows**: a job built from boxes
   joined by wires, such as reading a folder, asking a model and saving a report, run on this PC.
@@ -192,13 +194,14 @@ see main chat" choice for each computer.
 | Plug-ins you added, the key that seals your confirmations, and each one's own folder | `settings.json`, `plugins.key`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
 | Knowledge collections: the text of the files you added, cut into passages, with search data | `knowledge/` | Library › Knowledge: remove a file or folder, delete a collection, or delete all. Your own files are not touched |
+| Memory: notes about you and about each project | `memory/` | Library › Memory: delete a note, or forget everything for a project or for all |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |
 | Exports | `exports/` | Delete the files by hand |
 | Logs (never message text, prompts or file contents) | `logs/`, or `%TEMP%\Observatory\logs` when that folder can't be used | Rotated at 1 MiB with two older files kept. At start-up an older file not written for 14 days is deleted |
 | Settings | `settings.json` | Change them in Settings. Many have a Reset beside them |
 
-A backup holds chats, attachments, settings, skills, knowledge collections and the trash. It leaves out logs, exports,
+A backup holds chats, attachments, settings, skills, knowledge collections, memory and the trash. It leaves out logs, exports,
 Undo records, search vectors and another computer's approval. Restoring on this PC keeps the Undo
 records already here.
 
@@ -258,6 +261,7 @@ also add it to `ORDER` in `bundle.py`, with dependencies before the modules that
 | `crates/observatory-core` | Telemetry: the sampler, readings, history and the GPU loop |
 | `crates/observatory-ollama` | Ollama discovery, streaming chat and unload, using loopback by default |
 | `crates/observatory-chats` | Chat, settings and upload storage in LOCAL's format |
+| `crates/observatory-tray-icon` | No code: switches on Tauri's tray icon (its `Cargo.toml` says why) |
 | `app/src-tauri/src` | The app's Rust core. There is one folder per area (`chat`, `side_chat`, `settings`, `skills`, `dev`, `preview`, `uploads`, `data`, `diag`, `telemetry`). Each has a thin `bridge.rs` for the Tauri commands, and the logic sits beside it with its tests (`service.rs` in most areas) |
 | `app/ui` | The page: `index.html`, `css/`, `js/` (`pages/` for each page, `chat/` and `settings/` for their parts, `dom.js` for the shared DOM helpers) and `tests/` |
 | `docs/architecture/2026-12-09-phase2c-chat-contract.md` | Every command the page calls, with its shapes |

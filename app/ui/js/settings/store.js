@@ -43,8 +43,24 @@ export function settingsApi(tauri) {
     saveCompatibleServer: (config) => invoke('compatible_server_save', { config }),
     /** Polish C: the page holds unsaved text, so a close of the window asks first. */
     setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
-    /** Closes the main window, once that text was saved or discarded. */
-    closeWindow: () => invoke('close_guard_close'),
+    /** Closes the main window, once that text was saved or discarded; `quit` ends Observatory
+     *  even when closing would keep it in the tray. */
+    closeWindow: (quit = false) => invoke('close_guard_close', { quit }),
+    // ---- S18a: the tray, Quit and quick ask (the contract's "Stage S18a" section) ----
+    /** { keepRunning, shown, problem }. */
+    trayStatus: () => invoke('tray_status'),
+    /** Resolves the status; on again tries a missing icon once more. */
+    traySet: (on) => invoke('tray_set', { on }),
+    /** The answer to the first close: 'hide', 'quit' or 'stay'. */
+    trayFirstClose: (answer) => invoke('tray_first_close', { answer }),
+    /** Ends Observatory, whatever the tray setting says (asks about unsaved text first). */
+    quit: () => invoke('app_quit'),
+    /** { on, shortcut, defaultShortcut, registered, problem, unsupported, note }. */
+    quickAskSettings: () => invoke('quick_ask_settings'),
+    quickAskSet: (on) => invoke('quick_ask_set', { on }),
+    /** '' for none; rejects, changing nothing, when it is not allowed or something else holds it. */
+    quickAskShortcut: (shortcut) => invoke('quick_ask_shortcut', { shortcut }),
+    quickAskOpen: () => invoke('quick_ask_open'),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */
@@ -218,6 +234,19 @@ export function settingsApi(tauri) {
     /** The bytes (ArrayBuffer) of the PDF a job asked about, by its one-time id. */
     knowledgePdfBytes: (id) => invoke('knowledge_pdf_bytes', { id }),
     knowledgePdfText: (id, pdf, error) => invoke('knowledge_pdf_text', { id, pdf, error }),
+    // ---- H7: memory (the contract's "Stage H7" section) ----
+    /** { scopes: [{ id, kind, name, folder, state, reason, current, memories }], damaged, maxTitle, maxBody }. */
+    memoryList: () => invoke('memory_list'),
+    /** Saves a new note, or with an `id` an edited one: { scope, id?, title, body }. */
+    memorySave: (note) => invoke('memory_save', { note }),
+    memoryPin: (scope, id, pinned) => invoke('memory_pin', { scope, id, pinned }),
+    memoryDelete: (scope, id) => invoke('memory_delete', { scope, id }),
+    /** Deletes a scope's notes (null: all of them). Resolves how many. */
+    memoryForget: (scope) => invoke('memory_forget', { scope }),
+    /** Opens the system dialog (in Rust). Resolves { path } or { cancelled: true }. */
+    memoryExport: (scope) => invoke('memory_export', { scope }),
+    /** Opens the system dialog (in Rust). Resolves { added, double, flagged, refused } or { cancelled: true }. */
+    memoryImport: (scope, confirm = null) => invoke('memory_import', { scope, confirm }),
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),
     // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----

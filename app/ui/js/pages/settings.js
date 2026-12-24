@@ -37,6 +37,8 @@ import { navigate } from '../shell.js';
 import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
+import { buildQuickAskCard } from '../settings/quickaskcard.js';
+import { buildTrayCard } from '../settings/traycard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
 import { buildServerCard, buildWorkspaceAccess } from '../settings/servercard.js';
 import { serverContextText, serverFactsText, serverFieldNote } from '../settings/serverfmt.js';
@@ -364,6 +366,9 @@ export function startSettings(settings, {
 
   // S8a: Local AI (On/Off and its two switches), Run setup again, Find your own model.
   const localAiCard = localAi ? buildLocalAiCard(general, settings, localAi, { openSetup }) : null;
+  // S18a: quick ask and the tray, both off by default.
+  const quickAskCard = buildQuickAskCard(general, api);
+  const trayCard = buildTrayCard(general, api);
   // S8b: updates (mode, what a check sends, Check for updates now, Restart and update).
   const updatesCard = updates ? buildUpdatesCard(general, settings, updates) : null;
 
@@ -865,6 +870,10 @@ export function startSettings(settings, {
   /** Loads what the visible tab needs. */
   function refreshTab() {
     if (tab === 'usage') usageTab.refresh();
+    else if (tab === 'general') {
+      quickAskCard.refresh();
+      trayCard.refresh();
+    }
     else if (tab === 'data') {
       backupCard.refresh();
       trashCard.refresh();
@@ -970,6 +979,7 @@ export function startSettings(settings, {
         if (!current()) settings.load();
         refreshModels();
         revealTab();
+        if (tab === 'general') refreshTab();
       }
     },
     actions: [
@@ -1005,7 +1015,7 @@ export function startSettings(settings, {
         id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
         route: 'settings', run: go(r.id === 'backup-reminder' ? 'data' : 'general', r.focus),
       })),
-      ...(updatesCard?.rows ?? []).map((r) => ({
+      ...[...(updatesCard?.rows ?? []), ...quickAskCard.rows, ...trayCard.rows].map((r) => ({
         id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
         route: 'settings', run: go('general', r.focus),
       })),

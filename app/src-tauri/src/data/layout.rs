@@ -12,6 +12,7 @@
 //! | trash | `trash/<24 hex>/entry.json`, `.../chat.json`, `.../uploads/<upload file>` |
 //! | knowledge | `knowledge/<24 hex>/collection.json`, `.../<24 hex>.json`, `.../*.damaged-*.json` |
 //! | workflows | `workflows/picks.json`, `workflows/<24 hex>/workflow.json`, `.../run-*.json`, `.../*.damaged-*.json` |
+//! | memory | `memory/about.json`, `memory/project-<24 hex>.json`, `memory/*.damaged-*.json` |
 //! | manifest | `observatory-data.json` |
 //!
 //! Everything else is left out on purpose: logs, exports, the lock file, temporary files,
@@ -42,6 +43,8 @@ pub enum Store {
     Knowledge,
     /// S17: workflows and their last runs.
     Workflows,
+    /// H7: notes about each project and about me.
+    Memory,
     Manifest,
 }
 
@@ -55,6 +58,7 @@ impl Store {
             Self::Trash => "trash",
             Self::Knowledge => "knowledge",
             Self::Workflows => "workflows",
+            Self::Memory => "memory",
             Self::Manifest => "manifest",
         }
     }
@@ -65,13 +69,14 @@ const MAX_PATH: usize = 400;
 const UPLOAD_EXTS: [&str; 5] = ["json", "pdf", "png", "jpg", "txt"];
 
 /// Folders at the top of the data folder that hold state.
-pub const STATE_FOLDERS: [&str; 6] = [
+pub const STATE_FOLDERS: [&str; 7] = [
     "chats",
     "uploads",
     "skills",
     "trash",
     "knowledge",
     "workflows",
+    "memory",
 ];
 
 /// Why one part of a path is not a plain file name, if it is not.
@@ -163,6 +168,7 @@ pub fn check_rel_path(rel: &str) -> Result<Store, String> {
         {
             Ok(Store::Workflows)
         }
+        ["memory", name] if crate::memory::store::is_store_file(name) => Ok(Store::Memory),
         ["observatory-data.json"] => Ok(Store::Manifest),
         _ => not_state(),
     }
@@ -333,6 +339,12 @@ mod tests {
                 format!("workflows/{ID}/workflow.damaged-2026-12-24T10-00-00-000Z.json"),
                 Store::Workflows,
             ),
+            ("memory/about.json".to_owned(), Store::Memory),
+            (format!("memory/project-{ID}.json"), Store::Memory),
+            (
+                "memory/about.damaged-2026-12-24T10-00-00-000Z.json".to_owned(),
+                Store::Memory,
+            ),
             ("observatory-data.json".to_owned(), Store::Manifest),
         ] {
             assert_eq!(check_rel_path(&ok), Ok(store), "{ok}");
@@ -370,6 +382,10 @@ mod tests {
             "uploads/0123456789abcdef01234567.exe",
             "trash/zz/chat.json",
             "knowledge/collection.json",
+            "memory/notes.json",
+            "memory/project-zz.json",
+            "memory/about.md",
+            "memory/x/about.json",
             "knowledge/zz/collection.json",
             "knowledge/0123456789abcdef01234567/notes.pdf",
             "knowledge/0123456789abcdef01234567/x/collection.json",

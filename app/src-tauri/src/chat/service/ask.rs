@@ -46,16 +46,18 @@ fn scope_json(scope: &AskScope) -> Value {
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none() && scope.folders.len() == 1,
-        "canChat": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none(),
+        "canAlways": scope.remote_origin.is_none() && !change && !command && !scope.once_only() && scope.folders.len() == 1,
+        "canChat": scope.remote_origin.is_none() && !change && !command && !scope.once_only(),
         // H2: "Allow changes for this reply" only under "Ask once per task".
         "canTrustProject": command && scope.rule == "trustProject",
         "canTask": change && scope.rule == "askOnce",
-        "kind": if scope.plugin.is_some() { "plugin" } else if change { "change" } else if command { "command" } else { "lookup" },
+        "kind": if scope.memory.is_some() { "memory" } else if scope.plugin.is_some() { "plugin" } else if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
         "remoteOrigin": scope.remote_origin,
         // D20: which plug-in would run it, and the plug-in whose result came before this step.
         "plugin": scope.plugin,
+        // H7: the note the model proposes, exactly as it would be saved.
+        "memory": scope.memory,
         "outside": scope.outside.as_ref().map(|o| &o.name),
         "outsideHow": scope.outside.as_ref().map(|o| o.how.id()),
         "changedSince": scope.changed_since.map(crate::permissions::mode::RemoteChange::id),
@@ -146,6 +148,16 @@ pub struct AskScope {
     pub plugin: Option<Value>,
     /// D20: the plug-in whose result this reply has already read, when that is why it asks.
     pub outside: Option<crate::permissions::engine::Outside>,
+    /// H7: the proposed note this card is about: its text, whose memory it is for, and what was
+    /// read before it.
+    pub memory: Option<Value>,
+}
+
+impl AskScope {
+    /// D20 and H7: a plug-in's call and a proposed note are allowed one at a time.
+    fn once_only(&self) -> bool {
+        self.plugin.is_some() || self.memory.is_some()
+    }
 }
 
 /// One lookup waiting for an answer.
@@ -321,8 +333,9 @@ impl ChatService {
         let change = scope.capability == "write";
         match answer {
             // D20: a plug-in call is allowed once. Not asking is a setting, confirmed natively.
+            // H7: every proposed note is approved by itself.
             Answer::Chat | Answer::Always | Answer::Task | Answer::TrustProject
-                if scope.plugin.is_some() =>
+                if scope.once_only() =>
             {
                 return Err("Choose Allow once or Deny for this request.".to_owned());
             }

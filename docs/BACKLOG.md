@@ -34,7 +34,7 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 Engine picks per area (models, images, voice, documents, search, browser) are in
 `docs/architecture/2026-12-11-engine-choices.md`. Each stage re-checks its pick when it starts.
 
-- **Monitor in the tray:** a "keeps running" mode after the window closes (after 0.2.0; the strip and pop-out shipped in S10).
+- **Monitor in the tray:** the "keep running" mode is built (S18a, 2026-12-24) and its menu has a line on what is loaded. Still open: live readings in the tray, starting with Windows, and a quick ask shortcut on Wayland through the desktop portal.
 - **Mermaid diagrams:** deferred (12.4.1 is about 131 MB unpacked). Revisit for a lighter
   option or a lazy, sandboxed load.
 - **Web search (D18) and MCP (D20):** open questions in `docs/review/2026-12-09/decisions.md`;

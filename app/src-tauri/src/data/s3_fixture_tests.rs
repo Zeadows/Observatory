@@ -122,6 +122,10 @@ pub fn data_folder(root: &Path) -> AppPaths {
     );
     write(&d.join("workflow-reviews.json"), "{}");
     write(
+        &d.join("memory/about.json"),
+        "{\"format\":\"observatory-memory\",\"version\":1,\"updatedAt\":\"2026-12-01T00:00:00.000Z\",\"memories\":[]}",
+    );
+    write(
         &d.join("observatory-data.json"),
         "{\"format\":\"observatory-data\",\"stores\":{\"chats\":1,\"settings\":1,\"uploads\":1,\"skills\":1,\"trash\":1}}",
     );

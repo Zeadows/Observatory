@@ -25,7 +25,7 @@ change (see `docs/RELEASING.md`).
 
 ## Rust crates compiled into the app
 
-329 crates. Five are MPL-2.0 and used unmodified; their source is available from
+337 crates. Five are MPL-2.0 and used unmodified; their source is available from
 crates.io at the versions listed.
 
 | Crate | Version | Licence | Source |
@@ -133,6 +133,7 @@ crates.io at the versions listed.
 | gdkwayland-sys | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gdkx11 | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gdkx11-sys | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
+| gethostname | 1.1.0 | Apache-2.0 | https://codeberg.org/swsnr/gethostname.rs.git |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | 0.4.3 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | gio | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
@@ -141,6 +142,7 @@ crates.io at the versions listed.
 | glib-macros | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | glib-sys | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | glob | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/glob |
+| global-hotkey | 0.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/global-hotkey |
 | gobject-sys | 0.22.9 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | gtk | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gtk-sys | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
@@ -184,6 +186,7 @@ crates.io at the versions listed.
 | jiff-core | 1.1.0 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | json-patch | 5.0.0 | MIT/Apache-2.0 | https://github.com/idubrov/json-patch |
 | jsonptr | 0.8.2 | MIT OR Apache-2.0 | https://github.com/chanced/jsonptr |
+| keyboard-types | 0.7.0 | MIT OR Apache-2.0 | https://github.com/pyfisch/keyboard-types |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types |
 | landlock | 0.4.8 | MIT OR Apache-2.0 | https://github.com/landlock-lsm/rust-landlock |
 | libappindicator | 0.10.0 | Apache-2.0 OR MIT | https://crates.io/crates/libappindicator/0.10.0 |
@@ -292,6 +295,7 @@ crates.io at the versions listed.
 | tauri-macros | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-plugin-fs | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
+| tauri-plugin-global-shortcut | 2.4.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-plugin-single-instance | 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-plugin-updater | 2.10.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-runtime | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
@@ -326,6 +330,7 @@ crates.io at the versions listed.
 | typeid | 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
+| unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation |
 | url | 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | urlpattern | 0.6.0 | MIT | https://github.com/denoland/rust-urlpattern |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter |
@@ -342,6 +347,9 @@ crates.io at the versions listed.
 | wry | 0.58.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/wry |
 | x11 | 2.21.0 | MIT | https://github.com/AltF02/x11-rs.git |
 | x11-dl | 2.21.0 | MIT | https://github.com/AltF02/x11-rs.git |
+| x11rb | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb |
+| x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb |
+| xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | https://github.com/notgull/xkeysym |
 | yoke | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zbus | 5.19.0 | MIT | https://github.com/z-galaxy/zbus/ |

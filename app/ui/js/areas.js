@@ -22,7 +22,7 @@ export const AREAS = [
   },
   {
     id: 'library', title: 'Library', status: 'implemented', phase: 4,
-    summary: 'Manage reusable skills and plug-ins, with space for knowledge and characters.',
+    summary: 'Manage reusable skills, plug-ins, knowledge and memory, with space for characters.',
     icon: ['M5 4h4v16H5zM10 4h4v16h-4zM15 5l3.5-1 3 15.5-3.5 1z'],
   },
   {

@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-24 (S17 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (quick ask, the tray and project memory merged; Workflows part 1 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -40,6 +40,23 @@ IDs (F1…F22) used below.
   - Left out on purpose: the coding agent as a box, PDFs in File and Folder, pinch on a touch screen.
     Part 2 is images (stable-diffusion.cpp) and the MIT templates.
 
+- **S18a quick ask and the tray are merged to main (2026-12-24, reviewed once, CI green on Windows and Linux; built on branch `t3/quick-ask-tray`, main with the MCP
+  plug-ins merged in).** Design, Linux findings and the manual checklist:
+  `docs/architecture/2026-12-24-quick-ask-and-tray.md`; commands: the contract doc, "Stage S18a".
+  - Rust: `quick_ask/` (`shortcut` rules, `mod` keeps the setting and the registration in step,
+    `system` the plugin, `window` the box), `tray/` (`mod` decisions, `bridge` the icon),
+    `chat/service/quick.rs` (the daily chat), `switch::Plan::QuickAsk` (starts fresh). Page:
+    `quick.html`, `quickmain.js`, `quickask.js`, `quicktray.js`, `settings/quickaskcard.js`,
+    `settings/traycard.js`. Tests: `quick_ask/tests.rs`, `tray/tests.rs`,
+    `chat/service/quick_tests.rs`, `app/ui/tests/quickask.test.js`.
+  - Unverified: everything that needs a desktop. No real shortcut was registered, no tray icon or box
+    was shown, and focus, "always on top" and a full-screen game were not tried. The Linux code was
+    only type-checked. The box, cards and dialog were seen in a headless browser with the mock bridge.
+  - Don't add `tray-icon` to the app's own `tauri` dependency: the AppImage would then carry
+    GPL-3.0-only libraries (`crates/observatory-tray-icon/Cargo.toml`). The first Linux build should
+    confirm that the AppImage holds no `libayatana-*`.
+  - Left for later: background jobs (`tray::entries`), "Look at this", starting with Windows, the
+    Wayland shortcut portal.
 - **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
   server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
   the full list of what works and doesn't:
@@ -58,6 +75,23 @@ IDs (F1…F22) used below.
     tool calls, the thinking switch, the cached-token row and a request that is too long. Then
     KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
   - Not built: API keys, more than one saved server, and the later options in the design note.
+- **H7 project memory is merged to main** (2026-12-24, reviewed once with a security focus, CI green on Windows and Linux; built on `t3/project-memory`). A quick ask never gets notes.
+  An independent review found 14 things: 11 are fixed, 2 are known limits in the design note, and
+  1 (missing tests) is filled in. The fixes have not been reviewed again.
+  Design: `docs/architecture/2026-12-24-project-memory.md`; commands and record fields: the contract
+  doc, "Stage H7". Rust: `app/src-tauri/src/memory/` (`store`, `select`, `text`, `settings`,
+  `service`, `bridge`), `chat/service/memory.rs` (notes in a reply, the `remember` tool), the
+  verdict in `permissions/engine.rs`. Page: `settings/memorytab.js`, `settings/noteform.js`,
+  `chat/memorycard.js`, `chat/memoryused.js`, `chat/memoryfmt.js`. Tests: `memory/tests.rs`,
+  `chat/service/memory_tests.rs`, `permissions/memory_tests.rs`, one in `permissions/plugin_tests.rs`
+  (needs the fake plug-in server built), `app/ui/tests/memory.test.js`.
+  - Not verified: the real window (the Library page, the draft form, the card, narrow widths, large
+    text, a screen reader), the system file dialogs, a real embedding or chat model, Linux. Whether
+    small models propose useful notes, and whether 600 tokens is the right budget, is unmeasured.
+  - Worth knowing: a proposal always asks, so nothing in the engine may answer `memoryProposal`
+    before the card; a new kind of thing the model can read must be added to `read_by_steps` or
+    `read_with_question`, or the card will not name it.
+  - Not built on purpose: `OBSERVATORY.md`, automatic summaries, notes for a model on another computer.
 - **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
   contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,

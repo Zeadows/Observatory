@@ -1,0 +1,16 @@
+[package]
+name = "observatory-tray-icon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Switches on Tauri's tray icon for the app, without the Linux packages carrying the desktop's indicator library."
+
+# Has no code. When tauri-cli sees `tray-icon` in the app's own manifest it wants the indicator
+# library's development package and copies the library, with what it needs, into the AppImage. Two of
+# those (libayatana-indicator, ayatana-ido) are GPL-3.0-only. Here the feature reaches the app through
+# cargo's feature unification, and the app looks for the library on the system
+# (app/src-tauri/src/tray/bridge.rs). The version must be the app's.
+[dependencies]
+tauri = { version = "=2.13.0", features = ["tray-icon"] }

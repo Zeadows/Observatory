@@ -2111,10 +2111,10 @@ only when changed. Ollama's request body is unchanged.
 | Command | Arguments | Returns | Errors |
 |---|---|---|---|
 | `close_guard_set` | `{ unsaved }` | nothing; also answers a held close | — |
-| `close_guard_close` | — | nothing; closes the main window | the window could not be closed |
+| `close_guard_close` | `{ quit?: boolean }` | nothing; closes the main window. `quit: true` (S18a) ends Observatory even when closing would hide the window in the tray | the window could not be closed |
 
 While `unsaved` is true, a close of the main window is held back and the main window gets the
-`close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
+`close-asked` event (`{ quit: true }` when Quit was chosen, else no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
 
 ## Stage D20: plug-ins, local MCP servers (added 2026-12-24)
@@ -2313,3 +2313,83 @@ requests`); `paused`; `ask` (`ask` or `null`); `done` (`outcome, error, ms`).
 | settings | none new: `interface.labWorkflows` (S14) shows or hides the page, its route and its palette entries |
 | `usage_get`, backups, manifest | `folders.workflows`; the store `workflows`, with run files and `picks.json`. `workflow-reviews.json` is not backed up |
 | exit | a run is stopped with the replies; Game mode holds it before its next request |
+
+## Stage S18a: quick ask and the tray (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-quick-ask-and-tray.md`.
+
+Granted to the quick ask box only (window `quick`, `capabilities/quick-ask.json`):
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `quick_ask_state` | — | `{ models: [{ name, label }], model: name \| null, error: string \| null, gameMode: { status, serverKept } }`; models on this PC only | settings can't be read |
+| `quick_ask_send` | `{ content, model, day: "YYYY-MM-DD", followUp: chatId \| null, onEvent }` | the `start` event; the rest comes through `onEvent` as for `chat_send` | a model on another computer, the chat of a follow-up is gone, a reply is still being written there, and those of `chat_send` |
+| `quick_ask_stop` | `{ chatId }` | whether a reply was stopped | not a Quick asks chat, or it is gone |
+| `quick_ask_hide` | — | nothing; a running reply goes on | — |
+| `quick_ask_fit` | `{ height }` | nothing; CSS pixels, kept within the screen | — |
+| `quick_ask_open_chat` | `{ chatId }` | nothing; hides the box and opens the chat in the main window | chat not found |
+
+Granted to the main window only:
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `quick_ask_settings` | — | `Quick` | settings can't be read |
+| `quick_ask_set` | `{ on }` | `Quick`. `on: true` again retries a refused shortcut | not saved |
+| `quick_ask_shortcut` | `{ shortcut }` | `Quick`. `""`: no shortcut. An error leaves the old one in place | not allowed, or held by another program |
+| `quick_ask_open` | — | nothing; opens the box | quick ask is off |
+| `tray_status` | — | `Tray` | — |
+| `tray_set` | `{ on }` | `Tray`. `on: true` again retries a missing icon | not saved |
+| `tray_first_close` | `{ answer: "hide" \| "quit" \| "stay" }` | nothing | another answer |
+| `app_quit` | — | nothing; unsaved text is asked about first | — |
+
+- `Quick`: `{ on, shortcut, defaultShortcut, registered, problem, unsupported, note }`. `problem`: why
+  the saved shortcut isn't registered. `unsupported`: why none can be here (Wayland). `note`: a warning
+  about the combination.
+- `Tray`: `{ keepRunning, shown, problem }`.
+
+| Event | To | Payload |
+|---|---|---|
+| `quick-ask-shown` | the box | none; it was opened |
+| `quick-ask-chat` | main | `{ chatId }`; a quick ask was saved there |
+| `quick-ask-open-chat` | main | `{ chatId }` |
+| `tray-explain` | main | none; answer with `tray_first_close` |
+| `settings-changed` | main | none; a setting changed in the tray menu |
+
+| Existing | S18a additions |
+|---|---|
+| settings | `quickAsk: { on, shortcut, chat: { day, id } }`, `tray: { keepRunning, told }`; absent means off. Only the commands above change them. |
+| chat file | `quickAsk: "YYYY-MM-DD"` on a day's Quick asks chat. |
+| user message | `quickAsk: true` on a question that starts fresh. Requests to a model on this PC leave out what came before the last such question. |
+| `message.request` | `historyChoice: { choice: "quick", …, withheld }` when messages were left out for that reason. |
+
+## Stage H7: project memory (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-project-memory.md`. Errors are plain sentences.
+A scope id is `about` or 24 hex digits, made from the folder as project trust compares it (only
+the file is called `project-<id>.json`).
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `memory_list` | — | `{ scopes: Scope[], damaged, maxNotes, maxTitle, maxBody }` | the folder can't be read |
+| `memory_targets` | `{ chatId?: string }` | `[{ id, name, folder }]`: where a note from this chat can go | chat not found |
+| `memory_save` | `{ note: { scope, id?, title, body, pinned?, chatId?, messageId? } }`. Without `id`, a new note. `chatId` and `messageId` name the reply it was made from | the note | empty or too long text, a hidden character, holds a secret, 200 notes in the scope, damaged or newer file |
+| `memory_pin` | `{ scope, id, pinned }` | nothing | no such note |
+| `memory_delete` | `{ scope, id }` | nothing | no such note |
+| `memory_forget` | `{ scope?: string }`; without one, every scope | how many notes were deleted | — |
+| `memory_export` | `{ scope }` | `{ path, folder, name }` or `{ cancelled: true }`. The system dialog runs in Rust | nothing to export |
+| `memory_import` | `{ scope, confirm?: string }`. Without `confirm` it opens the file dialog and saves nothing | `{ id, file, notes: [{ title, body, flagged, double } \| { title, reason }] }` or `{ cancelled: true }` | not a readable file |
+| | with `confirm`, the `id` of the notes shown last | `{ added, double, refused: [{ title, reason }] }`; none is pinned | that import is no longer waiting |
+
+- `Scope`: `{ id, kind, name, folder, state: "ok" | "newer" | "unread", reason?, current, memories }`.
+- A note: `{ id, title, body, pinned, pinnedAt?, flagged, createdAt, updatedAt, lastUsedAt?, usedIn:
+  [{ id, title | null, at }], source: { kind: "you" | "reply" | "proposal" | "import", chatId?,
+  messageId?, chat?, after?, file?, open? } }`. `after` lists what the model had read before it
+  proposed the note. `open` says whether the chat still exists.
+
+| Existing | H7 additions |
+|---|---|
+| `chat_estimate` | `parts.memory` (characters, the most the notes may take), only when a scope is on and the chat can use it. |
+| `message.request` | `memory: { scopes: [{ id, name }], budget, memories: [{ scope, scopeName, id, title, text, pinned, keywordMatch, embeddingMatch }], message?, sentChars?, note?, quiet }`, absent when off. `message` is the user-role message as sent, right after the newest question and before knowledge passages. `budget` is in characters. `workspaceContextSent: true` stands beside it in a record cut down to its summary, when workspace context was sent. `quiet` means the chat need not show a line for it. A round's `tokenBreakdown` has `memory` when notes went with it. |
+| a lookup, `ask` event | the `remember` tool. The card's `scope` is `{ kind: "memory", memory: { scope, scopeName, folder, title, body, flagged, readInReply, readEarlier, copiedFrom } }`; the only answers are once and deny. The lookup's `memory` is the same with `saved` and `id`. Rules: `memoryProposal`, `memoryOff`, `memoryRemote`, `memoryRefused`. |
+| settings | `memory: { about, project, propose, answerTokens }`, defaults off, off, off and 600 (100 to 4000); `null` puts the defaults back. |
+| `usage_get`, backups, manifest | `folders.memory`; `counts.memory` and the store `memory`; store version `memory: 1`. |

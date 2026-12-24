@@ -98,6 +98,8 @@ pub struct AppPaths {
     pub workflows: PathBuf,
     /// S17: what I agreed each workflow may do. Not state: a restored workflow asks again.
     pub workflow_reviews: PathBuf,
+    /// H7: notes about each project and about me (`memory/store.rs`).
+    pub memory: PathBuf,
 }
 
 impl AppPaths {
@@ -128,6 +130,7 @@ impl AppPaths {
             knowledge: data.join("knowledge"),
             workflows: data.join("workflows"),
             workflow_reviews: data.join("workflow-reviews.json"),
+            memory: data.join("memory"),
             data,
         }
     }
@@ -188,6 +191,7 @@ mod tests {
             &p.knowledge,
             &p.workflows,
             &p.workflow_reviews,
+            &p.memory,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
@@ -236,6 +240,7 @@ mod tests {
             "\"knowledge\"",
             "\"workflows\"",
             "\"workflow-reviews.json\"",
+            "\"memory\"",
         ];
         let folders = [
             "chats",

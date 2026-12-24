@@ -33,7 +33,7 @@ export function askState(lookup) {
       state.locked = true;
       // "Always" waits for the confirmation window; the countdown keeps running meanwhile.
       state.note = scope === 'always' ? 'Waiting for your confirmation…' : '';
-      state.status = scope === 'always' ? null : answeredText(scope);
+      state.status = scope === 'always' ? null : answeredText(scope, askKind(lookup));
       changed();
       send({
         lookupId: lookup.id,
@@ -42,13 +42,13 @@ export function askState(lookup) {
         /** Called when the core said nothing was waiting any more. */
         stale: () => {
           state.note = '';
-          state.status = `This ${askKind(lookup)} is no longer waiting.`;
+          state.status = `This ${askKind(lookup) === 'memory' ? 'note' : askKind(lookup)} is no longer waiting.`;
           changed();
         },
         /** Called once the core took the answer. */
         done: () => {
           state.note = '';
-          state.status = answeredText(scope);
+          state.status = answeredText(scope, askKind(lookup));
           changed();
         },
         failed: (text) => {

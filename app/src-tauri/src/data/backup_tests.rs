@@ -82,6 +82,7 @@ fn a_backup_holds_exactly_the_state_byte_for_byte_and_verifies() {
         format!("knowledge/{0}/{0}.json", fx::COLLECTION),
         format!("workflows/{}/workflow.json", fx::WORKFLOW),
         "workflows/picks.json".to_owned(),
+        "memory/about.json".to_owned(),
         "observatory-data.json".to_owned(),
     ] {
         assert!(inside.contains_key(&rel), "{rel} is in the backup");
@@ -116,9 +117,10 @@ fn a_backup_holds_exactly_the_state_byte_for_byte_and_verifies() {
             m.counts.skills,
             m.counts.trash,
             m.counts.knowledge,
-            m.counts.workflows
+            m.counts.workflows,
+            m.counts.memory
         ),
-        (2, 2, 1, 1, 1, 1)
+        (2, 2, 1, 1, 1, 1, 1)
     );
     for name in [
         "logs",

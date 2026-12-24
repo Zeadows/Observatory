@@ -201,7 +201,8 @@ fn is_skipped(m: &Message, h: &HistoryMessage) -> bool {
 
 /// Review step 1: left out because it was written for another machine.
 fn is_withheld(h: &HistoryMessage) -> bool {
-    h.role == crate::chat::service::switch::WITHHELD
+    use crate::chat::service::switch::{WITHHELD, WITHHELD_QUICK};
+    h.role == WITHHELD || h.role == WITHHELD_QUICK
 }
 
 /// Marks the first `count` messages of a rebuilt history as left out, as the reply did.
@@ -210,8 +211,13 @@ pub fn mark_withheld(history: &mut [HistoryMessage], record: &Value) {
         .pointer("/historyChoice/withheld")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
+    use crate::chat::service::switch::{QUICK_CHOICE, WITHHELD, WITHHELD_QUICK};
+    let quick = record
+        .pointer("/historyChoice/choice")
+        .and_then(Value::as_str)
+        == Some(QUICK_CHOICE);
     for h in history.iter_mut().take(count) {
-        h.role = crate::chat::service::switch::WITHHELD.to_owned();
+        h.role = if quick { WITHHELD_QUICK } else { WITHHELD }.to_owned();
         h.content.clear();
         h.images.clear();
     }
@@ -317,9 +323,11 @@ pub fn describe_messages(
             if is_withheld(h) {
                 o.insert(
                     "skipped".into(),
-                    Value::from(
-                        "it was for another computer, and you chose to start fresh on this one",
-                    ),
+                    Value::from(if h.role == crate::chat::service::switch::WITHHELD_QUICK {
+                        "it came before a quick ask, and each quick ask starts fresh"
+                    } else {
+                        "it was for another computer, and you chose to start fresh on this one"
+                    }),
                 );
                 return Value::Object(o);
             }
@@ -489,6 +497,9 @@ pub struct RequestRecord {
     /// S16: the collections searched, the passages chosen and the message that carried them.
     /// `None` when knowledge is off, so those records are unchanged.
     pub knowledge: Option<Value>,
+    /// H7: the notes from memory that were sent and the message that carried them. `None` when
+    /// memory is off, so those records are unchanged.
+    pub memory: Option<Value>,
     /// Every message before the reply, described (`messages[i]` is the chat's i-th message).
     pub messages: Vec<Value>,
     /// The compact reference stored instead of `messages` (see the module docs). `None`
@@ -539,6 +550,9 @@ impl RequestRecord {
         }
         if let Some(knowledge) = &self.knowledge {
             v["knowledge"] = knowledge.clone();
+        }
+        if let Some(memory) = &self.memory {
+            v["memory"] = memory.clone();
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
@@ -795,6 +809,7 @@ pub fn bounded(mut v: Value) -> Value {
             "commands",
             "agent",
             "knowledge",
+            "memory",
         ];
         let mut small = Map::new();
         for k in keep {
@@ -816,6 +831,10 @@ pub fn bounded(mut v: Value) -> Value {
                 })
                 .collect();
             small.insert("agentSteps".into(), json!(steps));
+        }
+        // The context itself is dropped, not that files from the workspace were read.
+        if v.pointer("/workspaceContext/message").is_some() {
+            small.insert("workspaceContextSent".into(), Value::Bool(true));
         }
         // A record for this PC keeps how far it got per round only: the summary keeps the
         // furthest one, so it doesn't read like an older record that never said.

@@ -15,8 +15,7 @@ import { createLoadedSource } from './pages/loadedsource.js';
 import { createMonitorStrip } from './monitorstrip.js';
 import { createMonitorWindow } from './monitorwindow.js';
 import { createSpeedTracker } from './genspeed.js';
-import { applyCachedTheme, setThemeAttribute } from './settings/store.js';
-import { applyCachedInterface } from './settings/interface.js';
+import { followMainLook } from './look.js';
 import { startAnnouncer, announce } from './announce.js';
 import { toggle } from './settings/ui.js';
 import { plainError, failedTo } from './errorfmt.js';
@@ -42,17 +41,8 @@ function showError(message) {
 /** Starts the pop-out Monitor. `tauri` is window.__TAURI__. */
 export async function startMonitorWindow(tauri) {
   document.documentElement.dataset.view = VIEW;
-  applyCachedTheme();
-  applyCachedInterface();
+  followMainLook();
   startAnnouncer();
-  // The theme follows the main window's choice when it changes there (same storage).
-  window.addEventListener('storage', (e) => {
-    if (e.key === 'observatory.theme') {
-      setThemeAttribute(e.newValue); // S12b: the presets too
-    } else if (e.key === 'observatory.interface') {
-      applyCachedInterface();
-    }
-  });
   if (!tauri?.core) {
     showError('Observatory core is not connected. Open this window from Observatory.');
     return;

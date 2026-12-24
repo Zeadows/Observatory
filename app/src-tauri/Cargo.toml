@@ -12,6 +12,9 @@ observatory-core = { path = "../../crates/observatory-core" }
 observatory-ollama = { path = "../../crates/observatory-ollama" }
 observatory-chats = { path = "../../crates/observatory-chats" }
 tauri = { version = "=2.13.0", features = [] }
+# S18a: turns on `tauri/tray-icon` for "Keep running in the tray" (tray-icon and muda were already
+# in Cargo.lock). Don't add the feature above: that crate's Cargo.toml says what it would ship.
+observatory-tray-icon = { path = "../../crates/observatory-tray-icon" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
@@ -37,6 +40,10 @@ regex = "=1.13.2"
 # updates are the NSIS installer itself) and Windows' own TLS (schannel, through native-tls)
 # instead of rustls and ring.
 tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls"] }
+# S18a (Apache-2.0 OR MIT): Tauri's official global-shortcut plugin, for the Quick ask shortcut.
+# Added to the running app only once Quick ask is on, and called from Rust only (the webview gets
+# no `global-shortcut:*` permission).
+tauri-plugin-global-shortcut = "=2.4.1"
 # S13 reuses the exact HTTP client already locked and shipped by the updater.
 reqwest = { version = "=0.13.5", default-features = false }
 

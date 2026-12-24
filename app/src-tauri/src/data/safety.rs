@@ -36,6 +36,7 @@ pub struct Stores {
     pub trash: Arc<Trash>,
     pub knowledge: Arc<crate::knowledge::KnowledgeService>,
     pub workflows: Arc<crate::workflows::store::WorkflowStore>,
+    pub memory: Arc<crate::memory::MemoryService>,
 }
 
 /// Copies each file under its store's lock.
@@ -66,6 +67,7 @@ impl StoreLocks for LiveLocks<'_> {
             Store::Skills => s.skills.with_lock(copy),
             Store::Knowledge => s.knowledge.store().with_lock(copy),
             Store::Workflows => s.workflows.with_lock(copy),
+            Store::Memory => s.memory.store().with_lock(copy),
             // The trash is held for the whole backup; the manifest is written only at start-up.
             Store::Trash | Store::Manifest => copy(),
         }

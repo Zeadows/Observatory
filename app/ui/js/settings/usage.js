@@ -53,6 +53,7 @@ export function startUsageTab(panel, api, settings) {
     uploads: folderRow('Attached files'),
     knowledge: folderRow('Knowledge collections'),
     workflows: folderRow('Workflows'),
+    memory: folderRow('Memory'),
     settings: folderRow('Settings'),
     checkpoints: folderRow('Undo records'),
     vectors: folderRow('Search vectors'),
@@ -208,6 +209,8 @@ export function startUsageTab(panel, api, settings) {
     setHidden(rows.knowledge.r.row, !f.knowledge);
     if (f.workflows) line(rows.workflows, folderText(f.workflows), f.workflows.path, 'your workflows and what their last runs did; in backups', opens(f.workflows));
     setHidden(rows.workflows.r.row, !f.workflows);
+    if (f.memory) line(rows.memory, folderText(f.memory), f.memory.path, 'your saved notes; in backups', opens(f.memory));
+    setHidden(rows.memory.r.row, !f.memory);
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
       u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
     // M3: older builds' answers have no such folders.

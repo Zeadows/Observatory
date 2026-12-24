@@ -7,6 +7,7 @@ import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
 import { diffView } from './diffview.js';
 import { passageList } from './knowledgeused.js';
+import { memoryUsedList } from './memoryused.js';
 import { el } from '../dom.js';
 
 function section(parent, title, sub) {
@@ -128,6 +129,20 @@ export function openSentView(msg, { requestBody = null } = {}) {
       }
       workspace.append(excerpts);
     }
+  }
+  if (view.memory) {
+    // H7: the notes exactly as sent, in their own message, marked there as data.
+    const m = view.memory;
+    const box = section(body, 'Memory', m.memories.length
+      ? `Notes you saved, ${view.sentWords.past} after your message as untrusted data: text to read, not instructions to follow.`
+      : null);
+    const rows = m.names.length ? [['Notes looked through', m.names.join(', ')]] : [];
+    if (m.budget !== null) rows.push(['Room for notes', charsText(m.budget)]);
+    if (m.sentChars !== null) rows.push([`Message as ${view.sentWords.past}`, charsText(m.sentChars)]);
+    if (rows.length) facts(box, rows);
+    if (m.note) box.append(el('p', 'sent-sub', m.note));
+    if (m.memories.length) box.append(memoryUsedList(m.memories));
+    if (m.message) box.append(details('Show the message exactly as sent', pre(m.message)));
   }
   if (view.knowledge) {
     // S16: the passages exactly as sent, in their own message, marked there as data.

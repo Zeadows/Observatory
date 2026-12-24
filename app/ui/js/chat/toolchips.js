@@ -13,6 +13,7 @@ import {
 } from './toolfmt.js';
 import { isPluginTool, pluginResultText, PLUGIN_ACCESS, UNVERIFIED } from './pluginfmt.js';
 import { askCard } from './askcard.js';
+import { proposalBody } from './memorycard.js';
 import { commandLine, commandStep } from './commandsteps.js';
 import {
   changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
@@ -42,7 +43,7 @@ export const TOOL_ICONS = {
 
 const LOOKUP_ICON = {
   list_folder: 'folder', read_file: 'file', search_text: 'search', find_files: 'search',
-  write_file: 'pencil', edit_file: 'pencil', create_folder: 'folder', move: 'pencil', delete: 'trash',
+  write_file: 'pencil', edit_file: 'pencil', create_folder: 'folder', move: 'pencil', delete: 'trash', remember: 'book',
 };
 
 export function toolIcon(name, size = 'sm') {
@@ -177,6 +178,16 @@ function pluginFacts(plugin) {
 export function lookupDialog(l) {
   if (l?.change) {
     changeDialog(l);
+    return;
+  }
+  if (l?.tool === 'remember') {
+    // H7: the note with what was read before it, then the answer the model got.
+    const { dlg, body, close } = previewShell(lookupTitle(l), l.summary);
+    if (l.memory) body.append(...proposalBody(l.memory, { asked: false }));
+    body.append(el('p', 'preview-note', 'The model was told:'), textBlock(l.output || ''));
+    if (l.ok) body.append(el('p', 'preview-note', 'Edit or delete it in Library › Memory.'));
+    dlg.showModal();
+    close.focus();
     return;
   }
   const { dlg, body, close } = previewShell(lookupTitle(l), `Asked for: ${argsText(l.args)}`);

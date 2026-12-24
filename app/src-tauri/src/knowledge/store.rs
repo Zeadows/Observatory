@@ -22,7 +22,7 @@ const PASSAGES_FORMAT: &str = "observatory-knowledge-passages";
 pub const VERSION: u64 = 1;
 pub const COLLECTION_FILE: &str = "collection.json";
 /// In the name of a file that could not be read and was moved aside.
-const DAMAGED: &str = ".damaged-";
+pub(crate) const DAMAGED: &str = ".damaged-";
 const DELETING: &str = "deleting-";
 /// The biggest file read back (a big document with vectors is some tens of MiB).
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -240,7 +240,8 @@ pub struct KnowledgeStore {
     pending: Mutex<HashSet<String>>,
 }
 
-enum Problem {
+/// Why a file of a store could not be used (project memory reads its files the same way).
+pub(crate) enum Problem {
     Missing,
     /// It could not be read just now (locked, no permission): nothing is moved.
     Io(io::Error),
@@ -252,8 +253,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Reads one JSON file of ours, checking its format name and version.
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, format: &str) -> Result<T, Problem> {
+/// Reads one JSON file of ours, checking its format name and that its version is at most
+/// `newest`, which each store counts for itself.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    format: &str,
+    newest: u64,
+) -> Result<T, Problem> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             Problem::Missing
@@ -270,14 +276,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, format: &str) -> Resul
         return Err(Problem::Damaged);
     }
     match value["version"].as_u64() {
-        Some(v) if v > VERSION => Err(Problem::Newer(value)),
+        Some(v) if v > newest => Err(Problem::Newer(value)),
         Some(_) => serde_json::from_value(value).map_err(|_| Problem::Damaged),
         None => Err(Problem::Damaged),
     }
 }
 
 /// Renames a file that can't be read, keeping its bytes.
-fn set_aside(path: &Path) -> Result<(), String> {
+pub(crate) fn set_aside(path: &Path) -> Result<(), String> {
     let stem = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -403,7 +409,7 @@ impl KnowledgeStore {
             })
         };
         let read: Result<Collection, Problem> =
-            read_json(&folder.join(COLLECTION_FILE), COLLECTION_FORMAT);
+            read_json(&folder.join(COLLECTION_FILE), COLLECTION_FORMAT, VERSION);
         match read {
             Ok(mut c) => {
                 id.clone_into(&mut c.id);
@@ -662,7 +668,7 @@ impl KnowledgeStore {
             Err(e) => lost(&format!("Its saved passages could not be read. {e}")),
         };
         let stored: StoredPassages =
-            read_json(&path, PASSAGES_FORMAT).map_err(|problem| match problem {
+            read_json(&path, PASSAGES_FORMAT, VERSION).map_err(|problem| match problem {
                 Problem::Missing => lost("Its saved passages are missing. Index it again."),
                 Problem::Newer(_) => Unread {
                     reason: "Its saved passages are from a newer version of Observatory."

@@ -79,7 +79,7 @@ impl ChatState {
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// Removes temporary files that interrupted saves left in the data folder (settings), the
-/// chats, uploads, exports, knowledge, workflows and skills folders (skills: two levels down, never through a
+/// chats, uploads, exports, knowledge, workflows, memory and skills folders (skills: two levels down, never through a
 /// link), and moves upload data files that never got their
 /// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
 pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<String> {
@@ -132,6 +132,12 @@ pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<St
     if workflows > 0 {
         notes.push(format!(
             "start-up: removed {workflows} temporary file(s) left by an interrupted save in workflows"
+        ));
+    }
+    let memory = service.memory().store().sweep_temp_files(STALE_AFTER);
+    if memory > 0 {
+        notes.push(format!(
+            "start-up: removed {memory} temporary file(s) left by an interrupted save in memory"
         ));
     }
     match service.uploads().move_orphans(STALE_AFTER) {
@@ -274,6 +280,7 @@ pub async fn chat_send(
                 approves_plan: approves_plan.as_deref(),
                 check_only: check_only.unwrap_or(false),
                 knowledge: &knowledge.unwrap_or_default(),
+                quick: None,
             },
             sink(on_event),
         )

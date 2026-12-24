@@ -161,6 +161,7 @@ impl ChatService {
             limits,
             self.policy,
         );
+        self.add_memory_to_estimate(&mut estimate, &setup, limits);
         let searches = if chat_id.is_some() {
             !super::knowledge::chosen(&chat).is_empty()
         } else {
@@ -355,7 +356,7 @@ impl ChatService {
         });
         let measured = context::measure(&request, attachment_chars, 0);
         let token_breakdown =
-            measured.token_breakdown(&request, 0, 0, 0, 0, context::DEFAULT_CHARS_PER_TOKEN);
+            measured.token_breakdown(&request, 0, 0, 0, 0, 0, context::DEFAULT_CHARS_PER_TOKEN);
         let model_name = setup.details.name.clone();
         self.events.record(
             EventKind::Compaction,

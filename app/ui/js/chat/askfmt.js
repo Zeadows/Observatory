@@ -4,6 +4,7 @@
 import { toolName, baseName } from './toolfmt.js';
 import { kindText, outsideShort, pluginArgsLine } from './pluginfmt.js';
 import { changeCountsText } from './difffmt.js';
+import { proposalView } from './memoryfmt.js';
 import { commandLine, commandPath, CHANGED_SHORT } from './commandsteps.js';
 
 const ARG_LABEL = { path: 'Path', query: 'Text to find', pattern: 'File name pattern', max_results: 'At most' };
@@ -13,11 +14,12 @@ export function askToolLabel(tool, plugin = null) {
   return toolName(tool, plugin);
 }
 
-/** What is waiting: 'change' (a file or folder), 'command', 'plugin' (D20) or 'lookup'. */
+/** What is waiting: 'change' (a file or folder), 'command', 'plugin' (D20), 'memory' (H7) or 'lookup'. */
 export function askKind(lookup) {
   if (lookup?.change || lookup?.scope?.kind === 'change') return 'change';
   if (lookup?.scope?.kind === 'command' || lookup?.tool === 'run_command') return 'command';
   if (lookup?.scope?.kind === 'plugin') return 'plugin';
+  if (lookup?.scope?.kind === 'memory') return 'memory';
   return 'lookup';
 }
 
@@ -38,6 +40,7 @@ export function askTitle(lookup) {
     return [verb, name, counts ? `(${counts})` : ''].filter(Boolean).join(' ');
   }
   if (kind === 'plugin') return `Use ${askToolLabel(lookup.tool, lookup.scope.plugin)}`;
+  if (kind === 'memory') return `Remember “${proposalView(lookup.scope.memory).title}”`;
   const what = lookup?.args?.path ?? lookup?.args?.query ?? lookup?.args?.pattern ?? '';
   return [askToolLabel(lookup?.tool), String(what)].filter(Boolean).join(' ');
 }
@@ -55,6 +58,8 @@ export function askWhere(lookup) {
   }
   // Everything a plug-in would be sent, so one click never hides it.
   if (kind === 'plugin') return `${kindText(lookup.scope.plugin?.kind)} · ${pluginArgsLine(lookup.args, lookup.scope.plugin?.args)}`;
+  // H7: the whole note, so one click never saves text that was not shown.
+  if (kind === 'memory') return proposalView(lookup.scope.memory).body;
   if (kind !== 'change') return '';
   const change = lookup.change ?? {};
   const from = String(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');
@@ -75,6 +80,10 @@ export function askNotes(lookup) {
   if (since) notes.push(since);
   const outside = outsideShort(lookup?.scope); // D20
   if (outside) notes.push(outside);
+  if (askKind(lookup) === 'memory') { // H7
+    const view = proposalView(lookup.scope.memory);
+    notes.push(`${view.size}.`, ...view.notes.map((n) => n.text));
+  }
   return notes;
 }
 
@@ -83,6 +92,7 @@ export function pausedText(lookup) {
   const kind = askKind(lookup);
   if (kind === 'command') return 'Paused for command approval';
   if (kind === 'plugin') return 'Paused: allow or deny the plug-in call below';
+  if (kind === 'memory') return 'Paused: save or deny the note below';
   return `Paused: allow or deny the ${kind} below`;
 }
 

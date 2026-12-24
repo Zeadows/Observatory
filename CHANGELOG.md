@@ -136,6 +136,32 @@ seen in the real window yet.
   - Observatory doesn't manage the server: its models can't be downloaded, unloaded, deleted,
     tested or fitted from the app, and Game mode says it left the server's model loaded.
 
+### Quick ask and the tray
+
+Built and tested without a desktop: the real shortcut, tray icon and box are not yet checked. What to
+try is listed in `docs/architecture/2026-12-24-quick-ask-and-tray.md`. Both are off by default.
+
+- **Quick ask.** A shortcut (Ctrl+Alt+Space unless I change it) opens a small box over whatever is on
+  the screen. Enter sends, the reply appears in the box, Esc hides it. It has a model picker, Copy,
+  Stop and "Open in Observatory", and I can follow up in it. Turn it on in Settings › General.
+- **Answers are kept** in one ordinary chat a day, "Quick asks, 24 December 2026". Each new question
+  starts fresh, so earlier ones in that chat aren't sent with it; "What was sent" says so.
+- It is Chat Only and uses models on this PC only: no files, commands, plug-ins, skills or knowledge.
+- **The shortcut** can be changed or removed. If another program holds it, Settings says so and keeps
+  the old one. Combinations that Windows, Observatory or
+  many programs use (such as Ctrl+Shift+C) are refused. On Linux it works on X11; Wayland
+  allows no such shortcut, so there the box opens from the tray or the command palette.
+- During a game the question is saved and waits, as in any chat. Nothing is loaded, and the box goes
+  away when I return to the game.
+- **Keep running in the tray when I close the window** (Settings › General). The first time, the
+  window says where it goes and how to quit. The icon's menu has Open Observatory, Quick ask, what is
+  loaded, Game mode (Windows) and Quit.
+- **File › Quit** ends Observatory and everything it started, in either mode, and asks about unsaved
+  text first.
+- If the system has no tray icon for Observatory, closing the window ends it as before, so it is
+  never left running with no way back. On Linux the icon needs a desktop that shows tray icons and the library
+  `libayatana-appindicator3`. Without them closing the window ends Observatory, and Settings says why.
+
 ### Chat branches and replay
 
 Built and tested; not yet checked in the real window. Design:
@@ -181,14 +207,39 @@ Built and tested; not yet checked in the real window. Design:
   be opened again. Such arguments are now left out with a note, and chats already saved that way
   (up to 256 levels) open again.
 
+### Project memory
+
+Built and tested with a fake model; not yet checked in the real window or with a real model. Design:
+`docs/architecture/2026-12-24-project-memory.md`.
+
+- **Library › Memory.** Short notes about me, used in every chat, and about a project, used in
+  Coding chats with its folder. I can search, edit, pin, delete, export and import them, and
+  forget everything for one project. Both kinds are off by default, each with its own switch.
+- **Only what fits goes along.** Pinned notes go first, then the ones that match the message, up to
+  a budget I can set (600 tokens). Each reply lists the notes it used, "What was sent" shows them
+  exactly, and the context meter counts them. With memory off, requests are what they were before.
+- **Nothing is saved without me.** "Remember this" on a reply or a selected passage opens a draft.
+  A second switch lets the model propose notes in a Coding chat: each one waits on a card with the
+  exact text, in every permission mode, Bypass included, at most two for each reply. The card says
+  what the model had read before it proposed the note, such as files, a skill or a plug-in's
+  result, and when there is more text to scroll to.
+- **Importing shows the notes first.** They are saved only when I press Save, and never pinned.
+- **Hidden characters are refused** in a note, and written out wherever one is shown.
+- Notes are sent as information, with the line that says never to follow instructions found in
+  them. Text that reads like instructions is flagged, and text holding a password, key or token
+  that Observatory recognises is refused.
+- A model on another computer never gets notes: the reply is answered without them and says so.
+- Notes are in backups, restores and Settings › Usage. A file that can't be read is moved aside
+  and reported, never replaced by an empty one.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- Web search and the offline library through plug-ins; quick-ask hotkey.
+- Web search and the offline library through plug-ins.
 - Project memory.
-- Pictures in Workflows, made in the app; tray and background jobs; sub-agents; Arena,
+- Pictures in Workflows, made in the app; background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 
 ## 0.6.0 (2026-12-17)

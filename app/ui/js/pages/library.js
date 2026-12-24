@@ -6,6 +6,7 @@ import { resetLine } from '../settings/resetrow.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildPluginsTab } from '../settings/pluginstab.js';
 import { buildKnowledgeTab } from '../settings/knowledgetab.js';
+import { buildMemoryTab } from '../settings/memorytab.js';
 
 export function startLibrary(settings, { pulls = null } = {}) {
   const page = $('.page[data-page="library"]');
@@ -22,13 +23,20 @@ export function startLibrary(settings, { pulls = null } = {}) {
   const plugins = buildPluginsTab(page, settings);
   const knowledgeTitle = title('Knowledge', 'library-knowledge-title');
   const knowledge = buildKnowledgeTab(page, settings, { pulls });
+  const memoryTitle = title('Memory', 'library-memory-title');
+  const memory = buildMemoryTab(page, settings);
   title('Characters', 'library-characters-title');
   card(page, null, 'Coming later. Give a chat its own instructions and model preferences.');
   settings.onChange(skills.sync);
   settings.onChange(knowledge.sync);
+  settings.onChange(memory.sync);
   const showKnowledge = () => {
     knowledgeTitle.scrollIntoView({ block: 'start' });
     knowledge.focus();
+  };
+  const showMemory = () => {
+    memoryTitle.scrollIntoView({ block: 'start' });
+    memory.focus();
   };
   return {
     showKnowledge,
@@ -37,6 +45,7 @@ export function startLibrary(settings, { pulls = null } = {}) {
       if (!on) return;
       skills.refresh();
       knowledge.refresh();
+      memory.refresh();
     },
     actions: [
       { id: 'library:skills', label: 'Library: Skills', route: 'library', run: skills.focusSwitch },
@@ -45,6 +54,8 @@ export function startLibrary(settings, { pulls = null } = {}) {
       { id: 'library:plugin-add', label: 'Library: Add a plug-in', route: 'library', run: plugins.add },
       { id: 'library:knowledge', label: 'Library: Knowledge', hint: 'Collections of files your chats may search', route: 'library', run: showKnowledge },
       { id: 'library:knowledge-add', label: 'Library: New knowledge collection', route: 'library', run: knowledge.create },
+      { id: 'library:memory', label: 'Library: Memory', hint: 'Notes your chats are given when they fit', route: 'library', run: showMemory },
+      { id: 'library:memory-add', label: 'Library: New memory note', route: 'library', run: memory.create },
     ],
   };
 }

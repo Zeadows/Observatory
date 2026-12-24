@@ -272,12 +272,12 @@ test('a reply kept by an unfinished regenerate is offered after the last message
 
 test('saved versions that could not be read show one line; dropped views stop observing', () => {
   const chat = read('js/pages/chat.js');
-  assert.ok(chat.includes('view.setVersionsNotice(versionsNotice ?? null);'));
   assert.ok(chat.includes('const views = new ViewCache();'));
   for (const s of ['old.dispose?.();', 'this.get(id)?.dispose?.();', 'for (const view of this.values()) view.dispose?.();']) {
     assert.ok(chat.includes(s), s);
   }
   const view = read('js/chat/view.js');
+  assert.ok(view.includes('view.setVersionsNotice(reply.versionsNotice ?? null);') && chat.includes('view = viewFrom(makeView, reply, view);'));
   assert.ok(view.includes('this.io?.disconnect();') && view.includes('if (this.disposed) return null;'));
   assert.ok(view.includes("div('chat-versions-notice-text', String(text))"), 'the notice is text, never HTML');
 });

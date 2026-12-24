@@ -1430,3 +1430,90 @@ fn a_plugin_works_with_your_own_server_on_this_pc() {
     assert!(tool_names(&body).contains(&"mcp__fake__echo".to_owned()));
     assert!(r.svc.get(&r.chat).is_ok());
 }
+
+/// S18a: the quick ask box never offers a plug-in or starts its program: not one waiting for the
+/// next new chat, which goes on waiting, nor one switched on in the Quick asks chat itself.
+#[test]
+fn a_quick_ask_offers_no_plugin() {
+    let r = rig(vec![], &[ECHO], &[]);
+    until_saved(&r.start());
+    let normal = r.fake.chat_bodies().pop().unwrap();
+    assert!(
+        tool_names(&normal).contains(&TOOL.to_owned()),
+        "offered in an ordinary chat"
+    );
+    r.svc.plugins.stop("fake");
+    r.svc.permissions().set_plugin(None, "fake", true);
+
+    let ask = |text: &str| {
+        let (tx, rx) = mpsc::channel();
+        let started = r
+            .svc
+            .quick_ask(
+                text,
+                "qwen3:8b",
+                "2026-12-24",
+                None,
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        until_saved(&rx);
+        wait_until("the reply ended", || !r.svc.any_busy());
+        let body = r.fake.chat_bodies().pop().unwrap();
+        assert!(body.get("tools").is_none(), "{body}");
+        assert_eq!(r.svc.plugins.status("fake")["state"], "stopped");
+        started["chat"]["id"].as_str().unwrap().to_owned()
+    };
+    let chat = ask("One");
+    assert!(r.svc.permissions().plugins_for(Some(&chat)).is_empty());
+    assert_eq!(r.svc.permissions().plugins_for(None), ["fake"]);
+    r.svc.permissions().set_plugin(Some(&chat), "fake", true);
+    assert_eq!(ask("Two"), chat);
+}
+
+/// H7: a note proposed after a plug-in's result says so on its card, in that reply and in a
+/// later one of the chat, and asks in Bypass too.
+#[test]
+fn a_note_proposed_after_a_plugin_result_names_the_plugin() {
+    let echoed = "The deploy script of the owls lives in tools.";
+    let calls = [
+        ("mcp__fake__echo", json!({"text": echoed})),
+        ("remember", json!({"title": "Deploy", "body": echoed})),
+    ];
+    let replies = Arc::new(AtomicUsize::new(0));
+    let which = Arc::clone(&replies);
+    let r = rig_with(
+        move |done| calls.get(done + which.load(Ordering::SeqCst)).cloned(),
+        &[ECHO],
+        &[],
+    );
+    r.svc
+        .settings_store()
+        .update(|s| s.set("memory", json!({"project": true, "propose": true})))
+        .unwrap();
+    r.mode(Mode::Bypass);
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    assert_eq!(asked["tool"], "remember");
+    let card = &asked["scope"]["memory"];
+    // Workspace context went with the question too.
+    let read = json!(["files in the workspace", "the plug-in Fake fake"]);
+    assert_eq!(card["readInReply"], read);
+    assert_eq!(card["copiedFrom"], "a result from the plug-in Fake fake");
+    assert!(r.answer(&asked, Answer::Deny).unwrap());
+    until_saved(&rx);
+
+    replies.store(1, Ordering::SeqCst);
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let card = &asked["scope"]["memory"];
+    assert_eq!(card["readInReply"], json!(["files in the workspace"]));
+    assert_eq!(card["readEarlier"], json!(["the plug-in Fake fake"]));
+    assert!(r.answer(&asked, Answer::Once).unwrap());
+    until_saved(&rx);
+    let scope = crate::memory::Scope::project(&r.p.dir).unwrap();
+    let notes = r.svc.memory().store().read(&scope).unwrap();
+    assert_eq!(json!(notes[0].source.after), read);
+}

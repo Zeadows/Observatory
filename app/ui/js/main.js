@@ -33,6 +33,7 @@ import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
 import { createUpdates, startUpdateNotice } from './updates.js';
 import { setCommandAccess, setPlatform } from './platform.js';
+import { startQuickTray } from './quicktray.js';
 import { isMonitorWindow, startMonitorWindow, SPEED_EVENT } from './popout.js';
 import { createMonitorWindow } from './monitorwindow.js';
 import { createMonitorStrip } from './monitorstrip.js';
@@ -212,6 +213,7 @@ async function start() {
   // S8a: the Local AI control (top bar, Settings, setup) and the setup itself.
   let setup = null;
   let modelsPage = null;
+  let chatPage = null;
   const openSetup = (step) => setup?.open(step ?? null);
   const localAi = createLocalAi(settings.api, {
     listen: (name, fn) => Promise.resolve(tauri.event?.listen?.(name, fn)).catch(() => null),
@@ -279,6 +281,7 @@ async function start() {
   }
   try {
     const chat = startChat(tauri, settings);
+    chatPage = chat;
     registerPage('chat', {
       ...chat,
       setActive(on) {
@@ -291,6 +294,14 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
+  // S18a: quick ask and the tray (the box itself is quick.html).
+  addActions(startQuickTray({
+    api: settings.api,
+    listen: (name, fn) => tauri.event?.listen?.(name, fn),
+    settings,
+    openChat: (id) => chatPage?.openChat(id),
+    chatsChanged: (id) => chatPage?.chatChanged(id),
+  }).actions);
   const library = startLibrary(settings, { pulls });
   window.addEventListener('observatory:open-knowledge', () => navigate('library', library.showKnowledge));
   registerPage('library', library);

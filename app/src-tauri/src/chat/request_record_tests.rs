@@ -316,6 +316,17 @@ fn nothing_but_a_summary_is_kept_when_even_trimming_is_not_enough() {
     assert!(v["trimmed"].as_str().unwrap().contains("only its summary"));
 }
 
+/// H7: a later approval card still names the files, though the context itself is dropped.
+#[test]
+fn a_summary_only_record_still_says_that_workspace_files_were_read() {
+    let v = bounded(json!({
+        "version": 1, "workspaceContext": {"message": "x"},
+        "rounds": (0..2000).map(|_| json!({"toolsOffered": ["x".repeat(200)]})).collect::<Vec<_>>(),
+    }));
+    assert!(v.get("workspaceContext").is_none());
+    assert_eq!(v["workspaceContextSent"], true);
+}
+
 /// A record for this PC keeps how far it got per round only; its summary keeps the furthest,
 /// so "What was sent" doesn't call a new record an older one that never said.
 #[test]

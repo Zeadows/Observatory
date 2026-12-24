@@ -46,15 +46,25 @@ export function messageLabel(m, i) {
 }
 
 /**
+ * S18a: where the conversation sent now starts: the last question from the quick ask box, which
+ * leaves out what came before it, else 0 (the core's `switch::quick_start`).
+ */
+export function quickStart(messages) {
+  const at = (messages ?? []).map((m) => m?.role === 'user' && m.quickAsk === true).lastIndexOf(true);
+  return Math.max(0, at);
+}
+
+/**
  * The messages a range may start and end at: { starts, ends }, each [{ index, id, label }].
  * Whole turns only: start at one of your messages, end at a reply; nothing summarised already,
- * nothing still pending.
+ * nothing still pending, nothing from before the last quick ask.
  */
 export function rangeChoices(messages, active) {
   const starts = [];
   const ends = [];
+  const from = quickStart(messages);
   (messages ?? []).forEach((m, i) => {
-    if (!m?.id || m.pending || covered(active, i)) return;
+    if (i < from || !m?.id || m.pending || covered(active, i)) return;
     const choice = { index: i, id: m.id, label: messageLabel(m, i) };
     if (m.role === 'user') starts.push(choice);
     else if (m.role === 'assistant') ends.push(choice);
@@ -89,6 +99,7 @@ export function rangeProblem(messages, active, first, last) {
   if (list[first].role !== 'user' || list[last].role !== 'assistant') {
     return 'A summary covers whole turns: start at one of your messages and end at a reply';
   }
+  if (first < quickStart(list)) return 'Those messages are from before a quick ask, so they are not sent any more and need no summary. Pick later messages.';
   if (hasCoveredBetween(active, first, last)) return 'Some of these messages are already summarised. Undo that summary first.';
   return null;
 }

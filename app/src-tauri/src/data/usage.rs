@@ -733,6 +733,7 @@ impl UsageService {
                     .then(|| measure(&self.paths.sandbox.join("c"))),
                 "knowledge": measure(&self.paths.knowledge),
                 "workflows": measure(&self.paths.workflows),
+                "memory": measure(&self.paths.memory),
                 "models": measure(models_dir),
             },
             "models_dir_source": if chosen { "chosen" } else { "default" },

@@ -330,6 +330,8 @@ pub struct SendOptions<'a> {
     pub check_only: bool,
     /// S16: the collections a new chat may search. An existing chat has its own saved choice.
     pub knowledge: &'a [String],
+    /// S18a: a question from the quick ask box (see `quick.rs`).
+    pub quick: Option<quick::Ask<'a>>,
 }
 
 /// Everything a turn needs once its chat is ready (user message saved, or reply dropped).
@@ -397,7 +399,11 @@ pub struct ChatService {
     pub(crate) plugins: Arc<crate::mcp::manager::Manager>,
     /// S16: knowledge collections (`<data>/knowledge`).
     knowledge: Arc<crate::knowledge::KnowledgeService>,
+    /// H7: the notes about each project and about me (`<data>/memory`).
+    memory: Arc<crate::memory::MemoryService>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
+    /// S18a: which of this PC's models can chat, and one quick ask starting at a time.
+    quick: quick::State,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
 
@@ -466,6 +472,11 @@ impl ChatService {
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
             game,
             knowledge,
+            quick: quick::State::default(),
+            memory: Arc::new(crate::memory::MemoryService::new(
+                paths.memory.clone(),
+                client.clone(),
+            )),
             gpu: std::sync::OnceLock::new(),
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
@@ -597,6 +608,7 @@ impl ChatService {
                 setup.permission_mode == crate::permissions::mode::Mode::Plan,
             );
         }
+        self.set_memory(&mut setup, profile);
         if setup.destination().remote {
             if setup.permission_mode == crate::permissions::mode::Mode::Bypass {
                 setup.permission_mode = crate::permissions::mode::Mode::Manual;
@@ -1100,6 +1112,7 @@ impl ChatService {
             approves_plan,
             check_only,
             knowledge: new_choice,
+            quick,
         } = options;
         let new_choice = crate::knowledge::service::check_ids(new_choice)?;
         if approves_plan.is_some_and(|id| !is_valid_message_id(id)) {
@@ -1111,7 +1124,10 @@ impl ChatService {
         // A question for another computer is saved with its connection, so a connection
         // with no lasting id is refused before anything is saved or a file is marked sent.
         switch::usable(setup.destination())?;
-        let setup = self.with_profile(setup, chat_id);
+        let setup = match quick {
+            Some(_) => quick::chat_only(setup, chat_id)?,
+            None => self.with_profile(setup, chat_id),
+        };
         if chat_id.is_none() {
             knowledge::check_local(&setup, &new_choice)?;
         }
@@ -1155,7 +1171,8 @@ impl ChatService {
             return Ok(json!({ "checked": true }));
         }
         let guard = self.claim(chat.id())?;
-        if chat_id.is_none() {
+        // S18a: what was chosen for the next new chat waits for the one opened in the window.
+        if chat_id.is_none() && quick.is_none() {
             // The profile chosen before the chat existed becomes this chat's own.
             self.permissions.adopt_next_chat(chat.id());
             self.permissions.adopt_mode(&self.settings, chat.id())?;
@@ -1195,6 +1212,9 @@ impl ChatService {
         // H5: the question names its recipient now, so it has an owner even while its reply is
         // being written, or if that reply is never saved.
         message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
+        if quick.is_some_and(|ask| ask.fresh) {
+            message.set(switch::QUICK, true);
+        }
         let mut problem = None;
         let destination = setup.destination();
         let updated = self.store.update(chat.id(), |c| {
@@ -1214,6 +1234,9 @@ impl ChatService {
             }
             if chat_id.is_none() {
                 knowledge::choose(c, &new_choice);
+                if let Some(ask) = quick {
+                    ask.name_chat(c);
+                }
             }
             c.messages_mut().push(message.clone());
             let users = c.messages().iter().filter(|m| m.role() == "user").count();
@@ -1342,6 +1365,10 @@ impl ChatService {
                 }
                 let mut message = Message::user(content, files.clone());
                 message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
+                // S18a: an edited quick ask still starts fresh.
+                if let Some(quick) = c.messages()[index].get(switch::QUICK).cloned() {
+                    message.set(switch::QUICK, quick);
+                }
                 // D20: it still follows the plan it approved.
                 if let Some(name) = c.messages()[index].get(plugins::PLAN_OUTSIDE) {
                     message.set(plugins::PLAN_OUTSIDE, name.clone());
@@ -1560,12 +1587,17 @@ mod from_workflow;
 pub use from_workflow::model_copy as workflow_text;
 /// S16: which knowledge collections a chat may search, and the passages for a question.
 mod knowledge;
+/// H7: the notes a reply uses, and the ones the model proposes.
+mod memory;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
+pub use memory::NoteInput;
 mod commands;
 mod plugins;
 mod request;
 pub(crate) use request::graded_thinking;
+/// S18a: questions from the quick ask box, saved in one chat a day.
+pub(crate) mod quick;
 /// M1: a reply's usage over every request it made.
 pub(crate) mod round_usage;
 /// Review step 1: earlier messages stay off a newly chosen computer until you choose.
@@ -1579,7 +1611,12 @@ mod turn;
 mod tests;
 
 #[cfg(test)]
+mod quick_tests;
+
+#[cfg(test)]
 mod knowledge_tests;
+#[cfg(test)]
+mod memory_tests;
 
 #[cfg(test)]
 mod s5_tests;

@@ -569,3 +569,7 @@ html[data-view="monitor"] .cards, html[data-view="monitor"] .charts { gap: var(-
   .ae-hover, .ae-picked { outline-color: Highlight !important; }
   .ae-bar, .ae-panel, .safe-banner, .profile-preview, .ap-shot { border: 1px solid CanvasText; }
 }
+
+/* S18a: the quick ask shortcut in Settings › General. */
+.set-shortcut { align-self: center; padding: 3px var(--s2); font-size: var(--t-sm); white-space: nowrap; }
+.set-shortcut.is-choosing { border-color: var(--accent); color: var(--text); }

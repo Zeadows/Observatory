@@ -256,6 +256,11 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
             "Workflows won’t work until it is a folder.",
         ),
         (
+            &paths.memory,
+            "memory",
+            "Saved notes won’t be used or saved until it is a folder.",
+        ),
+        (
             &paths.exports,
             "exports",
             "Exporting chats won’t work until it is a folder.",
@@ -452,6 +457,7 @@ impl Services {
                     trash,
                     knowledge: service.knowledge(),
                     workflows: workflows.store(),
+                    memory: service.memory(),
                 },
                 Arc::clone(&picker),
                 Arc::clone(&chosen),
