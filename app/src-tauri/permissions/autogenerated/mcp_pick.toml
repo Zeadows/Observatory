@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mcp-pick"
+description = "Enables the mcp_pick command without any pre-configured scope."
+commands.allow = ["mcp_pick"]
+
+[[permission]]
+identifier = "deny-mcp-pick"
+description = "Denies the mcp_pick command without any pre-configured scope."
+commands.deny = ["mcp_pick"]

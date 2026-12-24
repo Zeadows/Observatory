@@ -41,6 +41,12 @@ only in these cases:
   models carry what the chat sends (see the table below), and tool results once you allow it
   workspace access. Ollama has no login and HTTP is not encrypted. The app asks before saving
   an address it can't verify as local or private.
+- **Your own server**, if you add its address in Settings › Model: a program that offers the
+  OpenAI chat API, such as llama.cpp's `llama-server`. It must be on this PC or your own network;
+  internet addresses and cloud services are refused, and API keys aren't supported yet. It has only
+  been tested with stand-in servers so far. A server on
+  another computer follows the same rules as Ollama there. Observatory can't see whether a server
+  passes requests on to an online service, so check how yours is set up.
 - **Model search** (Models › Discover) asks ollama.com and huggingface.co, only when you search.
   Downloads go through Ollama.
 - **The update check** makes one check with github.com at start-up (GitHub hands the request to
@@ -60,7 +66,7 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
 
 ## What it does today
 
-- **Chat** with models in Ollama on this PC or on another computer. You can attach files (PDFs
+- **Chat** with models in Ollama on this PC or on another computer, or on your own server. You can attach files (PDFs
   are read with pdf.js), use skills and open a side chat. Chats start in **Chat Only**, where the
   model has no workspace tools (it can still load a skill you turned on). **Coding** (also called
   Developer mode) lets the model read and change files in folders you add and run programs on
@@ -72,8 +78,9 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills, and knowledge collections: files and folders on this PC that a chat
-  may search when you turn them on with its Knowledge button. The reply lists the passages used.
+- **Library** manages skills, plug-ins (local MCP servers, off by default), and knowledge
+  collections: files and folders on this PC that a chat may search when you turn them on with its
+  Knowledge button. The reply lists the passages used.
   Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
@@ -165,8 +172,9 @@ see main chat" choice for each computer.
 | Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, by folder. A reply that changed several folders is listed under each, and deleting it removes its Undo for all of them (the dialog names them). Deleting a chat or emptying the trash doesn't remove them |
 | Search vectors for Coding context | `workspace-embeddings/` | The same card. They are rebuilt when needed |
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
-| Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
+| Another computer's approval | `remote-ollama-approval.json`, `compatible-server-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
+| Plug-ins you added, the key that seals your confirmations, and each one's own folder | `settings.json`, `plugins.key`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
 | Knowledge collections: the text of the files you added, cut into passages, with search data | `knowledge/` | Library › Knowledge: remove a file or folder, delete a collection, or delete all. Your own files are not touched |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |

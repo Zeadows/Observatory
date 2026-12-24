@@ -28,6 +28,10 @@ const COMMANDS: &[&str] = &[
     "chat_stop",
     // S6a: show another version of a message (edit and regenerate keep the old one)
     "chat_version_switch",
+    "chat_branches",
+    "chat_branch_show",
+    "chat_branch_files",
+    "chat_replay",
     // Review step 1: what an existing chat sends to a newly chosen computer
     "chat_history_choice",
     // Pin, export, delete all, "Copy request (JSON)", "Ask before each lookup"
@@ -83,6 +87,7 @@ const COMMANDS: &[&str] = &[
     "settings_get",
     "settings_save",
     "remote_ollama_save",
+    "compatible_server_save",
     "settings_save_model",
     "models_details",
     "models_loaded",
@@ -139,6 +144,13 @@ const COMMANDS: &[&str] = &[
     "dev_attach",
     "dev_pdf_bytes",
     // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+    "mcp_get",
+    "mcp_pick",
+    "mcp_save",
+    "mcp_action",
+    "mcp_set_tool",
+    "mcp_tool_definition",
+    "mcp_set_chat",
     "permissions_get",
     "permission_set_profile",
     "permission_set_ask",

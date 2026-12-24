@@ -55,7 +55,7 @@ pub(crate) fn model_for_settings(
     details: impl Fn(&str) -> observatory_ollama::Result<ModelDetails>,
 ) -> Result<String, String> {
     let can_chat = |name: &str| {
-        remote_ollama::is_remote(name)
+        remote_ollama::is_connected(name)
             || !details(name).is_ok_and(|d| embedding_only(&d.capabilities))
     };
     let saved = settings.model();
@@ -103,6 +103,10 @@ pub struct Setup {
     /// F3: for a reply on another computer, each folder and capability it was granted when it
     /// started. Every pair must still be granted before each request is sent.
     pub remote_grants: Vec<(crate::permissions::model::Capability, String)>,
+    /// D20: the plug-ins (ids) this reply uses. Set from the chat by the chat service.
+    pub plugins: Vec<String>,
+    /// D20: the plug-in tools offered, chosen when the reply starts and never changed after.
+    pub mcp: Vec<crate::mcp::offer::Offered>,
     /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
     /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
@@ -121,6 +125,11 @@ impl Setup {
         self.destination
             .as_ref()
             .expect("a routed setup has a destination")
+    }
+
+    /// The offered plug-in tool the model calls `name`.
+    pub fn plugin_tool(&self, name: &str) -> Option<&crate::mcp::offer::Offered> {
+        self.mcp.iter().find(|t| t.wire == name)
     }
 
     /// Whether this model can use the file tools: Ollama says it can call tools and its tool
@@ -147,6 +156,8 @@ pub fn model_options(settings: &Settings, name: &str) -> Map<String, Value> {
         .model_prefs(name)
         .options
         .iter()
+        // A compatible server's context is set when it starts, so none is claimed or sent.
+        .filter(|(key, _)| *key != "num_ctx" || !remote_ollama::is_server(name))
         .map(|(key, value)| (key.to_owned(), value.to_serde_json()))
         .collect();
     filter_options(&overrides)
@@ -191,6 +202,8 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         commands: crate::permissions::mode::Mode::default_for(settings)
             == crate::permissions::mode::Mode::Plan,
         remote_grants: Vec::new(),
+        plugins: Vec::new(),
+        mcp: Vec::new(),
         max_lookups: tools.budget,
         tools,
         settings: settings.clone(),
@@ -477,10 +490,12 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             EDIT_APPROVAL_KEY.to_owned(),
             Value::from(EditApproval::from_settings(settings).id()),
         );
-        o.insert(
-            remote_ollama::KEY.into(),
-            remote_ollama::Config::public(settings),
-        );
+        for kind in remote_ollama::Kind::ALL {
+            o.insert(
+                kind.key().into(),
+                remote_ollama::Config::public(kind, settings),
+            );
+        }
         o.insert("energyCostPerKwh".into(), json!(energy_cost(settings)));
         for key in [crate::game_mode::ENABLED, crate::game_mode::UNLOAD] {
             o.insert(key.into(), json!(crate::game_mode::enabled(settings, key)));
@@ -631,9 +646,11 @@ pub struct SettingsService {
 
 pub(crate) fn public_for_store(store: &SettingsStore, settings: &Settings) -> Value {
     let mut value = public_with_refused(settings);
-    if let Some(config) = remote_ollama::Config::read(settings) {
-        value[remote_ollama::KEY]["approved"] = json!(config.approved(store));
-        value[remote_ollama::KEY]["workspace"] = config.workspace_status(store, settings);
+    for kind in remote_ollama::Kind::ALL {
+        if let Some(config) = remote_ollama::Config::of(kind, settings) {
+            value[kind.key()]["approved"] = json!(config.approved(store));
+            value[kind.key()]["workspace"] = config.workspace_status(store, settings);
+        }
     }
     value
 }
@@ -664,6 +681,28 @@ impl SettingsService {
             &crate::permissions::confirm::ConfirmPrompt,
         ) -> crate::permissions::confirm::Confirmation,
     ) -> Result<Value, String> {
+        self.save_connection(remote_ollama::Kind::Ollama, value, confirm)
+    }
+
+    /// Stage 7: the same for a server that speaks the OpenAI chat API.
+    pub fn save_compatible_server(
+        &self,
+        value: &Value,
+        confirm: impl Fn(
+            &crate::permissions::confirm::ConfirmPrompt,
+        ) -> crate::permissions::confirm::Confirmation,
+    ) -> Result<Value, String> {
+        self.save_connection(remote_ollama::Kind::Compatible, value, confirm)
+    }
+
+    fn save_connection(
+        &self,
+        kind: remote_ollama::Kind,
+        value: &Value,
+        confirm: impl Fn(
+            &crate::permissions::confirm::ConfirmPrompt,
+        ) -> crate::permissions::confirm::Confirmation,
+    ) -> Result<Value, String> {
         let settings = if value.get("workspaceCapability").is_some() {
             let fields = body_object(value)?;
             only_keys(fields, &["address", "workspaceCapability", "allow"])?;
@@ -671,8 +710,9 @@ impl SettingsService {
                 .as_str()
                 .and_then(crate::permissions::model::Capability::parse)
                 .ok_or("Unknown workspace capability.")?;
-            let origin = value["address"].as_str().ok_or("Missing Ollama address.")?;
-            remote_ollama::save_workspace(
+            let origin = value["address"].as_str().ok_or("Missing address.")?;
+            remote_ollama::save_workspace_for(
+                kind,
                 &self.store,
                 origin,
                 capability,
@@ -680,7 +720,12 @@ impl SettingsService {
                 confirm,
             )?
         } else {
-            remote_ollama::save(&self.store, value, confirm)?
+            match kind {
+                remote_ollama::Kind::Ollama => remote_ollama::save(&self.store, value, confirm)?,
+                remote_ollama::Kind::Compatible => {
+                    remote_ollama::save_server(&self.store, value, confirm)?
+                }
+            }
         };
         Ok(self.public(&settings))
     }
@@ -1219,11 +1264,12 @@ impl SettingsService {
 
     /// LOCAL's `/api/models/unload`: frees one model's memory. Never loads anything.
     pub fn unload(&self, name: &str) -> Result<bool, String> {
+        remote_ollama::server_refusal(name, "This model can't be unloaded from here.")?;
         let settings = self.store.get().map_err(store_error)?;
         let destination = Destination::from_id(&self.store, &settings, &self.client, name)?;
         destination
-            .client()
-            .unload_model(remote_ollama::model_name(name))
+            .provider()
+            .unload(remote_ollama::model_name(name))
             .map_err(|e| e.message)?;
         Ok(true)
     }

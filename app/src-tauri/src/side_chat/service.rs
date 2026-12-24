@@ -28,8 +28,7 @@ use crate::settings::service::{Setup, embedding_only, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, Settings, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
     CancelToken, ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage,
-    InferenceProvider, ModelDetails, OllamaClient, OllamaError, OllamaProvider, StreamConfig,
-    TurnOutcome, grouped,
+    ModelDetails, OllamaClient, OllamaError, StreamConfig, TurnOutcome, grouped,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -210,7 +209,7 @@ struct MainCopy {
 /// LOCAL's trim: the newest messages of `all` that fit in about half the model's memory, minus
 /// what the side chat itself uses. Stops at the first (from the newest) that does not fit.
 /// A side question that Ollama refused because it did not fit (nothing was cut).
-pub fn side_overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
+pub fn side_overflow_text(server: bool, needed: Option<u64>, available: Option<u64>) -> String {
     let sizes = match (needed, available) {
         (Some(n), Some(a)) => format!(
             " It needs about {} tokens and the model has room for {}.",
@@ -220,10 +219,18 @@ pub fn side_overflow_text(needed: Option<u64>, available: Option<u64>) -> String
         (None, Some(a)) => format!(" The model has room for {} tokens.", grouped(a)),
         _ => String::new(),
     };
+    let (who, more) = if server {
+        (
+            "your server",
+            "starting the server with a larger context also helps",
+        )
+    } else {
+        ("Ollama", "Settings › Model can give the model more context")
+    };
     format!(
-        "This side question doesn't fit the model's memory.{sizes} Nothing was cut: Ollama \
+        "This side question doesn't fit the model's memory.{sizes} Nothing was cut: {who} \
          refused it. Ask something shorter, clear the side chat, or turn off “Can see main \
-         chat”; Settings › Model can give the model more context."
+         chat”; {more}."
     )
 }
 
@@ -346,8 +353,7 @@ impl SideChatService {
         // S5: the same effective context as the main chat (num_ctx, the model's own, what is
         // loaded, else Ollama's 4096; never the trained length). LOCAL assumed 8192 when the
         // model set nothing, which could be twice what Ollama really gives it.
-        let provider =
-            OllamaProvider::new(setup.destination().client().clone()).map_err(|e| e.message)?;
+        let provider = setup.destination().provider();
         let mut wire_details = setup.details.clone();
         wire_details.name = setup.wire_model().to_owned();
         let limit = provider
@@ -519,17 +525,23 @@ impl SideChatService {
                 retries: Vec::new(),
             }
         } else {
-            setup.destination().client().stream_chat_attempts(
+            let provider = setup.destination().provider();
+            let _serving = self
+                .game
+                .get()
+                .filter(|_| setup.destination().is_server_here())
+                .map(|game| game.serving());
+            provider.chat_stream_attempts(
                 cancel,
                 &self.config,
-                || {
+                &mut || {
                     if !self.still_allowed(&setup, copied.as_ref()) {
                         return Err(OllamaError::new(
                             ErrorKind::RequestRefused,
                             CHANGED_BEFORE_RETRY,
                         ));
                     }
-                    Ok(serde_json::to_vec(request).expect("JSON values always serialise"))
+                    Ok(provider.wire_bytes(request))
                 },
                 &mut |event| {
                     match &event {
@@ -569,9 +581,9 @@ impl SideChatService {
                 let mut tally = relock(&self.tally);
                 let t = tally.entry(model.clone()).or_default();
                 t.replies += 1;
-                t.prompt_tokens += s.prompt_tokens.unwrap_or(0);
-                t.output_tokens += s.output_tokens.unwrap_or(0);
-                t.eval_ms += s.eval_ms.unwrap_or(0);
+                t.prompt_tokens = t.prompt_tokens.saturating_add(s.prompt_tokens.unwrap_or(0));
+                t.output_tokens = t.output_tokens.saturating_add(s.output_tokens.unwrap_or(0));
+                t.eval_ms = t.eval_ms.saturating_add(s.eval_ms.unwrap_or(0));
                 (false, None, JsonValue::Object(o).to_serde_json())
             }
             FinishReason::Cancelled => (true, None, Value::Null),
@@ -584,9 +596,11 @@ impl SideChatService {
                         .map(|e| match e.kind {
                             // The chat's wording offers summaries and a new chat, which the
                             // side chat does not have.
-                            ErrorKind::ContextOverflow { needed, available } => {
-                                side_overflow_text(needed, available)
-                            }
+                            ErrorKind::ContextOverflow { needed, available } => side_overflow_text(
+                                setup.destination().is_server(),
+                                needed,
+                                available,
+                            ),
                             _ => e.message.clone(),
                         })
                         .filter(|m| !m.is_empty())

@@ -48,6 +48,7 @@ mod game_mode;
 mod knowledge;
 mod lifecycle;
 mod local_ai;
+mod mcp;
 mod models;
 /// S10: the pop-out Monitor window.
 mod monitor_window;
@@ -201,6 +202,10 @@ fn main() {
             chat::bridge::chat_regenerate,
             chat::bridge::chat_stop,
             chat::bridge::chat_version_switch,
+            chat::bridge::chat_branches,
+            chat::bridge::chat_branch_show,
+            chat::bridge::chat_branch_files,
+            chat::bridge::chat_replay,
             chat::bridge::chat_history_choice,
             chat::bridge::chat_pin,
             chat::bridge::chat_knowledge_set,
@@ -253,6 +258,7 @@ fn main() {
             settings::bridge::settings_get,
             settings::bridge::settings_save,
             settings::bridge::remote_ollama_save,
+            settings::bridge::compatible_server_save,
             settings::bridge::settings_save_model,
             settings::bridge::models_details,
             settings::bridge::models_loaded,
@@ -308,6 +314,13 @@ fn main() {
             dev::bridge::dev_attach,
             dev::bridge::dev_pdf_bytes,
             // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+            mcp::bridge::mcp_get,
+            mcp::bridge::mcp_pick,
+            mcp::bridge::mcp_save,
+            mcp::bridge::mcp_action,
+            mcp::bridge::mcp_set_tool,
+            mcp::bridge::mcp_tool_definition,
+            mcp::bridge::mcp_set_chat,
             permissions::bridge::permissions_get,
             permissions::bridge::permission_set_mode,
             permissions::bridge::chat_set_effort,

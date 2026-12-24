@@ -4,6 +4,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { button, card, row, toggle } from '../settings/ui.js';
 import { resetLine } from '../settings/resetrow.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
+import { buildPluginsTab } from '../settings/pluginstab.js';
 import { buildKnowledgeTab } from '../settings/knowledgetab.js';
 
 export function startLibrary(settings, { pulls = null } = {}) {
@@ -17,6 +18,8 @@ export function startLibrary(settings, { pulls = null } = {}) {
   };
   title('Skills', 'library-skills-title');
   const skills = buildSkillsTab(page, settings);
+  title('Plug-ins', 'library-plugins-title');
+  const plugins = buildPluginsTab(page, settings);
   const knowledgeTitle = title('Knowledge', 'library-knowledge-title');
   const knowledge = buildKnowledgeTab(page, settings, { pulls });
   title('Characters', 'library-characters-title');
@@ -30,6 +33,7 @@ export function startLibrary(settings, { pulls = null } = {}) {
   return {
     showKnowledge,
     setActive(on) {
+      plugins.setActive(on);
       if (!on) return;
       skills.refresh();
       knowledge.refresh();
@@ -37,6 +41,8 @@ export function startLibrary(settings, { pulls = null } = {}) {
     actions: [
       { id: 'library:skills', label: 'Library: Skills', route: 'library', run: skills.focusSwitch },
       { id: 'library:skill-add', label: 'Library: Add a skill', route: 'library', run: skills.addSkill },
+      { id: 'library:plugins', label: 'Library: Plug-ins', route: 'library', run: plugins.focusFirst },
+      { id: 'library:plugin-add', label: 'Library: Add a plug-in', route: 'library', run: plugins.add },
       { id: 'library:knowledge', label: 'Library: Knowledge', hint: 'Collections of files your chats may search', route: 'library', run: showKnowledge },
       { id: 'library:knowledge-add', label: 'Library: New knowledge collection', route: 'library', run: knowledge.create },
     ],

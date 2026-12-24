@@ -24,6 +24,14 @@ export function chatApi(tauri) {
     get: (id) => invoke('chat_get', { id }),
     /** S6a: shows another version of a message; answers what `get` answers. */
     switchVersion: (chatId, messageId) => invoke('chat_version_switch', { chatId, messageId }),
+    /** S15: the branch tree, { rows }; with `full` each row has its messages (the export). */
+    branches: (chatId, full = false) => invoke('chat_branches', { chatId, full }),
+    /** S15: shows the branch a message is in, however far away; answers what `get` answers. */
+    showBranch: (chatId, messageId) => invoke('chat_branch_show', { chatId, messageId }),
+    /** S15: files on disk that a branch not shown changed. Changes nothing. */
+    branchFiles: (chatId) => invoke('chat_branch_files', { chatId }),
+    /** S15: { message, undo } of one saved reply, for replay. Changes nothing. */
+    replay: (chatId, messageId) => invoke('chat_replay', { chatId, messageId }),
     rename: (id, title) => invoke('chat_rename', { id, title }),
     remove: (id) => invoke('chat_delete', { id }),
     /**
@@ -41,8 +49,9 @@ export function chatApi(tauri) {
      */
     edit: ({ chatId, messageId, content, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
       invoke('chat_edit', { chatId, messageId, content, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
-    regenerate: ({ chatId, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
-      invoke('chat_regenerate', { chatId, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
+    /** `messageId` (S15): the reply to answer again; omit it for the last one. */
+    regenerate: ({ chatId, model, messageId = null, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
+      invoke('chat_regenerate', { chatId, model, messageId, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
     /**
      * Review step 1: what this chat sends to the computer behind `model` ('include' its
      * earlier messages, or 'fresh': only new ones). `through` and `address` (the connection)

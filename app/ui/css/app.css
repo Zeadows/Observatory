@@ -572,6 +572,10 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-row-wide .set-control { flex: 0 1 340px; min-width: 0; }
 .set-row-wide .set-select { width: 100%; }
 .remote-ollama-form .set-bar { flex-wrap: wrap; }
+/* Long help beside an address: the address goes under it when they don't both fit. */
+.remote-ollama-form .set-row-wide { flex-wrap: wrap; gap: var(--s2) var(--s5); padding-bottom: var(--s3); }
+.remote-ollama-form .set-row-wide .set-row-text { flex: 1 1 15rem; }
+.remote-ollama-form .set-row-wide .set-control { flex: 1 1 16rem; }
 .remote-workspace { display: grid; gap: var(--s3); }
 .remote-workspace .set-help { margin: 0; }
 .remote-workspace .set-row { flex-wrap: wrap; gap: var(--s2) var(--s5); }

@@ -46,14 +46,18 @@ fn scope_json(scope: &AskScope) -> Value {
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.folders.len() == 1,
-        "canChat": scope.remote_origin.is_none() && !change && !command,
+        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none() && scope.folders.len() == 1,
+        "canChat": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none(),
         // H2: "Allow changes for this reply" only under "Ask once per task".
         "canTrustProject": command && scope.rule == "trustProject",
         "canTask": change && scope.rule == "askOnce",
-        "kind": if change { "change" } else if command { "command" } else { "lookup" },
+        "kind": if scope.plugin.is_some() { "plugin" } else if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
         "remoteOrigin": scope.remote_origin,
+        // D20: which plug-in would run it, and the plug-in whose result came before this step.
+        "plugin": scope.plugin,
+        "outside": scope.outside.as_ref().map(|o| &o.name),
+        "outsideHow": scope.outside.as_ref().map(|o| o.how.id()),
         "changedSince": scope.changed_since.map(crate::permissions::mode::RemoteChange::id),
     })
 }
@@ -138,6 +142,10 @@ pub struct AskScope {
     /// Review step 4: another computer changed this project since you trusted it or saved an
     /// approval for it (the card says which, what a run can reach and what Undo cannot reverse).
     pub changed_since: Option<crate::permissions::mode::RemoteChange>,
+    /// D20: the plug-in's tool this card is about (server, program, tool, kind).
+    pub plugin: Option<Value>,
+    /// D20: the plug-in whose result this reply has already read, when that is why it asks.
+    pub outside: Option<crate::permissions::engine::Outside>,
 }
 
 /// One lookup waiting for an answer.
@@ -312,6 +320,12 @@ impl ChatService {
         // H2: a change is allowed once (or for this reply), never for the chat or always.
         let change = scope.capability == "write";
         match answer {
+            // D20: a plug-in call is allowed once. Not asking is a setting, confirmed natively.
+            Answer::Chat | Answer::Always | Answer::Task | Answer::TrustProject
+                if scope.plugin.is_some() =>
+            {
+                return Err("Choose Allow once or Deny for this request.".to_owned());
+            }
             Answer::Chat | Answer::Always
                 if change || scope.capability == "execute" || scope.remote_origin.is_some() =>
             {
@@ -340,19 +354,24 @@ impl ChatService {
                     folder,
                 )?;
             }
-            Answer::Chat => self.permissions.approve_for_chat(
-                chat_id,
-                crate::permissions::model::Capability::Read,
-                &tool,
-                &scope.folders,
-            ),
-            Answer::Once | Answer::Deny | Answer::Task | Answer::TrustProject => {}
+            Answer::Chat | Answer::Once | Answer::Deny | Answer::Task | Answer::TrustProject => {}
         }
         let mut asks = lock(&self.asks);
         let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {
             return Ok(false);
         };
         let sent = pending.answer.send(answer).is_ok();
+        // S15: only an answer that arrived allows more. The reply takes this lock before it goes
+        // on, so the approval is there for its next lookup, and always before the reply ends: it
+        // can't turn up after another branch cleared the approvals.
+        if sent && answer == Answer::Chat {
+            self.permissions.approve_for_chat(
+                chat_id,
+                crate::permissions::model::Capability::Read,
+                &tool,
+                &scope.folders,
+            );
+        }
         asks.remove(chat_id);
         Ok(sent)
     }
@@ -371,5 +390,59 @@ impl ChatService {
                 "change": p.change,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use observatory_chats::{ChatStore, SettingsStore, new_chat_id, new_message_id};
+
+    /// "Allow for this chat" counts only when the waiting lookup got the answer. One that ended
+    /// meanwhile (stopped, timed out) leaves nothing allowed for the next branch.
+    #[test]
+    fn allow_for_this_chat_is_stored_only_when_the_answer_is_delivered() {
+        let dir = TempDir::new();
+        let svc = ChatService::new(
+            ChatStore::open(&dir.0).unwrap(),
+            Arc::new(SettingsStore::open(&dir.0).unwrap()),
+            observatory_ollama::OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap(),
+            observatory_ollama::StreamConfig::default(),
+        );
+        let (chat, lookup) = (new_chat_id(), new_message_id());
+        let wait = || {
+            let (answer, rx) = std::sync::mpsc::channel();
+            lock(&svc.asks).insert(
+                chat.clone(),
+                PendingAsk {
+                    lookup_id: lookup.clone(),
+                    tool: "read_file".into(),
+                    args: json!({}),
+                    asked_at: String::new(),
+                    scope: AskScope {
+                        capability: "read".into(),
+                        folders: vec!["C:/work".into()],
+                        ..AskScope::default()
+                    },
+                    change: None,
+                    answer,
+                },
+            );
+            rx
+        };
+        drop(wait());
+        assert_eq!(
+            svc.answer_lookup_scoped(&chat, &lookup, Answer::Chat),
+            Ok(false)
+        );
+        assert!(svc.permissions.approvals_for(&chat).is_empty());
+        let rx = wait();
+        assert_eq!(
+            svc.answer_lookup_scoped(&chat, &lookup, Answer::Chat),
+            Ok(true)
+        );
+        assert_eq!(rx.try_recv().unwrap(), Answer::Chat);
+        assert_eq!(svc.permissions.approvals_for(&chat).len(), 1);
     }
 }

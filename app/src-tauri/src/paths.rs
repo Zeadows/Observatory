@@ -81,6 +81,10 @@ pub struct AppPaths {
     pub downloads: PathBuf,
     /// H2: checkpoints of the files the model changed, so each change can be undone.
     pub checkpoints: PathBuf,
+    /// D20: each plug-in's own working folder, by its id.
+    pub plugins: PathBuf,
+    /// D20: the key that seals confirmed plug-ins (`mcp/seal.rs`). Never backed up or exported.
+    pub plugins_key: PathBuf,
     /// H5: rebuildable vectors for local workspace retrieval.
     pub workspace_embeddings: PathBuf,
     /// S13: measurements from local model tests, keyed by model digest.
@@ -113,6 +117,8 @@ impl AppPaths {
             restore: data.join("restore"),
             downloads: data.join("downloads"),
             checkpoints: data.join("checkpoints"),
+            plugins: data.join("plugins"),
+            plugins_key: data.join("plugins.key"),
             workspace_embeddings: data.join("workspace-embeddings"),
             model_tests: data.join("model-tests.json"),
             knowledge: data.join("knowledge"),
@@ -171,6 +177,8 @@ mod tests {
             &p.restore,
             &p.downloads,
             &p.workspace_embeddings,
+            &p.plugins,
+            &p.plugins_key,
             &p.model_tests,
             &p.knowledge,
             &p.workflows,

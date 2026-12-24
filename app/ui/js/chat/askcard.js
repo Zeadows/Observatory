@@ -9,6 +9,7 @@
 import { askToolLabel, askArgRows, askKind, askTitle, secondsLeft } from './askfmt.js';
 import { askScopeText, askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
+import { pluginAskRows, pluginArgRows, outsideText, PLUGIN_ACCESS } from './pluginfmt.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
 import { commandFacts, commandAskText, COMMAND_ACCESS } from './commandsteps.js';
@@ -17,6 +18,20 @@ import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
 
 const announcedAsks = new Set();
+
+/** D20: what the model wants to send, in a box of its own: a name in it is the model's word, so
+ * it never sits among the rows above, which are Observatory's. */
+function sentArguments(rows) {
+  const box = el('section', 'ask-sent');
+  box.setAttribute('aria-label', 'Arguments sent');
+  box.append(el('h4', 'ask-sent-head', rows.length ? 'Arguments sent' : 'Arguments sent: none'));
+  if (rows.length) {
+    const dl = el('dl', 'ask-sent-args');
+    for (const [name, value] of rows) dl.append(el('dt', 'mono', name), el('dd', 'mono', value));
+    box.append(dl);
+  }
+  return box;
+}
 
 /**
  * The card for a lookup record `{ id, tool, args, status: 'asking', askedAt, timeoutSecs,
@@ -32,22 +47,28 @@ export function askCard(lookup) {
   // H2: a change shows what it would do (its diff) instead of the raw arguments.
   const change = lookup.change && typeof lookup.change === 'object' ? lookup.change : null;
   const command = lookup.scope?.kind === 'command';
+  const plugin = lookup.scope?.kind === 'plugin' ? lookup.scope.plugin ?? {} : null; // D20
   const card = el('div', change ? 'ask-card ask-change' : 'ask-card');
   card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool)}?`);
+  card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool, plugin)}?`);
   card.dataset.lookupId = lookup.id;
   const commandText = command ? commandAskText(lookup.scope) : null;
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : commandText ? commandText.title : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
-  const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : askArgRows(lookup.args);
+    : commandText ? commandText.title : plugin ? `Allow this plug-in call? ${askToolLabel(lookup.tool, plugin)}` : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
+  const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : plugin ? [] : askArgRows(lookup.args);
+  const about = plugin ? pluginAskRows(plugin) : [];
   const dl = el('dl', 'ask-args');
-  for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', 'mono', v));
-  if (!rows.length) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
-  if (!command) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
+  for (const [k, v] of [...about, ...rows]) dl.append(el('dt', null, k), el('dd', 'mono', v));
+  if (!rows.length && !plugin) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
+  if (!command && !plugin) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
   if (lookup.scope?.remoteOrigin) dl.append(el('dt', null, 'Recipient'), el('dd', 'mono', lookup.scope.remoteOrigin));
   const extra = [];
+  if (plugin) extra.push(sentArguments(pluginArgRows(lookup.args, plugin.args)));
+  const outside = outsideText(lookup.scope);
+  if (outside) extra.push(el('p', 'set-note set-note-warn', outside));
+  if (plugin) extra.push(el('p', 'ask-note-static', PLUGIN_ACCESS));
   if (commandText?.note) extra.push(el('p', 'ask-note-static', commandText.note));
   if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
   if (lookup.scope?.rule === 'remoteProjectCheck') {

@@ -98,7 +98,7 @@ pub struct ModelUsage {
     pub counted: u64,
     /// Of `counted`: replies saved before every request was recorded (last request only).
     pub legacy: u64,
-    /// Of `replies`: versions not shown in the chat (kept by Regenerate or an edit).
+    /// Of `replies`: versions not shown in the chat (kept by "Try again" or an edit).
     pub hidden: u64,
     /// Requests sent to Ollama for these replies (a reply with tools makes several), and for
     /// the summaries counted in `summaries`.
@@ -150,36 +150,41 @@ pub struct ModelUsage {
     speed_ms: u64,
 }
 
+/// Adds to a total without wrapping round: a saved file can hold any number.
+fn add(total: &mut u64, more: u64) {
+    *total = total.saturating_add(more);
+}
+
 impl ModelUsage {
     fn add(&mut self, other: &ModelUsage) {
-        self.replies += other.replies;
-        self.completed += other.completed;
-        self.stopped += other.stopped;
-        self.failed += other.failed;
-        self.counted += other.counted;
-        self.legacy += other.legacy;
-        self.hidden += other.hidden;
-        self.requests += other.requests;
-        self.summaries += other.summaries;
-        self.chats += other.chats;
-        self.prompt_tokens += other.prompt_tokens;
-        self.output_tokens += other.output_tokens;
-        self.eval_ms += other.eval_ms;
-        self.total_ms += other.total_ms;
-        self.load_ms += other.load_ms;
-        self.prompt_eval_ms += other.prompt_eval_ms;
-        self.input_unmeasured += other.input_unmeasured;
-        self.output_unmeasured += other.output_unmeasured;
-        self.time_unmeasured += other.time_unmeasured;
-        self.eval_unmeasured += other.eval_unmeasured;
-        self.speed_left_out += other.speed_left_out;
-        self.speed_approximate += other.speed_approximate;
-        self.unmeasured_replies += other.unmeasured_replies;
-        self.unanswered_replies += other.unanswered_replies;
-        self.elapsed_ms += other.elapsed_ms;
-        self.elapsed_replies += other.elapsed_replies;
-        self.speed_tokens += other.speed_tokens;
-        self.speed_ms += other.speed_ms;
+        add(&mut self.replies, other.replies);
+        add(&mut self.completed, other.completed);
+        add(&mut self.stopped, other.stopped);
+        add(&mut self.failed, other.failed);
+        add(&mut self.counted, other.counted);
+        add(&mut self.legacy, other.legacy);
+        add(&mut self.hidden, other.hidden);
+        add(&mut self.requests, other.requests);
+        add(&mut self.summaries, other.summaries);
+        add(&mut self.chats, other.chats);
+        add(&mut self.prompt_tokens, other.prompt_tokens);
+        add(&mut self.output_tokens, other.output_tokens);
+        add(&mut self.eval_ms, other.eval_ms);
+        add(&mut self.total_ms, other.total_ms);
+        add(&mut self.load_ms, other.load_ms);
+        add(&mut self.prompt_eval_ms, other.prompt_eval_ms);
+        add(&mut self.input_unmeasured, other.input_unmeasured);
+        add(&mut self.output_unmeasured, other.output_unmeasured);
+        add(&mut self.time_unmeasured, other.time_unmeasured);
+        add(&mut self.eval_unmeasured, other.eval_unmeasured);
+        add(&mut self.speed_left_out, other.speed_left_out);
+        add(&mut self.speed_approximate, other.speed_approximate);
+        add(&mut self.unmeasured_replies, other.unmeasured_replies);
+        add(&mut self.unanswered_replies, other.unanswered_replies);
+        add(&mut self.elapsed_ms, other.elapsed_ms);
+        add(&mut self.elapsed_replies, other.elapsed_replies);
+        add(&mut self.speed_tokens, other.speed_tokens);
+        add(&mut self.speed_ms, other.speed_ms);
         for at in [&other.first_at, &other.last_at].into_iter().flatten() {
             self.seen_at(at);
         }
@@ -201,13 +206,19 @@ impl ModelUsage {
     /// tokens are saved with a summary, so the times and the speed don't include it; the page
     /// says so from `summaries`). A missing count is not measured, not zero.
     fn add_summary(&mut self, compaction: &JsonObject, at: &str) {
-        self.summaries += 1;
-        self.requests += 1;
+        add(&mut self.summaries, 1);
+        add(&mut self.requests, 1);
         self.seen_at(at);
-        self.prompt_tokens += stat(compaction, "promptTokens");
-        self.output_tokens += stat(compaction, "outputTokens");
-        self.input_unmeasured += u64::from(!has(compaction, "promptTokens"));
-        self.output_unmeasured += u64::from(!has(compaction, "outputTokens"));
+        add(&mut self.prompt_tokens, stat(compaction, "promptTokens"));
+        add(&mut self.output_tokens, stat(compaction, "outputTokens"));
+        add(
+            &mut self.input_unmeasured,
+            u64::from(!has(compaction, "promptTokens")),
+        );
+        add(
+            &mut self.output_unmeasured,
+            u64::from(!has(compaction, "outputTokens")),
+        );
     }
 
     fn finish(&mut self) {
@@ -217,16 +228,16 @@ impl ModelUsage {
 
     /// Adds one saved reply: its outcome first, then its counts.
     fn add_reply(&mut self, m: &Message, hidden: bool) {
-        self.replies += 1;
-        self.hidden += u64::from(hidden);
+        add(&mut self.replies, 1);
+        add(&mut self.hidden, u64::from(hidden));
         self.seen_at(m.created_at());
         // A stop or failure is never a normal reply, even when a request before it succeeded.
         if m.stopped() {
-            self.stopped += 1;
+            add(&mut self.stopped, 1);
         } else if m.error().is_some() {
-            self.failed += 1;
+            add(&mut self.failed, 1);
         } else {
-            self.completed += 1;
+            add(&mut self.completed, 1);
         }
         let usage = m.get(USAGE_KEY).and_then(JsonValue::as_object);
         let Some(counts) = usage.or(m.stats()) else {
@@ -241,70 +252,80 @@ impl ModelUsage {
                 .and_then(JsonValue::as_bool);
             match (delivery, attempted) {
                 (Some("notSent"), _) | (None, Some(false)) => {}
-                (Some("unconfirmed"), _) => self.unanswered_replies += 1,
-                _ => self.unmeasured_replies += 1,
+                (Some("unconfirmed"), _) => add(&mut self.unanswered_replies, 1),
+                _ => add(&mut self.unmeasured_replies, 1),
             }
             return;
         };
-        self.counted += 1;
+        add(&mut self.counted, 1);
         let output = stat(counts, "outputTokens");
         let eval = stat(counts, "evalMs");
         if let Some(usage) = usage {
             let requests = stat(usage, "requests");
-            self.requests += requests;
+            add(&mut self.requests, requests);
             // Older `usage` objects: every request streamed, and `measured` covers both counts.
             let streamed = count_or(usage, "streamed", requests);
             let measured = count_or(usage, "measured", streamed);
             let missing = |key: &str| streamed.saturating_sub(count_or(usage, key, measured));
-            self.input_unmeasured += missing("inputMeasured");
-            self.output_unmeasured += missing("outputMeasured");
-            self.time_unmeasured += missing("timeMeasured");
+            add(&mut self.input_unmeasured, missing("inputMeasured"));
+            add(&mut self.output_unmeasured, missing("outputMeasured"));
+            add(&mut self.time_unmeasured, missing("timeMeasured"));
             // F9: writing time on its own; older objects only know Ollama's total.
-            self.eval_unmeasured += if has(usage, "evalMeasured") {
+            let no_writing_time = if has(usage, "evalMeasured") {
                 streamed.saturating_sub(stat(usage, "evalMeasured"))
             } else {
                 missing("timeMeasured")
             };
+            add(&mut self.eval_unmeasured, no_writing_time);
             if has(usage, "decodeTokens") && has(usage, "decodeMs") {
                 // Paired per request when it was saved.
                 self.add_speed(stat(usage, "decodeTokens"), stat(usage, "decodeMs"));
-                self.speed_left_out += stat(usage, "decodeUnpaired");
+                add(&mut self.speed_left_out, stat(usage, "decodeUnpaired"));
             } else if streamed <= 1 {
                 // One request: its output and its writing time belong together.
                 self.add_single_speed(output, eval);
             } else if output > 0 && eval > 0 {
                 // Older, several requests: the totals can't be matched up request by request.
                 self.add_speed(output, eval);
-                self.speed_approximate += 1;
+                add(&mut self.speed_approximate, 1);
             } else if output > 0 {
-                self.speed_left_out += streamed;
+                add(&mut self.speed_left_out, streamed);
             }
             if has(usage, "elapsedMs") {
-                self.elapsed_ms += stat(usage, "elapsedMs");
-                self.elapsed_replies += 1;
+                add(&mut self.elapsed_ms, stat(usage, "elapsedMs"));
+                add(&mut self.elapsed_replies, 1);
             }
         } else {
-            self.legacy += 1;
-            self.requests += 1;
-            self.input_unmeasured += u64::from(!has(counts, "promptTokens"));
-            self.output_unmeasured += u64::from(!has(counts, "outputTokens"));
-            self.time_unmeasured += u64::from(!has(counts, "totalMs"));
-            self.eval_unmeasured += u64::from(!has(counts, "evalMs"));
+            add(&mut self.legacy, 1);
+            add(&mut self.requests, 1);
+            add(
+                &mut self.input_unmeasured,
+                u64::from(!has(counts, "promptTokens")),
+            );
+            add(
+                &mut self.output_unmeasured,
+                u64::from(!has(counts, "outputTokens")),
+            );
+            add(
+                &mut self.time_unmeasured,
+                u64::from(!has(counts, "totalMs")),
+            );
+            add(&mut self.eval_unmeasured, u64::from(!has(counts, "evalMs")));
             self.add_single_speed(output, eval);
         }
-        self.prompt_tokens += stat(counts, "promptTokens");
-        self.output_tokens += output;
-        self.eval_ms += eval;
-        self.total_ms += stat(counts, "totalMs");
-        self.load_ms += stat(counts, "loadMs");
-        self.prompt_eval_ms += stat(counts, "promptEvalMs");
+        add(&mut self.prompt_tokens, stat(counts, "promptTokens"));
+        add(&mut self.output_tokens, output);
+        add(&mut self.eval_ms, eval);
+        add(&mut self.total_ms, stat(counts, "totalMs"));
+        add(&mut self.load_ms, stat(counts, "loadMs"));
+        add(&mut self.prompt_eval_ms, stat(counts, "promptEvalMs"));
     }
 
     /// One speed sample: output tokens over the writing time of the same requests.
     fn add_speed(&mut self, tokens: u64, ms: u64) {
         if tokens > 0 && ms > 0 {
-            self.speed_tokens += tokens;
-            self.speed_ms += ms;
+            add(&mut self.speed_tokens, tokens);
+            add(&mut self.speed_ms, ms);
         }
     }
 
@@ -313,7 +334,7 @@ impl ModelUsage {
         if output > 0 && eval > 0 {
             self.add_speed(output, eval);
         } else if output > 0 {
-            self.speed_left_out += 1;
+            add(&mut self.speed_left_out, 1);
         }
     }
 }

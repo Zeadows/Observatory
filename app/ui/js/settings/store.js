@@ -6,7 +6,9 @@ import { themeOf, THEME_IDS } from './prefs.js';
 
 export function modelCatalogKey(settings) {
   const remote = settings?.remoteOllama;
-  return JSON.stringify([remote?.address, remote?.only === true, remote?.approved === false]);
+  const server = settings?.compatibleServer;
+  return JSON.stringify([remote?.address, remote?.only === true, remote?.approved === false,
+    server?.address, server?.approved === false]);
 }
 
 /** Coalesce refreshes until the server configuration changes. Ignore invalidated responses. */
@@ -37,6 +39,8 @@ export function settingsApi(tauri) {
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
     saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
+    /** Stage 7: your own server ({ address, contextLength? }, a workspace change, or null). */
+    saveCompatibleServer: (config) => invoke('compatible_server_save', { config }),
     /** Polish C: the page holds unsaved text, so a close of the window asks first. */
     setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
     /** Closes the main window, once that text was saved or discarded. */
@@ -143,6 +147,18 @@ export function settingsApi(tauri) {
     permissionRuleRemove: (rule, chatId) => invoke('permission_rule_remove', { rule, chatId: chatId ?? null }),
     /** Removes every saved rule. */
     permissionRulesReset: (chatId) => invoke('permission_rules_reset', { chatId: chatId ?? null }),
+    // ---- D20: plug-ins (the contract's "Stage D20" section). Each resolves the plug-in state. ----
+    plugins: (chatId) => invoke('mcp_get', { chatId: chatId ?? null }),
+    /** `kind` 'program' | 'script' | 'folder'. The file window opens in Rust; { path } (null = cancelled). */
+    pluginPick: (kind) => invoke('mcp_pick', { kind }),
+    /** { id?, name, path, script, args, env, timeoutSecs }. Saved switched off; what runs is confirmed again. */
+    pluginSave: (plugin) => invoke('mcp_save', { chatId: null, plugin }),
+    /** `action` 'enable' (native confirmation) | 'disable' | 'stop' | 'check' | 'resetTools' | 'remove'. */
+    pluginAction: (id, action) => invoke('mcp_action', { chatId: null, id, action }),
+    /** `setting` 'off' | 'ask' | 'allow' (native confirmation), `kind` as in the state's `kinds`. */
+    pluginTool: (id, tool, { setting = null, kind = null, fingerprint = null }) => invoke('mcp_set_tool', { chatId: null, id, tool, setting, kind, fingerprint }),
+    pluginDefinition: (id, tool) => invoke('mcp_tool_definition', { id, tool }),
+    pluginChat: (chatId, id, on) => invoke('mcp_set_chat', { chatId: chatId ?? null, id, on }),
     /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
     chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
     /** S1a: chat files the list left out. { folder, damagedFolder, files: [{file, reason, bytes, modified}] }. */

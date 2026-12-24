@@ -1082,6 +1082,7 @@ fn models_with_nothing_listening_is_unreachable_not_an_error() {
             version: None,
             models: Vec::new(),
             remote_error: None,
+            server_error: None,
             error: Some("Ollama is not running".to_owned()),
         }
     );
@@ -1276,6 +1277,7 @@ fn models_lists_local_models_only() {
                 display_name: None,
                 machine: Some("This computer".to_owned()),
                 remote: false,
+                server: false,
                 size_bytes: None,
                 family: None,
                 parameter_size: None,
@@ -1286,6 +1288,7 @@ fn models_lists_local_models_only() {
                 display_name: None,
                 machine: Some("This computer".to_owned()),
                 remote: false,
+                server: false,
                 size_bytes: Some(5_200_000_000),
                 family: Some("qwen3".to_owned()),
                 parameter_size: Some("8.2B".to_owned()),
@@ -1642,12 +1645,14 @@ fn the_model_list_tells_the_page_which_models_are_remote() {
             id: "qwen3:8b".to_owned(),
             machine: "This computer".to_owned(),
             remote: false,
+            server: false,
         },
         crate::remote_ollama::ListedModel {
             info: summary("qwen3:14b", None, None, None, None),
             id: "@remote:0123456789abcdef:qwen3:14b".to_owned(),
             machine: "http://192.168.1.20:11434".to_owned(),
             remote: true,
+            server: false,
         },
     ];
     let reply = ModelsReply {
@@ -1655,6 +1660,7 @@ fn the_model_list_tells_the_page_which_models_are_remote() {
         version: Some("0.12.3".to_owned()),
         models: listed.into_iter().map(ModelInfo::listed).collect(),
         remote_error: None,
+        server_error: None,
         error: None,
     };
     let page: Value = serde_json::from_str(include_str!(

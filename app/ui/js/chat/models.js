@@ -3,11 +3,11 @@
 // names and order), the "can't reach Ollama" / "no models" banner, the model's details and the
 // effort picker.
 
-import { modelTitle, modelDisplayName, modelsFromReply, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
+import { modelTitle, modelDisplayName, modelsFromReply, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice, isServerId } from './chatfmt.js';
 import { openPopover } from '../popover.js';
 import { fitDot } from '../fitdot.js';
 import { FIT_LABEL } from './fit.js';
-import { shortName, embeddingOnly, isPinned, groupModels, machineName, THIS_COMPUTER } from './modelpick.js';
+import { shortName, embeddingOnly, isPinned, groupModels, sourceName, THIS_COMPUTER } from './modelpick.js';
 import { el, setText } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
@@ -78,7 +78,7 @@ export function startModelPicker(ctx) {
     main.append(el('span', null, name));
     if (tag) main.append(el('span', 'model-option-tag', tag));
     // A pinned model sits outside its computer's group, so it says which computer it is on.
-    const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? machineName(model.machine) : '';
+    const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? sourceName(model) : '';
     const isDefault = model.name === settings.current?.model;
     const facts = [machine, prefix, model.parameter_size, model.quantization, isDefault ? 'Default' : ''].filter(Boolean);
     return {
@@ -88,7 +88,7 @@ export function startModelPicker(ctx) {
       lead: fitDot(check?.level, fitWords(check)),
       tail: check ? fitWords(check) : '',
       selected: model.name === state.selectedModel,
-      name: [full, model.machine, model.parameter_size, model.quantization, fitWords(check), pinned(model.name) ? 'pinned' : '', isDefault ? 'default' : '']
+      name: [full, model.server ? sourceName(model) : model.machine, model.parameter_size, model.quantization, fitWords(check), pinned(model.name) ? 'pinned' : '', isDefault ? 'default' : '']
         .filter(Boolean).join(', '),
       title: [full, modelTitle(model).split('\n').slice(1).join('\n'), check?.tooltip].filter(Boolean).join('\n\n'),
       search: [model.name, model.display_name, model.machine, model.family, model.parameter_size, model.quantization].filter(Boolean).join(' '),
@@ -350,12 +350,16 @@ export function startModelPicker(ctx) {
       ? 'No models are installed on the other Ollama machine.' : null);
     const selectedUnavailable = state.selectedModel && state.models.reachable !== null
       && selectedModelBlocker(state.models, state.selectedModel);
-    const localIssue = settings.current?.remoteOllama?.only !== true
+    // Your own server is only worth a banner when it is what this chat would use, and while it
+    // answers, Ollama being off is no problem for this chat.
+    const wantsServer = isServerId(state.selectedModel);
+    const serverIssue = wantsServer || noModels || state.models.reachable === false ? state.models.serverError : null;
+    const localIssue = settings.current?.remoteOllama?.only !== true && !(wantsServer && !selectedUnavailable)
       && (state.models.error || (state.models.reachable === false && !remoteIssue))
       ? ["Can't reach local Ollama. Turn on local AI, then try again.", state.models.error].filter(Boolean).join(' ')
       : null;
-    if (localIssue || remoteIssue || selectedUnavailable) {
-      text = [localIssue, remoteIssue, selectedUnavailable].filter(Boolean).join(' ');
+    if (localIssue || remoteIssue || serverIssue || selectedUnavailable) {
+      text = [localIssue, remoteIssue, serverIssue, selectedUnavailable].filter(Boolean).join(' ');
     } else if (noModels) {
       text = 'No local models are installed yet. The setup helps you pick one that fits this PC.';
     }
@@ -366,7 +370,7 @@ export function startModelPicker(ctx) {
     }
     const span = document.createElement('span');
     span.textContent = text;
-    const fix = !localIssue && (remoteIssue || selectedUnavailable) ? null : noModels && !localIssue
+    const fix = !localIssue && (remoteIssue || serverIssue || selectedUnavailable) ? null : noModels && !localIssue
       ? bannerButton('Get a model…', () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })), true)
       : bannerButton('Turn on local AI', () => window.dispatchEvent(new CustomEvent('observatory:local-ai-on')), true);
     const retry = document.createElement('button');

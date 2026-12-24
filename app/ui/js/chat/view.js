@@ -1,10 +1,10 @@
 // One chat's messages as DOM, ported from LOCAL's chat.js message elements. A ChatView is built
 // once per chat and then patched: messages are appended, replaced or cut from the end, and the
-// buttons that depend on position (Regenerate on the last reply) are toggled, never rebuilt.
+// buttons that depend on position (Retry on the last reply) are toggled, never rebuilt.
 // The reply being written is a LiveReply that follows the stream.
 //
-// S6a: any of your messages can be edited, and a message with other versions (an edit or a
-// regenerate kept the old one) shows "‹ 2 / 3 ›" to switch between them. Long chats are
+// S6a: any of your messages can be edited, and a message with other versions (an edit or "Try
+// again" kept the old one; since S15 on any reply) shows "‹ 2 / 3 ›" to switch between them. Long chats are
 // windowed (msgwindow.js): only the messages near the view are drawn in full.
 
 import { svgIcon } from '../icons.js';
@@ -25,6 +25,7 @@ import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
 import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
 import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from './versionfmt.js';
+import { canReplay } from './replayfmt.js';
 import { plainError } from '../errorfmt.js';
 import { syncErrorDetails } from '../errorview.js';
 
@@ -53,6 +54,8 @@ export const CHAT_ICONS = {
   file: ['M14 3H6v18h12V7Z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
   image: ['M4 5h16v14H4Z', 'M4 16l5-5 4 4 2.5-2.5L20 17', 'M15.5 9h.01'],
   upload: ['M12 15V4', 'M7 9l5-5 5 5', 'M5 15v4h14v-4'],
+  branch: ['M7 5v14', 'M7 9h6a4 4 0 0 1 4 4v1', 'M14 11.5l3 3 3-3'],
+  replay: ['M4 12a8 8 0 1 0 2.6-5.9', 'M4 4v5h5', 'M10.5 9.2v5.6l4.5-2.8Z'],
   panel: ['M4 5h16v14H4Z', 'M14 5v14', 'M16.5 9h1.5', 'M16.5 12h1.5'],
   eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
   up: ['M12 19V5', 'M6 11l6-6 6 6'],
@@ -198,8 +201,9 @@ export class LiveReply {
     const changed = asks.map((l) => l.id).join() !== this.asks.map((l) => l.id).join();
     this.asks = asks;
     if (changed) this.onAsks?.();
-    setHidden(this.compaction, !turn.compactionNote);
-    setText(this.compaction, turn.compactionNote ?? '');
+    const notes = [turn.compactionNote, turn.pluginNote].filter(Boolean).join(' ');
+    setHidden(this.compaction, !notes);
+    setText(this.compaction, notes);
     const note = turn.compacting && !stopping ? 'Compacting older messages…' : liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
     const runningCommand = turn.lookups?.some((step) => step.tool === 'run_command' && step.status === 'running');
@@ -214,7 +218,8 @@ export class LiveReply {
 }
 
 /**
- * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view),
+ * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view, msg?)
+ * (S15: the reply to answer again; without it the last one), replay(view, msg),
  * retry(view), fileChip(meta) → element, overflow(view, actionId), summaryView(view, active),
  * summaryUndo(view, active), switchVersion(view, shownId, otherId), scroller() → the scrolling
  * element, windowChanged(view) }. `chat` is the stored Chat (LOCAL v1); this view keeps
@@ -257,7 +262,7 @@ export class ChatView {
     this.endBtn.type = 'button';
     this.endBtn.className = 'btn';
     this.endBtn.append(chatIcon('chevronLeft'), document.createTextNode('Show the earlier reply'));
-    this.endBtn.title = 'The reply before the last regenerate was kept as a version';
+    this.endBtn.title = 'The reply before the last “Try again” was kept as a version';
     this.endBtn.hidden = true;
     this.endBtn.addEventListener('click', () => {
       const msgs = this.chat.messages;
@@ -455,6 +460,8 @@ export class ChatView {
     // the workspace too large to map in full). The core sends it at most once per chat.
     if (typeof msg.compactionNote === 'string' && msg.compactionNote) el.append(div('set-help msg-context-note', msg.compactionNote));
     if (typeof msg.contextNote === 'string' && msg.contextNote) el.append(div('set-help msg-context-note', msg.contextNote));
+    // D20: a plug-in that did not start, or tools of it that changed.
+    if (typeof msg.pluginNote === 'string' && msg.pluginNote) el.append(div('set-help msg-context-note', msg.pluginNote));
     const agent = msg.agent;
     this.#replyFlow(el, msg);
     if (agent?.planReady && this.handlers.approvePlan) {
@@ -503,10 +510,10 @@ export class ChatView {
     } else if (msg.stopped) {
       status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));
     }
-    // S5: Ollama evaluated far fewer tokens than estimated, so part of the prompt may be missing.
+    // S5: far fewer tokens were evaluated than estimated, so part of the prompt may be missing.
     if (msg.stats?.possibleTruncation) {
       const tag = div('tag tag-warn', 'Possible truncation: see What was sent');
-      tag.title = 'Ollama read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
+      tag.title = 'The model read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
       status.append(tag);
     }
     let fixes = null;
@@ -523,10 +530,10 @@ export class ChatView {
       text.append(t);
       syncErrorDetails(t, said);
       if (msg.errorKind === 'context_overflow') {
-        // S5: Ollama refused a chat too long for the model's memory; nothing was cut.
+        // S5: the server refused a chat too long for the model's memory; nothing was cut.
         err.classList.add('is-overflow');
         // The core's own wording already gives the numbers; the short line is for older wording.
-        if (!/Nothing was cut/i.test(msg.error)) text.append(div('msg-error-detail', overflowLine(msg.errorDetail)));
+        if (!/Nothing was cut/i.test(msg.error)) text.append(div('msg-error-detail', overflowLine(msg.errorDetail, msg.request?.api === 'openai')));
         fixes = div('msg-error-actions');
         for (const a of OVERFLOW_ACTIONS) {
           const b = document.createElement('button');
@@ -556,8 +563,14 @@ export class ChatView {
 
     const actions = div('msg-actions');
     if (msg.content) actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content, b)));
-    const regen = iconButton('refresh', 'Regenerate', () => this.handlers.regenerate(this));
+    const regen = iconButton('refresh', 'Try again', () => this.handlers.regenerate(this, msg));
     actions.append(regen);
+    // S15: an agent reply's steps as a timeline (chat/branchpanel.js); reads the saved record only.
+    if (canReplay(msg) && msg.id) {
+      const replay = iconButton('replay', 'Replay', () => this.handlers.replay?.(this, msg), 'msg-replay');
+      replay.title = 'Replay: step through what this reply did';
+      actions.append(replay);
+    }
     // Principle 9: exactly what this reply sent to the model.
     if (msg.request) {
       actions.append(iconButton('eye', 'What was sent', () => openSentView(msg, {
@@ -658,8 +671,8 @@ export class ChatView {
   }
 
   /**
-   * S6a: "‹ 2 / 3 ›" in the message's actions when it has other versions (an edit or a
-   * regenerate kept the old one). Redrawn only when its versions change.
+   * S6a: "‹ 2 / 3 ›" in the message's actions when it has other versions (an edit or "Try
+   * again" kept the old one). Redrawn only when its versions change.
    */
   #syncVersion(row, idle) {
     const v = versionOf(this.versions, row.msg.id);
@@ -685,13 +698,13 @@ export class ChatView {
     const label = document.createElement('span');
     label.className = 'msg-versions-label num';
     label.textContent = versionLabel(v);
-    label.title = 'Edits and regenerations keep the earlier versions. Switching shows the conversation that followed that version.';
+    label.title = 'Editing and “Try again” keep the earlier versions. Switching shows the conversation that followed that version.';
     box.append(step(-1), label, step(1));
     row.actions.prepend(box);
     row.ver = box;
   }
 
-  /** Shows Edit / Regenerate / Get a reply only where they apply. */
+  /** Shows Edit / Try again / Get a reply only where they apply. */
   refresh() {
     const msgs = this.rows.map((r) => r.msg);
     const lastIdx = msgs.length - 1;
@@ -702,7 +715,7 @@ export class ChatView {
       this.windowed = true;
       for (const row of this.rows) this.#observer()?.observe(row.el);
     }
-    this.rows.forEach((row, i) => this.#apply(row, i === lastIdx, idle));
+    this.rows.forEach((row, i) => this.#apply(row, i, idle));
     this.#syncSummaries();
     const endIds = idle && this.chat.id ? endVersions(this.versions, msgs[lastIdx]?.id ?? null) : null;
     const unanswered = Boolean(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id);
@@ -714,7 +727,8 @@ export class ChatView {
   }
 
   /** The position-dependent parts of one row (S6a: any of your stored messages can be edited). */
-  #apply(row, last, idle) {
+  #apply(row, i, idle) {
+    const last = i === this.rows.length - 1;
     row.el.classList.toggle('is-last', last);
     this.#syncVersion(row, idle);
     if (!row.full) return;
@@ -723,7 +737,13 @@ export class ChatView {
     for (const button of [row.regen, row.retry].filter(Boolean)) button.disabled = Boolean(blocker);
     // Edit needs a stored id (not the optimistic copy).
     setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
-    setHidden(row.regen, !(idle && last && this.chat.id));
+    // S15: any reply to a question can be answered again; what follows an earlier one is kept.
+    const answers = i > 0 && this.rows[i - 1].msg.role === 'user';
+    setHidden(row.regen, !(idle && answers && this.chat.id));
+    if (row.regen) {
+      row.regen.title = last ? 'Try again (this reply is kept as a version)'
+        : 'Try again from here (this reply and what follows are kept as a version)';
+    }
     setHidden(row.retry, !(idle && last && this.chat.id));
     setHidden(row.fixes, !(idle && last && this.chat.id));
   }
@@ -818,7 +838,7 @@ export class ChatView {
     this.#build(row);
     this.#swap(row, old);
     const i = this.rows.indexOf(row);
-    this.#apply(row, i === this.rows.length - 1, !this.busy && !this.readOnly);
+    this.#apply(row, i, !this.busy && !this.readOnly);
     return row.el;
   }
 

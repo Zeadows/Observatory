@@ -292,3 +292,30 @@ export class LiveMarkdown {
     this.keys.length = blocks.length;
   }
 }
+
+/**
+ * Makes the links and code-block buttons of every reply drawn inside `host` work (delegated,
+ * because replies are built once). `onLink(link)`, `onCopy(text, button)` and `onPreview(code)` are
+ * the page's (chat/replyactions.js). Anything that shows renderMarkdown's output needs this.
+ */
+export function wireReplyControls(host, { onLink, onCopy, onPreview }) {
+  host.addEventListener('click', (e) => {
+    const link = e.target.closest('a.md-link');
+    if (link) {
+      e.preventDefault();
+      onLink(link);
+      return;
+    }
+    const code = () => e.target.closest('.md-code')?.querySelector('pre')?.textContent ?? '';
+    const copy = e.target.closest('[data-copy="code"]');
+    if (copy) onCopy(code(), copy);
+    else if (e.target.closest('[data-preview="code"]')) onPreview(code());
+  });
+  host.addEventListener('keydown', (e) => {
+    const link = e.target.closest?.('a.md-link');
+    if (link && e.key === 'Enter') {
+      e.preventDefault();
+      onLink(link);
+    }
+  });
+}

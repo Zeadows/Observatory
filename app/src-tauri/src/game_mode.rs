@@ -1,12 +1,14 @@
 //! Watches foreground/graphics activity independently of Monitor visibility.
 use observatory_chats::{JsonValue, Settings, SettingsStore};
-use observatory_ollama::{CancelToken, OllamaClient};
+use observatory_ollama::{CancelToken, ErrorKind, OllamaClient};
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, mpsc};
 use std::time::Duration;
 
 pub const ENABLED: &str = "gameMode";
 pub const UNLOAD: &str = "gameModeUnload";
+const LOADED_TIMEOUT: Duration = Duration::from_secs(4);
 const UNLOAD_TIMEOUT: Duration = Duration::from_millis(750);
 /// How many one-second samples in a row must see a game before Game mode starts, so a
 /// graphics spike or a passing full-screen window never does.
@@ -89,6 +91,8 @@ pub struct GpuUse {
     pub image: String,
     /// Observatory's own process.
     pub own: bool,
+    /// It owns the window in front.
+    pub foreground: bool,
     pub percent: f64,
 }
 
@@ -99,12 +103,13 @@ fn file_name(image: &str) -> &str {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 /// Observatory itself, Ollama (whose model runs in `llama-server.exe`, so its own replies
-/// are the heaviest graphics use most PCs see) and Windows' own programs.
+/// are the heaviest graphics use most PCs see), other model servers and Windows' own programs.
 fn never_a_game(image: &str) -> bool {
     let path = image.to_ascii_lowercase().replace('/', "\\");
     let name = file_name(&path);
     name.starts_with("ollama")
         || name.starts_with("llama-")
+        || name.starts_with("koboldcpp")
         || path.contains("\\ollama\\")
         || name == "observatory-app.exe"
         || name == "observatory.exe"
@@ -134,9 +139,11 @@ pub fn full_screen_trigger(window: &Window<'_>) -> Option<Trigger> {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-/// The busiest other program that keeps a graphics engine heavily loaded.
-pub fn graphics_trigger(uses: &[GpuUse]) -> Option<Trigger> {
+/// The busiest other program that keeps a graphics engine heavily loaded. `server_writing`:
+/// only the program in front counts, because one behind it may be the server writing the reply.
+pub fn graphics_trigger(uses: &[GpuUse], server_writing: bool) -> Option<Trigger> {
     uses.iter()
+        .filter(|u| u.foreground || !server_writing)
         .filter(|u| !u.own && u.percent >= HEAVY_GPU_PERCENT && !never_a_game(&u.image))
         .max_by(|a, b| a.percent.total_cmp(&b.percent))
         .map(|u| Trigger {
@@ -183,6 +190,10 @@ pub struct Report {
     pub status: Status,
     /// What started the current episode, or the last one this session.
     pub trigger: Option<Trigger>,
+    /// A compatible server runs on this PC. Observatory can't unload its model, so
+    /// `unloaded` then means Ollama's models only, and the page says so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub server_kept: bool,
 }
 
 pub fn enabled(settings: &Settings, key: &str) -> bool {
@@ -215,16 +226,57 @@ struct Activity {
     status: Status,
     episode: u64,
     trigger: Option<Trigger>,
+    server_kept: bool,
 }
 
 #[derive(Default)]
 pub struct GameMode {
     activity: Mutex<Activity>,
     inference: RwLock<()>,
+    /// Replies now being written by a compatible server on this PC (see [`Self::serving`]).
+    serving: AtomicUsize,
     stop: Mutex<Option<mpsc::Sender<()>>>,
 }
 
+/// While this lives, a compatible server on this PC is writing a reply.
+pub struct Serving<'a>(&'a AtomicUsize);
+
+impl Drop for Serving<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl GameMode {
+    /// Held while a compatible server on this PC writes a reply. Its program can have any name
+    /// (often just `python.exe`), so its own heavy graphics use would look like a game and
+    /// pause the very replies causing it.
+    pub fn serving(&self) -> Serving<'_> {
+        self.serving.fetch_add(1, Ordering::SeqCst);
+        Serving(&self.serving)
+    }
+
+    /// Whether a busy program behind the window in front may be that server's own work. A
+    /// full-screen game, and a busy one in front, always count.
+    fn server_writing(&self) -> bool {
+        !self.status().active() && self.serving.load(Ordering::SeqCst) > 0
+    }
+
+    /// Whether a compatible server on this PC keeps its model loaded through Game mode.
+    pub fn server_kept(&self) -> bool {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .server_kept
+    }
+
+    fn set_server_kept(&self, kept: bool) {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .server_kept = kept;
+    }
+
     pub fn status(&self) -> Status {
         self.activity
             .lock()
@@ -258,6 +310,7 @@ impl GameMode {
             let report = Report {
                 status: next,
                 trigger: activity.trigger.clone(),
+                server_kept: activity.server_kept,
             };
             drop(activity);
             emit(report);
@@ -273,9 +326,15 @@ impl GameMode {
         if self.pending_unload() != Some(episode) {
             return None;
         }
+        // Windows takes about two seconds to say that nothing is listening, and no claim is held
+        // yet, so this first question may take longer than an unload.
+        let asked = client.clone().with_timeout(LOADED_TIMEOUT).loaded_models();
         let client = client.with_timeout(UNLOAD_TIMEOUT);
-        let Ok(models) = client.loaded_models() else {
-            return Some(false);
+        let models = match asked {
+            Ok(models) => models,
+            // Ollama is off, so none of its models is loaded: nothing failed.
+            Err(e) if e.kind == ErrorKind::NotRunning => return Some(true),
+            Err(_) => return Some(false),
         };
         let mut success = true;
         for model in models {
@@ -359,8 +418,9 @@ impl GameMode {
                 loop {
                     let prefs = settings.get().unwrap_or_default();
                     let previous = game.status();
+                    game.set_server_kept(crate::remote_ollama::server_on_this_pc(&prefs));
                     let reading = if enabled(&prefs, ENABLED) {
-                        detector.read()
+                        detector.read(game.server_writing())
                     } else {
                         None
                     };
@@ -449,7 +509,7 @@ mod platform {
             Self
         }
 
-        pub fn read(&mut self) -> Option<Option<super::Trigger>> {
+        pub fn read(&mut self, _: bool) -> Option<Option<super::Trigger>> {
             None
         }
     }
@@ -475,12 +535,13 @@ mod tests {
         GpuUse {
             image: image.to_owned(),
             own: false,
+            foreground: false,
             percent,
         }
     }
 
     fn game() -> Option<Trigger> {
-        graphics_trigger(&[busy(GAME, 90.0)])
+        graphics_trigger(&[busy(GAME, 90.0)], false)
     }
 
     #[test]
@@ -493,17 +554,20 @@ mod tests {
             })
         );
         assert_eq!(
-            graphics_trigger(&[
-                busy(r"C:\Tools\render.exe", 80.0),
-                busy(GAME, 97.0),
-                busy(r"C:\Tools\quiet.exe", 3.0),
-            ]),
+            graphics_trigger(
+                &[
+                    busy(r"C:\Tools\render.exe", 80.0),
+                    busy(GAME, 97.0),
+                    busy(r"C:\Tools\quiet.exe", 3.0),
+                ],
+                false
+            ),
             Some(Trigger {
                 program: "owlhunt.exe".to_owned(),
                 reason: Reason::Graphics
             })
         );
-        assert_eq!(graphics_trigger(&[busy(GAME, 74.9)]), None);
+        assert_eq!(graphics_trigger(&[busy(GAME, 74.9)], false), None);
         // A window Windows won't name still counts when it fills the screen.
         let unnamed = Window {
             image: None,
@@ -526,14 +590,18 @@ mod tests {
             r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe",
             r"C:\Programs\Observatory\observatory-app.exe",
         ] {
-            assert_eq!(graphics_trigger(&[busy(image, 99.0)]), None, "{image}");
+            assert_eq!(
+                graphics_trigger(&[busy(image, 99.0)], false),
+                None,
+                "{image}"
+            );
             assert_eq!(full_screen_trigger(&full_screen(image)), None, "{image}");
         }
         let own = GpuUse {
             own: true,
             ..busy(GAME, 99.0)
         };
-        assert_eq!(graphics_trigger(&[own]), None);
+        assert_eq!(graphics_trigger(&[own], false), None);
         assert_eq!(
             full_screen_trigger(&Window {
                 own: true,
@@ -623,6 +691,34 @@ mod tests {
     }
 
     #[test]
+    fn a_server_of_ones_own_is_reported_as_kept_and_only_the_program_in_front_counts() {
+        let mode = GameMode::default();
+        mode.set_server_kept(true);
+        let report = std::cell::RefCell::new(None);
+        mode.update(Status::Active, &|r| *report.borrow_mut() = Some(r));
+        let report = serde_json::to_value(report.borrow().as_ref().unwrap()).unwrap();
+        assert_eq!(report["server_kept"], true);
+        mode.update(Status::Ready, &|_| {});
+
+        assert!(!mode.server_writing(), "no reply is being written");
+        let serving = mode.serving();
+        assert!(mode.server_writing());
+        // The server works behind everything: not a game.
+        let server = busy(r"C:\Tools\myserver.exe", 99.0);
+        assert_eq!(graphics_trigger(std::slice::from_ref(&server), true), None);
+        // A game in a window in front counts, though the server is busier.
+        let in_front = GpuUse {
+            foreground: true,
+            ..busy(GAME, 80.0)
+        };
+        let seen = graphics_trigger(&[server, in_front], true).unwrap();
+        assert_eq!(seen.program, "owlhunt.exe");
+        drop(serving);
+        assert!(!mode.server_writing());
+        assert!(never_a_game(r"C:\Tools\koboldcpp-nocuda.exe"));
+    }
+
+    #[test]
     fn work_resumes_after_game_mode_clears() {
         let game = Arc::new(GameMode::default());
         game.update(Status::Active, &|_| {});
@@ -691,6 +787,15 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn with_ollama_off_there_is_nothing_to_unload_and_nothing_failed() {
+        let game = GameMode::default();
+        game.set_test_status(Status::Active);
+        let episode = game.pending_unload().unwrap();
+        let off = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        assert_eq!(game.unload_models(episode, off), Some(true));
     }
 
     #[test]

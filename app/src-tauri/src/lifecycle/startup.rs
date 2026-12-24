@@ -266,6 +266,7 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
     for (path, what) in [
         (&paths.checkpoints, "Undo records"),
         (&paths.workspace_embeddings, "search vectors"),
+        (&paths.plugins, "plug-ins"),
     ] {
         if let Err(detail) = crate::dev::checkpoints::check_store_dir(path, what) {
             warnings.push(

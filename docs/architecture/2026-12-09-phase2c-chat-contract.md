@@ -1171,6 +1171,55 @@ without versions). Send, edit, regenerate and a reply's save report it like any 
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
   80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
 
+## Stage S15: branching and replay (added 2026-12-24)
+
+Builds on S6a's versions. The design, and what every feature does with branches, is in
+[the design note](2026-12-24-branching-and-replay.md). No new crates. The chat file format and
+its version number are unchanged.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
+| `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, pluginCalls, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `pluginCalls` counts plug-in calls (D20) not marked as only reading or using the network; `commandReplies` are the ids of the replies that ran the `commands` or those calls. Changes nothing | invalid id, chat not found |
+| `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
+
+Changed commands:
+
+- `chat_regenerate` takes `messageId?: string`: the reply to try again. It and everything after it
+  are kept as a version. Without it, the last question is answered again, as before.
+- `chat_version_switch` and the `start` event of `chat_edit` and `chat_regenerate` may carry
+  `permissionsNote`: what ended with the branch that was shown. "Allow for this chat" and Bypass
+  always end. Showing a branch goes by its last reply: a stricter mode it ran in is saved again
+  (Manual when it names none), and one without workspace tools makes the chat Chat Only. Neither
+  the mode nor the profile is ever made wider.
+- `chat_undo` accepts a reply that is not shown (refused while a reply is being written in the
+  chat). A step is refused when a later change of a reply on another branch line, still on disk,
+  touches the same path or a folder around or inside it.
+- `chats_list` with a query also finds hidden versions; such a snippet starts with "In another
+  version: ".
+- `request.rounds[]` gains `textTo` and `thinkingTo`: how long the reply's text and thinking were
+  (UTF-16 units) when that request ended. Written when the request offered tools or was not the
+  first. Replies without them replay with their thinking shown once, at the start.
+
+### UI rules (added)
+
+- `chat/branchpanel.js` (`branchfmt.js`, `replayfmt.js`): one panel, in Side Chat's place, for the
+  branch tree (`role="tree"`, arrow keys, Home, End, Enter) and Replay (a range input whose
+  `aria-valuetext` names the step, Back and Next, the same keys). It calls only
+  `chat_branches`, `chat_branch_files` and `chat_replay`, plus the page's own switch and Undo.
+- The Branches button and the switcher are hidden while a chat has one version.
+- `#chat-files-notice` names files another version left on disk, with that reply's Undo or the
+  reason it is refused. Closing it lasts until there is something new to say. With commands only,
+  it comes once for each reply in `commandReplies` (`localStorage`
+  `observatory.branches.commandsSeen`, the newest 500 ids).
+- After a refusal of `chat_edit` or `chat_regenerate` the page reads `chat_get` and shows what the
+  file has if its messages differ.
+- `wireReplyControls` (`chat/render.js`) makes the links and code buttons of drawn replies work, in the
+  conversation, Side Chat and Replay.
+- "Try again" (was "Regenerate") is on every reply that answers a question.
+- The Markdown export dialog offers "Include other versions" when there are some.
+
 ## Stage S8a: setup and the Local AI control (added 2026-12-09)
 
 Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,
@@ -1991,6 +2040,37 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `chat_history_choice` (new) | `{ chatId, model, choice: "include" \| "fresh", through }` → `{ choice, origin }`. Saved on the chat under `historyChoices[origin]`. `fresh` leaves out every message up to `through` (and any summary reaching into them) for that computer. A later message from another machine asks again. Errors: invalid ids, a local model, a read-only chat, or `through` not a message from another machine in this chat. |
 | `chat_history_choice` `saved` / `forget` (2026-12-17) | `{ chatId, model, choice: "saved" }` → `{ saved: null \| { choice, through, throughAt, at, origin, address } }`: the choice saved for the connection in use now (null for a model on this PC, a read-only chat, nothing saved, or a choice for an earlier connection). `{ chatId, model, choice: "forget", address }` → `{ choice: "forget", origin, forgotten }`: deletes that chat's entry for the origin (with its undo backup) when it names that connection; other chats and origins are untouched, and the next request there asks again (a reply already running finishes under the choice it started with). `through` is not needed for either. Errors: invalid ids, the connection off or changed (`forget` with another `address`), a local model (`forget`), a read-only chat (`forget`), chat not found. |
 
+## Stage 7: a server that speaks the OpenAI chat API (added 2026-12-24)
+
+Design and sources: `2026-12-24-compatible-server-connection.md`. Off until an address is added.
+Model ids: `@server:<32 hex>:<name>` on this PC, `@remote-server:<32 hex>:<name>` on another
+computer. A server on this PC (loopback) follows this PC's rules. One on another computer follows
+every rule of Ollama on another computer above, with its own approval file.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `compatible_server_save` (main window only) | `{ config }`: `null` (off), `{ address, contextLength? }`, or `{ address, workspaceCapability: "read" \| "write" \| "execute", allow }` | the settings, as `settings_get` | an invalid address; a public internet address or known cloud host; a name that points to one; a context length outside 512 to 1,048,576; a declined or unavailable confirmation; workspace access for a server on this PC |
+
+`contextLength` left out or null is the default (4,096), which is not written down. Link-local and
+100.64/10 addresses and host names ask natively; other home-network addresses don't. The address
+is saved without a trailing `/v1`, and `localhost` as `127.0.0.1`. `settings_save` refuses the key.
+
+| Existing command or record | Additions |
+|---|---|
+| `settings_get` | `compatibleServer`: null, or `{ address, private, thisPc, contextLength, defaultContextLength, approved, workspace }` |
+| `chat_models` | `server_error` (why its models are missing; absent when they aren't). Its models have `server: true`, `display_name` and `machine` (the address), and `remote` when on another computer |
+| `models_installed` | `serverError`; `localReachable`, whether this PC's Ollama answered (`reachable` is true when any connection did; left out when only another computer's models are used); rows have `server`, and `displayName` and `machine` as above |
+| `models_details` | Works. `configuredContext` is what the server reports, `parameters` is empty and `shape` holds nothing |
+| `models_delete`, `models_unload`, `models_test`, `models_fit_save` | Refuse these ids before anything is contacted |
+| `chat_estimate` and a record's `estimate` | `source` can also be `server` (reported) or `setting` (`contextLength`). `default` is the untouched 4,096: assumed, not known |
+| A reply's `request` | `api: "openai"` when it went to such a server (absent for Ollama), with `destination` |
+| A reply's `request.rounds[]` | `cachedTokens` when the server reports it. `promptTokens` includes them. Counts and timings a server leaves out are null or absent, never 0. `ollamaTotalMs` holds the server's prompt and writing time |
+| `chat_request_body` | Rebuilds the `/v1/chat/completions` body for these replies |
+| `telemetry_snapshot`, `game-mode` event | `game_server_kept` and `server_kept` (absent when false): a server on this PC keeps its model loaded through Game mode |
+
+A model setting of `num_ctx` is never sent to such a server. The other generation settings are sent
+only when changed. Ollama's request body is unchanged.
+
 ## Polish C: unsaved text and closing the window (added 2026-12-11)
 
 | Command | Arguments | Returns | Errors |
@@ -2001,6 +2081,110 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 While `unsaved` is true, a close of the main window is held back and the main window gets the
 `close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
+
+## Stage D20: plug-ins, local MCP servers (added 2026-12-24)
+
+Design: `2026-12-09-d20-mcp-design.md`. A plug-in is an ordinary program running as me; nothing
+here confines it.
+
+### Commands
+
+Each resolves the plug-in state below. `chatId` null is the next new chat.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `mcp_get` | `chatId` | |
+| `mcp_pick` | `kind`: `program`, `script`, `folder` | The system's window. Resolves `{ path }`, null when cancelled. A program or script path is only accepted by `mcp_save` when it was chosen here or is already stored |
+| `mcp_save` | `chatId`, `plugin`: `{ id?, name, path, script?, args, env, timeoutSecs? }` | New: saved switched off. A change to what runs switches it off, and tools that ran without asking go back to asking |
+| `mcp_action` | `chatId`, `id`, `action`: `enable`, `disable`, `stop`, `check`, `resetTools`, `remove` | `enable` is a raise (native window), then starts it once to list its tools. `remove` also deletes `<data>/plugins/<id>`; the state then has `notice` when that failed |
+| `mcp_set_tool` | `chatId`, `id`, `tool`, `setting?`: `off`, `ask`, `allow`; `kind?`: `read`, `write`, `execute`, `network`, `notSure`; `fingerprint?` | `allow` is a raise, also when it was allowed as another kind, and refused for `notSure`. Another kind alone turns `allow` into `ask`. `fingerprint` is the one the page showed: anything but switching off is refused when it is missing or not the stored one |
+| `mcp_tool_definition` | `id`, `tool` | What each request carries about the tool: `{ fingerprint, name, description, cutFrom, parameters }`, `parameters` as JSON text, `cutFrom` the description's full length when only its start is sent, or null. Refused for a tool that can't be sent. Starts the plug-in if needed. The texts are raw; the page writes unseen characters as `\u{…}` |
+| `mcp_set_chat` | `chatId`, `id`, `on` | Kept in memory per chat, never in a chat file |
+
+State: `{ servers, maxServers, presets, kinds, timeout: { default, min, max }, maxOffered,
+chat: { id, coding, plan, bypass }, confirm: { available, note }, notice? }`. A server: `{ id, name, path,
+sha256, script: { path, sha256 } | null, args, env, enabled, timeoutSecs, unverified (why, or
+null), unsealed, changedFile: { path, was, now } | null, status: { state: stopped | starting | running |
+failed, reason?, pid?, memoryBytes?, processes? }, folder, onHere, tools: [{ name, setting, kind,
+description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }`.
+
+### Storage
+
+`settings.json` `mcpServers`: the servers with their confirmed hashes and, per tool, `setting`,
+`kind`, the fingerprint of the definition I looked at, and the start of its description. Every entry
+is checked each time it is read; a wrong one is left out and an unknown value counts as the
+strictest. `settings_save` refuses the key. A restore keeps this PC's own entries.
+
+An entry that is enabled, has an `allow` tool or holds a confirmed hash carries a `seal`: HMAC-SHA-256 over its id, name,
+files, hashes, arguments, environment, whether it is enabled, and each `allow` with its kind,
+hints and fingerprint. The key is `<data>/plugins.key`, 32 random bytes made when first needed and
+never part of a backup, an export or the log. With a missing or wrong seal the entry reads as
+disabled with no confirmed hash, every `allow` as `ask`, and `unsealed` is true until I confirm it again. This stops
+copied, restored and hand-edited files from enabling anything. It does not stop a program that
+already runs as me: it can read the key. **Known limit:** an older entry I did confirm on this PC
+keeps a valid seal, so putting it back by hand switches it on again (its files are still checked).
+A new key at every switch-off would end that, but the key and `settings.json` are two files: a
+failed write between them would switch off every other plug-in.
+
+The confirmation shows every path, argument and environment entry in full, escaped and each on a
+numbered line. An entry that would need more than 24 lines for them can't be saved.
+
+### Starting and calling
+
+- Before every start: absolute path on a local disk, no link or junction in it, no shell, batch or
+  `#!` file (on Linux only an ELF program), and the hash of the opened file equals the confirmed one. A different hash disables
+  the plug-in and fills `changedFile`. On Windows the files stay held until the handshake is done,
+  so what was checked is what runs. **Linux doesn't lock an open file:** there a program running as
+  me could swap a file between the check and the start.
+- Only the program and the script are checked, not the libraries or scripts they load. An entry is
+  marked unverified when it is a package runner, an interpreter without a script, a known launcher
+  (`openzim-mcp`) or has an environment entry that loads other code (`config::LOADERS`).
+- Refusing shells (by file name) and secrets (by common names) is a reminder, not a guarantee: a
+  renamed shell and an unusual name pass.
+- The process gets an almost empty environment, its own folder, and its own job, which it is
+  in before it runs. JSON-RPC, one message per line, protocol 2025-06-18. Handshake 10 s, a call
+  20 s (5 to 120), then `notifications/cancelled` and 2 s, then the whole tree is ended. Messages
+  over 4 MiB, a tool list over 8 MiB, a request id over 128 bytes or more than 8 unread answers to
+  its own requests end it. Stopped after 10 idle minutes and on exit. Requests from the plug-in are
+  refused.
+- A reply starts the plug-ins of its chat before its first request and fixes its tools then: at
+  most 32, a definition at most 8 KiB and 32 levels deep, named `mcp__<plug-in>__<tool>`. One that fails is left out
+  with a note. A tool that was not offered, was switched off or changed since is refused. Calls count
+  as lookups. Any tool call's arguments nested over 32 levels are replaced by a note when they arrive,
+  because they are saved with the chat. A result is cut to 6,000 characters and sent as untrusted data.
+- Needs the Coding profile; no workspace folder is needed. Never for a model on another
+  computer. Plan mode offers only `read` and `network` tools.
+
+### Decisions
+
+Rules: `pluginOff`, `pluginToolOff`, `pluginRemote`, `planReadOnly`, `pluginNotSure`,
+`pluginAsk`, `pluginAllowed`. Which plug-ins are on belongs to the chat, like its knowledge
+collections: switching versions keeps it. Bypass, chat approvals and saved allow rules never remove a plug-in
+tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every later command,
+change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
+replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
+(`approvesPlan`) whose reply ran a plug-in call saves `planAfterPlugin` (the plug-in's name) on the
+approving message (also when Plan mode replies right after that one revised the plan), and every reply to that message starts with the gate closed, also when it is
+answered again or edited. In **Bypass** the gate is closed for commands and file changes as soon as
+a plug-in's tools are offered in the reply, because their descriptions are the plug-in's own text;
+a plug-in tool set to `allow` still runs until a result came in. A call that can't start its
+plug-in ends with that error; the plug-in is not started a second time for it.
+
+The ask card's `scope` has `kind: "plugin"` with `plugin: { serverId, server, program, unverified,
+tool, kind, args }`, where `args` is a list of `[name, value as the exact JSON text sent]`. After a
+plug-in's result it has `outside` (the plug-in's name) and `outsideHow`: `result`, `plan` (it came in
+with the approved plan) or `offered` (only its tools' descriptions, in Bypass). Only `once` and `deny`
+are accepted for a plug-in call.
+
+### Events and records
+
+- `plugin_start { name }` before a plug-in starts, `plugin_note { note }` when something was left
+  out; the note is stored on the message as `pluginNote`.
+- A call is a lookup record with `plugin`: the fields above and, when it ran, `durationMs`, `bytes`
+  and `outcome` (`ok`, `error`, `timeout`, `cancelled`, `killed`, `failed`). The round's `results`
+  entry carries the same `plugin`.
+- The log and the events (`mcp_server`, `mcp_call`) hold names, the decision, the outcome, the
+  time and the size, never arguments or results.
 
 ## Stage S16: knowledge collections (added 2026-12-24)
 

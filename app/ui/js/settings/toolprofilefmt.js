@@ -65,7 +65,7 @@ export function effectiveProfile(details, overrides, limit) {
 /** One line saying what this model does in Developer mode, in plain words. */
 export function profileSummary(p) {
   if (!p) return 'Tool use appears when the model’s details have been read.';
-  if (!p.nativeTools) return 'Ollama says this model can’t call tools, so Developer mode answers without looking at files.';
+  if (!p.nativeTools) return 'This model’s details say it can’t call tools, so Developer mode answers without looking at files.';
   if (p.calling === 'off') return 'Tools are off for this model: Developer mode answers without looking at files.';
   const think = !p.canThink ? 'this model can’t think'
     : p.thinking === 'on' ? 'it thinks on every step'

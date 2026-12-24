@@ -17,7 +17,8 @@ use crate::dev::{
 };
 use crate::events::EventKind;
 use crate::permissions::engine::{
-    CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
+    CallFacts, Came, Outside, TOOL_TIMEOUT, Verdict, after_outside, call_scope, evaluate,
+    verdict_json,
 };
 use crate::permissions::model::{Capability, Decision};
 use crate::settings::service::{Setup, model_options};
@@ -272,6 +273,7 @@ impl ChatService {
             replaced_id,
             mut skills,
             limits,
+            permissions_note,
         } = plan;
         // Settings › Data won't delete Undo records of the folders this reply can change.
         guard.set_folders(&self.writable_folders(&setup));
@@ -300,6 +302,7 @@ impl ChatService {
             model: setup.wire_model().to_owned(),
             destination: Some(setup.destination().origin.clone()),
             destination_address: setup.destination().address_id.clone(),
+            server: setup.destination().is_server(),
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
@@ -324,6 +327,7 @@ impl ChatService {
             history_choice: super::switch::record(&history_plan, setup.destination(), withheld),
             ..RequestRecord::default()
         };
+        let outside = super::plugins::approved_outside(&chat);
         let dev = setup.developer;
         let skill_tool = skills.can_offer_tool();
         let mut run = TurnRun {
@@ -343,6 +347,8 @@ impl ChatService {
             context_message: None,
             context_sources: Vec::new(),
             context_note: None,
+            plugin_note: None,
+            outside,
             compaction_note: None,
             failed_compaction: None,
             workspace_folders: Vec::new(),
@@ -364,7 +370,7 @@ impl ChatService {
         run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
         run.record.estimate = Some(estimate);
 
-        let start = json!({
+        let mut start = json!({
             "type": "start",
             "chat": summary_of(&chat),
             "userMessage": user_message.as_ref().map(message_json),
@@ -373,6 +379,10 @@ impl ChatService {
             // S6a: the versions of the messages shown (an edit or a regenerate adds one).
             "versions": versions_json(&chat),
         });
+        // S15: only when a new branch ended an approval or a mode.
+        if let Some(note) = permissions_note {
+            start["permissionsNote"] = Value::from(note);
+        }
         sink(start.clone());
         for record in &run.skills.records {
             // /name, before the answer.
@@ -457,7 +467,7 @@ impl ChatService {
 
     /// Budgets never change the wire definitions. A lost capability can remove its tools.
     fn remove_revoked_tools(&self, run: &TurnRun, body: &mut Value) {
-        if !run.setup.developer || body.get("tools").is_none() {
+        if !run.tool_loop() || body.get("tools").is_none() {
             return;
         }
         let settings = self.settings.get().ok();
@@ -470,6 +480,11 @@ impl ChatService {
                     has(Capability::Execute)
                 } else if edits::is_write_tool(name) {
                     has(Capability::Write) && state.mode != crate::permissions::mode::Mode::Plan
+                } else if run.setup.plugin_tool(name).is_some() {
+                    // D20: switched off (the plug-in, the tool or the chat) while the reply runs.
+                    self.decide(run, name, &json!({}), true, 0, 1, false, &[])
+                        .decision
+                        != Decision::Deny
                 } else {
                     !dev_tools::TOOL_NAMES.contains(&name) || has(Capability::Read)
                 }
@@ -484,12 +499,16 @@ impl ChatService {
     /// the remote connection and scope before each attempt can send that body.
     fn remote_request_allowed(&self, run: &TurnRun) -> bool {
         let setup = &run.setup;
-        if !setup.destination().remote {
+        if !setup.destination().remote && !setup.destination().is_server() {
             return true;
         }
         let Ok(settings) = self.settings.get() else {
             return false;
         };
+        if !setup.destination().remote {
+            // A server on this PC has this PC's own rules, but turning it off ends its replies.
+            return setup.destination().still_current(&self.settings, &settings);
+        }
         if setup
             .destination()
             .workspace_access(&self.settings, &settings)
@@ -670,7 +689,7 @@ impl ChatService {
     ) {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
-        let client = run.setup.destination().client().clone();
+        let provider = run.setup.destination().provider();
         let mut energy = ReplyEnergy::new(gpu);
         let cancel = guard.cancel.clone();
         let mut content = String::new();
@@ -692,7 +711,7 @@ impl ChatService {
         let mut final_stats = TurnStats::default();
         // S5: the kind of failure the page can act on (a context overflow), with its detail.
         let mut failure: Option<(&str, Value)> = None;
-        let with_tools = run.request.get("tools").is_some();
+        let mut with_tools = run.request.get("tools").is_some();
         // H3: the host schedules the first test command the user asked for; the final status
         // needs a pass of every one.
         let requested_tests = chat
@@ -816,6 +835,32 @@ impl ChatService {
                         }
                     } else {
                         set_num_ctx(&mut current, run.setup.options.get("num_ctx"));
+                    }
+                }
+            }
+            // D20: the plug-ins start here, on the worker, before the first request. Their tools
+            // are then fixed for the whole reply.
+            if round_no == 0
+                && !run.setup.plugins.is_empty()
+                && self.start_plugins(&mut run, &cancel, &mut sink)
+            {
+                match self.make_request(
+                    &run,
+                    &[],
+                    run.setup.developer,
+                    run.skills.can_offer_tool(),
+                    0,
+                ) {
+                    Ok(body) => {
+                        initial_tools = body.get("tools").cloned();
+                        with_tools = initial_tools.is_some();
+                        run.record.note_tools(&body);
+                        current = body;
+                    }
+                    Err(problem) => {
+                        error = Some(problem);
+                        final_reason = FinishReason::Failed;
+                        break;
                     }
                 }
             }
@@ -1001,29 +1046,38 @@ impl ChatService {
             let mut calls: Vec<(String, Value)> = Vec::new();
             let mut workspace_attempts = Vec::new();
             energy.begin();
-            let outcome = client.stream_chat_attempts(
+            let serving = run
+                .setup
+                .destination()
+                .is_server_here()
+                .then(|| self.game.serving());
+            let outcome = provider.chat_stream_attempts(
                 &cancel,
                 &self.config,
-                || {
+                &mut || {
                     context_removed |= self.remove_revoked_context(&mut run, &mut current);
                     self.remove_revoked_tools(&run, &mut current);
-                    let body = serde_json::to_vec(&current).expect("JSON values always serialise");
+                    let body = provider.wire_bytes(&current);
                     if !self.remote_request_allowed(&run) {
                         return Err(observatory_ollama::OllamaError::new(
                             observatory_ollama::ErrorKind::RequestRefused,
-                            "The Ollama connection or workspace access changed. Send again to use the current settings.",
+                            if run.setup.destination().is_server() {
+                                "The connection to your server or its workspace access changed. Send again to use the current settings."
+                            } else {
+                                "The Ollama connection or workspace access changed. Send again to use the current settings."
+                            },
                         ));
                     }
                     workspace_attempts.push(run.context_message.is_some());
                     Ok(body)
                 },
-                |event| match event {
+                &mut |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
                     ChatEvent::ToolCall { name, arguments } => {
                         energy.inferred = true;
-                        calls.push((name, arguments));
+                        calls.push((name, readable_arguments(arguments)));
                     }
                     _ => {
                         match &event {
@@ -1042,6 +1096,7 @@ impl ChatService {
                     }
                 },
             );
+            drop(serving);
             round.tools_offered = offered_names(&current);
             if round_no > 0 && initial_tools.as_ref() != current.get("tools") {
                 round.stable_prefix = run.setup.developer.then_some(false);
@@ -1049,6 +1104,9 @@ impl ChatService {
             let round_text = js_slice(&content[round_text_from..], TOOL_ROUND_TEXT_MAX);
             // Everything this round does happens after its text.
             marks.push((lookups.len(), run.skills.records.len(), js_len(&content)));
+            if with_tools || round_no > 0 {
+                round.ended_at = Some((js_len(&content), js_len(&thinking)));
+            }
             if run.record.workspace_context.is_some() {
                 round.workspace_context_attempts = outcome
                     .sent_attempts
@@ -1143,6 +1201,7 @@ impl ChatService {
                     content.truncate(round_text_from);
                     thinking.truncate(round_thinking_from);
                     marks.pop();
+                    round.ended_at = Some((js_len(&content), js_len(&thinking)));
                     sink(json!({
                         "type": "round_rewind",
                         "textChars": js_len(&content),
@@ -1470,15 +1529,15 @@ impl ChatService {
                             crate::permissions::model::ToolClass::Needs(capability) => {
                                 self.workspace_for(&run, capability)
                             }
-                            crate::permissions::model::ToolClass::Skill => Vec::new(),
+                            crate::permissions::model::ToolClass::Skill
+                            | crate::permissions::model::ToolClass::Mcp => Vec::new(),
                         }
                     })
                 } else {
                     Vec::new()
                 };
                 let pre = run
-                    .setup
-                    .developer
+                    .tool_loop()
                     .then(|| checks.pre(name, raw, &offered, &offered_defs, &workspace));
                 // A checked call runs with its arguments as checked ("40" read as 40).
                 // A preflight fix runs the corrected arguments and keeps the model's original.
@@ -1594,7 +1653,7 @@ impl ChatService {
                     verdict.reason.push(' ');
                     verdict.reason.push_str(policy::WORKSPACE_ROOT_HINT);
                 }
-                if !run.setup.developer {
+                if !run.tool_loop() {
                     // No file tools were offered in this reply: chat mode never runs a file tool,
                     // whatever the model asks for (and the model is not answered).
                     self.note_decision(
@@ -1737,6 +1796,88 @@ impl ChatService {
                         last_tool_message = Some(extra.len() - 1);
                     } else {
                         notes.push(text);
+                    }
+                    continue;
+                }
+                if let Some(tool) = run.setup.plugin_tool(name).cloned() {
+                    // D20: a plug-in's tool. Refused (and counted) unless this request offered
+                    // it and the reply has steps left; otherwise asked about and run.
+                    if matches!(verdict.rule, "notOffered" | "limit") {
+                        let text = if verdict.rule == "limit" {
+                            format!(
+                                "Lookup limit reached ({} per reply). Answer now with what you have.",
+                                run.setup.max_lookups
+                            )
+                        } else {
+                            format!(
+                                "Refused: {name} was switched off, so it was not run. Answer with what you have."
+                            )
+                        };
+                        self.note_decision(
+                            &mut round,
+                            &run.chat_id,
+                            name,
+                            None,
+                            &verdict,
+                            None,
+                            &limits,
+                            false,
+                        );
+                        round.results.push(request_record::result_value(
+                            name,
+                            ("limit", "not run"),
+                            "not run",
+                            &text,
+                        ));
+                        if offered.contains(name) {
+                            extra.push(
+                                json!({ "role": "tool", "tool_name": name, "content": text }),
+                            );
+                            last_tool_message = Some(extra.len() - 1);
+                        } else {
+                            notes.push(text);
+                        }
+                        continue;
+                    }
+                    let outcome = self.plugin_call(
+                        &run,
+                        &tool,
+                        args,
+                        (lookups.len() - changes_used - command_steps, max_lookups),
+                        &cancel,
+                        &mut sink,
+                    );
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        Some(&outcome.id),
+                        &outcome.verdict,
+                        outcome.answer,
+                        &limits,
+                        outcome.timed_out,
+                    );
+                    if outcome.outside
+                        && run.outside.as_ref().is_none_or(|o| o.how == Came::Offered)
+                    {
+                        run.outside = Some(Outside {
+                            name: tool.server_name.clone(),
+                            how: Came::Result,
+                        });
+                    }
+                    if outcome.ran && tool.kind != crate::mcp::config::Kind::Read {
+                        // It may have changed files: looking again is not a repeat.
+                        checks.forget_calls();
+                    }
+                    round.results.push(outcome.result);
+                    lookups.push(JsonValue::Object(outcome.lookup));
+                    extra.push(
+                        json!({ "role": "tool", "tool_name": name, "content": agent::data(&outcome.model) }),
+                    );
+                    last_tool_message = Some(extra.len() - 1);
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        break;
                     }
                     continue;
                 }
@@ -2185,7 +2326,7 @@ impl ChatService {
             }
             let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
-            if run.setup.developer
+            if run.tool_loop()
                 && (wants_more || repeat_limit)
                 && !stopped
                 && checks.stopped.is_none()
@@ -2200,6 +2341,7 @@ impl ChatService {
                         dev_tools::TOOL_NAMES.contains(&o.as_str())
                             || edits::is_write_tool(o)
                             || o == commands::NAME
+                            || run.setup.plugin_tool(o).is_some()
                     });
                 checks.stopped = if repeat_limit {
                     Some(StopReason::Repeats)
@@ -2287,7 +2429,11 @@ impl ChatService {
                 && skill_tool
                 && known_count > 0
                 && run.skills.can_offer_tool();
-            final_only = calls_used >= max_calls || !(dev_next || skill_next);
+            let plugin_next = wants_more
+                && checks.stopped.is_none()
+                && lookups.len() - changes_used - command_steps < max_lookups
+                && self.plugins_still_on(&run);
+            final_only = calls_used >= max_calls || !(dev_next || skill_next || plugin_next);
             if final_only {
                 extra.push(
                     json!({"role": "user", "content": format!("[Observatory] {FINAL_ANSWER}")}),
@@ -2507,6 +2653,9 @@ impl ChatService {
         if let Some(note) = run.compaction_note.take() {
             message.set("compactionNote", note);
         }
+        if let Some(note) = run.plugin_note.take() {
+            message.set("pluginNote", note);
+        }
         if let Some(note) = run.context_note.take() {
             message.set("contextNote", note);
         }
@@ -2697,8 +2846,12 @@ impl ChatService {
             }
             _ => state.workspace.clone(),
         };
-        let scope = call_scope(&workspace, tool, args);
-        evaluate(
+        let scope = if run.setup.plugin_tool(tool).is_some() {
+            self.plugin_scope(run, settings.as_ref(), tool)
+        } else {
+            call_scope(&workspace, tool, args)
+        };
+        let verdict = evaluate(
             &state,
             &CallFacts {
                 tool,
@@ -2709,7 +2862,9 @@ impl ChatService {
                 overwrite,
                 task_folders,
             },
-        )
+        );
+        // D20: a plug-in's result in this reply makes every change and plug-in action ask.
+        after_outside(verdict, run.outside.as_ref(), state.mode)
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
@@ -2950,6 +3105,12 @@ pub(super) struct TurnRun {
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
+    /// D20: why a plug-in is missing from this reply, or which of its tools changed.
+    pub(super) plugin_note: Option<String>,
+    /// D20: the plug-in whose result this reply read first, or read by the reply whose plan it
+    /// carries out: from then on commands and changes ask. Before that, the first plug-in whose
+    /// tools it is offered, which counts in Bypass. Never cleared.
+    pub(super) outside: Option<Outside>,
     compaction_note: Option<String>,
     failed_compaction: Option<Value>,
     pub(super) workspace_folders: Vec<String>,
@@ -2958,6 +3119,12 @@ pub(super) struct TurnRun {
 }
 
 impl TurnRun {
+    /// Whether the reply has tools of its own to run (the workspace's or a plug-in's), so its
+    /// calls are checked, answered and counted.
+    fn tool_loop(&self) -> bool {
+        self.setup.developer || !self.setup.mcp.is_empty()
+    }
+
     /// The texts sent with the question that are not the user's own words, each with what it
     /// is from: knowledge passages, then workspace excerpts.
     fn sent_texts(&self) -> Vec<(String, String)> {
@@ -2991,13 +3158,14 @@ impl ChatService {
     /// counts and error kinds only).
     fn note_round(&self, run: &TurnRun, outcome: &TurnOutcome) {
         let model = &run.setup.details.name;
+        let server = run.setup.destination().server_name();
         for r in &outcome.retries {
             self.events.record(
                 EventKind::Retry,
                 format!(
                     "Attempt {} for {model} failed ({}); retried after {:.1} s",
                     r.attempt,
-                    retry_reason(&r.error),
+                    retry_reason(server, &r.error),
                     r.waited_ms as f64 / 1000.0
                 ),
             );
@@ -3021,7 +3189,7 @@ impl ChatService {
                 self.events.record(
                     EventKind::ContextOverflow,
                     format!(
-                        "Ollama refused a request to {model}: about {} tokens for a context of {}",
+                        "{server} refused a request to {model}: about {} tokens for a context of {}",
                         n(needed),
                         n(available)
                     ),
@@ -3030,7 +3198,10 @@ impl ChatService {
             Some(kind) => {
                 self.events.record(
                     EventKind::Error,
-                    format!("A reply from {model} failed ({})", error_kind_text(kind)),
+                    format!(
+                        "A reply from {model} failed ({})",
+                        error_kind_text(server, kind)
+                    ),
                 );
             }
             None => {}
@@ -3113,29 +3284,31 @@ fn js_number(n: f64) -> Value {
 const MODEL_LOAD_EVENT_MS: u64 = 1000;
 
 /// A retried error in a few words (the event log never quotes an error's own text).
-fn retry_reason(error: &str) -> &'static str {
+fn retry_reason(server: &str, error: &str) -> String {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("not running") {
-        "Ollama not answering"
+    if lower.contains("not running") || lower.contains("not answering") {
+        format!("{server} not answering")
     } else if lower.contains("too long") || lower.contains("in time") {
-        "no answer in time"
+        "no answer in time".to_owned()
     } else {
-        "Ollama busy"
+        format!("{server} busy")
     }
 }
 
 /// An error kind in a few words, for the event log.
-fn error_kind_text(kind: ErrorKind) -> String {
+fn error_kind_text(server: &str, kind: ErrorKind) -> String {
     match kind {
-        ErrorKind::NotRunning => "Ollama not running".to_owned(),
+        ErrorKind::NotRunning => format!("{server} not running"),
         ErrorKind::Timeout => "timed out".to_owned(),
-        ErrorKind::Http(status) => format!("Ollama answered HTTP {status}"),
+        ErrorKind::Http(status) => format!("{server} answered HTTP {status}"),
         ErrorKind::Protocol => "unreadable reply".to_owned(),
         ErrorKind::Cloud => "cloud model refused".to_owned(),
         ErrorKind::NotLoopback => "address refused".to_owned(),
         ErrorKind::RequestRefused => "request refused".to_owned(),
         ErrorKind::Cancelled => "cancelled".to_owned(),
         ErrorKind::ContextOverflow { .. } => "context overflow".to_owned(),
+        ErrorKind::NeedsKey => "the server needs a key".to_owned(),
+        ErrorKind::NotSupported => "not supported by the server".to_owned(),
         ErrorKind::Io => "connection problem".to_owned(),
     }
 }
@@ -3364,6 +3537,7 @@ impl CallChecks {
                 || edits::is_write_tool(name)
                 || name == commands::NAME
         };
+        let is_plugin_tool = |name: &str| name.starts_with(crate::mcp::config::PREFIX);
         let is_offered = offered.iter().any(|o| o == name);
         if is_developer_tool(name) && !is_offered {
             let args = parse_arguments(raw.clone());
@@ -3372,7 +3546,11 @@ impl CallChecks {
             }
             return Pre::Normal(args);
         }
-        if name == LOAD_SKILL || !offered.iter().any(|o| is_developer_tool(o)) {
+        if name == LOAD_SKILL
+            || !offered
+                .iter()
+                .any(|o| is_developer_tool(o) || is_plugin_tool(o))
+        {
             return Pre::Normal(parse_arguments(raw.clone()));
         }
         let check = if is_offered {
@@ -3446,6 +3624,22 @@ pub(super) fn reply_too_long() -> String {
         "The reply was stopped: it passed {} MB of text, more than any real answer.",
         MAX_REPLY_BYTES / (1024 * 1024)
     )
+}
+
+/// A call's arguments as they arrive, or a note in their place when they are nested so deep that
+/// the chat file they are saved in could not be read again.
+fn readable_arguments(args: Value) -> Value {
+    use crate::mcp::offer::{MAX_DEPTH, too_deep};
+    let deep = match &args {
+        // As text they are parsed later; text too deep to parse becomes no arguments.
+        Value::String(text) => serde_json::from_str(text).is_ok_and(|v| too_deep(&v)),
+        other => too_deep(other),
+    };
+    if deep {
+        json!({ "note": format!("arguments left out: nested over {MAX_DEPTH} levels deep, over the limit") })
+    } else {
+        args
+    }
 }
 
 /// A tool call's arguments: an object, or JSON text holding one (else `{}`), as LOCAL.

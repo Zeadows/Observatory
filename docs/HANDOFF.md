@@ -31,9 +31,29 @@ IDs (F1…F22) used below.
     trackpad, a screen reader, a screen with scaling, Game mode with a real game, and Linux. The page was
     only driven in a headless browser with mock data (`app/preview`, flags `wf…` in `mock.js`), where
     400 boxes drew in about 6 ms a frame.
+  - Knowledge collections and both kinds of connection are the shared ones: `KnowledgeService::retrieve`
+    and `remote_ollama::Destination`. A box never offers tools, plug-in tools included.
   - Left out on purpose: the coding agent as a box, PDFs in File and Folder, pinch on a touch screen.
     Part 2 is images (stable-diffusion.cpp) and the MIT templates.
 
+- **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
+  server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
+  the full list of what works and doesn't:
+  `docs/architecture/2026-12-24-compatible-server-connection.md`.
+  - Code: `crates/observatory-ollama/src/compat.rs` (the second `InferenceProvider`),
+    `remote_ollama.rs` (both connections, `Kind`), `chat/service/turn.rs`, `compact.rs` and
+    `side_chat/service.rs` (all streams go through the provider), `settings/servercard.js` and
+    `serverfmt.js`. Tests: `compat_tests.rs`, `chat/service/server_tests.rs`,
+    `remote_ollama.rs`, `app/ui/tests/compatibleserver.test.js`.
+  - main (knowledge collections, branches and replay) is merged in. The existing tests for another
+    computer now run for both kinds of connection (`test_support.rs`: `both_kinds`,
+    `connect_elsewhere`), so a new consent test should use them too.
+  - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
+    run (the latter two are expected to work, from reading their source), no second computer was used, and nothing was looked at in the real window (the new
+    card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
+    tool calls, the thinking switch, the cached-token row and a request that is too long. Then
+    KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
+  - Not built: API keys, more than one saved server, and the later options in the design note.
 - **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
   contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,
@@ -63,6 +83,31 @@ IDs (F1…F22) used below.
   fail. Findings and the comparison table: `docs/architecture/2026-12-24-windows-command-sandbox.md`.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
+
+- **S15 chat branching and replay (2026-12-24, merged after an independent review,
+  not seen in the real window).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
+  `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
+  `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
+  - Its safety review (2026-12-24) found nine things, all fixed on the branch: a panic on Try again
+    or Edit inside a summarised part with a remote model (`switch::unchosen_summary`), a Chat Only
+    version keeping the other version's workspace access, "Allow for this chat" stored before its
+    card was known to be waiting, and smaller ones. The fixes have not been reviewed.
+  - **Not checked:** the real window, a real model, a screen reader, Linux.
+
+- **MCP plug-ins (D20), first version: merged, unverified in the real window** (2026-12-24;
+  the findings of two security reviews and of the
+  re-check are fixed, the last fixes are not reviewed again). Rust in `app/src-tauri/src/mcp/`
+  (`config` stored entries, `seal` the key that proves a confirmation, `launch` file checks and start, `client` JSON-RPC over stdio,
+  `manager` lifecycle, `offer` tools per reply, `service`/`bridge` commands, `presets`), the
+  reply side in `chat/service/plugins.rs`, the decisions in `permissions/engine.rs`
+  (`plugin_verdict`, `after_outside`). Page: `settings/pluginstab.js`, `chat/pluginpicker.js`,
+  `chat/pluginfmt.js`. Contract: "Stage D20" in the phase 2c contract. Tests run against
+  `app/src-tauri/examples/fake-mcp-server.rs`; a plain `cargo test` builds it, a run with a test
+  name needs `cargo build -p observatory-app --example fake-mcp-server` first. **Not done:** seen
+  in the real window, the native confirmation with a real program, any real plug-in (OpenZIM MCP
+  with its emptied environment included), Linux, and a self-test step.
 
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review

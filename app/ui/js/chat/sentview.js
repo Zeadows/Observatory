@@ -41,7 +41,7 @@ export const IMAGE_NOTE = 'Pictures appear as placeholders such as <image: photo
   + 'their data is part of the request but is never copied here.';
 
 /**
- * "Copy request (JSON)" for one round: the exact body sent to Ollama's /api/chat, rebuilt by the
+ * "Copy request (JSON)" for one round: the exact body sent to the model's server, rebuilt by the
  * core (`chat_request_body`). `load()` resolves that command's answer (fetched once per dialog).
  */
 function copyRequestButton(load, roundIndex, onBody) {
@@ -99,8 +99,10 @@ export function openSentView(msg, { requestBody = null } = {}) {
     ? `Options: ${view.options.join(' · ')}`
     : 'Options: none sent, so the model used its own settings.'));
   if (view.estimate.length) {
-    // S5: the estimate made before sending, next to what Ollama counted.
-    const ctxSection = section(body, 'Context', 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.');
+    // S5: the estimate made before sending, next to what the server counted.
+    const ctxSection = section(body, 'Context', view.server === 'Ollama'
+      ? 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.'
+      : 'Checked before sending. If it does not fit: your server decides what happens; some cut the start of the chat.');
     facts(ctxSection, view.estimate);
   }
 

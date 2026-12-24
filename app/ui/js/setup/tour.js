@@ -24,7 +24,7 @@ export const TOUR_MARKS = [
   {
     page: 'chat', target: '.msg-versions', fallback: '#chat-scroll',
     title: 'Reply versions',
-    text: 'Regenerate a reply or edit your message and each answer is kept. Arrows such as ‹ 1 / 2 › beside the reply switch between versions.',
+    text: 'Press Try again on a reply, or edit your message, and each answer is kept. Arrows such as ‹ 1 / 2 › beside the reply switch between versions.',
   },
   {
     page: 'chat', target: '#status-chip:not([hidden])', fallback: '#rail-areas',

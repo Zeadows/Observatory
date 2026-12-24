@@ -17,8 +17,6 @@ export const LIMITS = [
 /** A download size I can state before asking (Ollama's library lists it). Others: unknown. */
 export const EMBEDDING_BYTES = { 'nomic-embed-text': 274_000_000 };
 
-export const isRemoteModel = (name) => String(name ?? '').startsWith('@remote:');
-
 // ---- the Library page --------------------------------------------------------------------
 
 /** Under a collection's name: "3 sources · 41 files · 612 passages · 3.1 MB". */

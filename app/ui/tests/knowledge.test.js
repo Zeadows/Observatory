@@ -19,6 +19,8 @@ import { countsText, storeRows } from '../js/settings/backupfmt.js';
 // S16: Library › Knowledge, the Knowledge chip on the message box, and "Knowledge used".
 
 const REMOTE = '@remote:qwen3:8b';
+const REMOTE_SERVER = '@remote-server:0123456789abcdef0123456789abcdef:sample';
+const SERVER_HERE = '@server:0123456789abcdef0123456789abcdef:sample';
 const row = (id, name, extra = {}) => ({ id, name, state: 'ok', updatedAt: 't1', sources: 1, files: 2, indexed: 2, failed: 0, passages: 30, bytes: 2048, ...extra });
 const file = (label, extra = {}) => ({ id: label, label, state: 'indexed', reason: null, bytes: 10, passages: 3, pages: null, truncated: false, vectors: true, disk: 'same', ...extra });
 
@@ -146,18 +148,20 @@ test('a choice that could not be saved goes back, with the reason', async (t) =>
   assert.deepEqual(s.errors, ['The chat could not be saved.']);
 });
 
-test('a model on another computer holds Send back and says why; a deleted collection leaves the choice', async (t) => {
+for (const remote of [REMOTE, REMOTE_SERVER]) test(`a model on another computer (${remote.split(':')[0]}) holds Send back and says why; a deleted collection leaves the choice`, async (t) => {
   t.after(installDom());
-  const s = chipSetup({ chat: { id: 'chat-1', knowledge: ['a', 'gone'] }, model: REMOTE });
+  const s = chipSetup({ chat: { id: 'chat-1', knowledge: ['a', 'gone'] }, model: remote });
   await settle();
   assert.deepEqual(s.calls, [['chat-1', ['a']]], 'the deleted one is taken out of the saved choice');
   assert.match(s.knowledge.blocker(), /another computer/);
   assert.equal(s.line.hidden, false);
+  s.ctx.state.selectedModel = SERVER_HERE;
+  assert.equal(s.knowledge.blocker(), null, 'my own server on this PC may have passages');
   s.ctx.state.selectedModel = 'qwen3:8b';
   s.knowledge.sync();
   assert.equal(s.knowledge.blocker(), null);
   assert.equal(s.line.hidden, true);
-  s.ctx.state.selectedModel = REMOTE;
+  s.ctx.state.selectedModel = remote;
   buttonNamed(s.line, 'Turn Knowledge off').click();
   await settle();
   assert.equal(s.knowledge.blocker(), null);
@@ -458,7 +462,7 @@ test('a source says why only part of it was used, or that it was not looked for'
 
 test('the export dialog says that a JSON export holds the passages', (t) => {
   t.after(installDom());
-  const dlg = openExportDialog({}, 'chat-1', 'Boiler');
+  const dlg = openExportDialog({ branches: async () => ({ rows: [] }) }, 'chat-1', 'Boiler');
   const json = dlg.querySelectorAll('.export-format').find((l) => l.textContent.startsWith('JSON'));
   assert.match(json.textContent, /knowledge passages/);
   dlg.close();

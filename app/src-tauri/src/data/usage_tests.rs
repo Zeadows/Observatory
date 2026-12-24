@@ -797,3 +797,34 @@ fn speed_pairs_each_requests_output_with_its_own_writing_time() {
     assert_eq!((q.speed_left_out, q.speed_approximate), (0, 1));
     assert_eq!(r.totals.speed_approximate, 1);
 }
+
+/// A file can hold any number: the totals stop at the largest one instead of failing.
+#[test]
+fn absurd_counts_in_a_file_never_break_the_totals() {
+    let dir = TempDir::new();
+    let store = ChatStore::open(&dir.0).unwrap();
+    for _ in 0..2 {
+        let chat = store.create("m").unwrap();
+        store
+            .update(chat.id(), |c| {
+                for _ in 0..2 {
+                    c.messages_mut().push(reply(
+                        "m",
+                        "2026-03-01T10:00:00.000Z",
+                        Some(stats(u64::MAX, u64::MAX, u64::MAX, u64::MAX)),
+                        false,
+                        None,
+                    ));
+                }
+                true
+            })
+            .unwrap();
+    }
+    let totals = read_replies(&dir.0.join("chats")).totals;
+    assert_eq!(totals.completed, 4);
+    assert_eq!(
+        (totals.prompt_tokens, totals.output_tokens),
+        (u64::MAX, u64::MAX)
+    );
+    assert_eq!((totals.eval_ms, totals.total_ms), (u64::MAX, u64::MAX));
+}

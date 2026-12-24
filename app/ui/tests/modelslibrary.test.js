@@ -2,9 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../js/chat/fit.js';
 import { modelFit } from '../js/setup/setupfmt.js';
-import { deleteMessage, libraryFit, measuredPlacement, memoryText, quantNote, testDoneText, testedText, variantNotes } from '../js/pages/modelslibraryfmt.js';
+import { deleteMessage, libraryFit, measuredPlacement, memoryText, ollamaHere, quantNote, testDoneText, testedText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
+
+test('Local AI is offered while Ollama is off, whatever else answers', () => {
+  assert.equal(ollamaHere({ reachable: true, localReachable: true }), true);
+  assert.equal(ollamaHere({ reachable: true, localReachable: false }), false, 'your own server answers, Ollama does not');
+  assert.equal(ollamaHere({ reachable: false, localReachable: false }), false);
+  assert.equal(ollamaHere({ reachable: true }), true, 'only another computer’s models are used');
+});
 
 test('model fit matches the setup and chat fit check, context allowance included', () => {
   const card = (gib) => ({ memory_total_bytes: gib * GiB, memory_used_bytes: 5 * GiB });

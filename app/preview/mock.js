@@ -25,6 +25,9 @@
 //   'search'   type "rust" into the chat search
 //   'steps'    a Coding reply with text between its steps, waiting for an edit ('stepscmd': for
 //              `cargo check`; 'stepsdone': finished after that check was denied)
+//   'branches' with 'open' (and 'tools' for files): the newest chat has other versions; opens
+//              the branch tree
+//   'replay'   with 'open' and 'tools': opens Replay on the last agent reply
 //   'rename'   open the rename dialog for the newest chat
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
@@ -39,7 +42,14 @@
 //              embedding-only model (hidden from the chat picker)
 //   'pins'     one model is pinned to the top of the model picker
 //   'coding' / 'bypass'  the chat's profile is Coding (Manual or Bypass permissions)
-//   'pick-model' / 'pick-effort' / 'pick-perm'  open that picker once the page is ready
+//   'plugins'  D20: four plug-ins are set up (one running, one unverified and failed, one whose
+//              file changed, one copied from another PC); without it there are none. 'pluginon' switches the first on for
+//              the chat, 'pluginform' opens the form from the suggestion (route library),
+//              'plugintools' opens the first tool list, 'plugindef' what is sent about its first tool
+//   'askodd' with 'askplugin': arguments with hidden characters and a name like a trusted row
+//   'askplugin' with 'send+dev+ask': the waiting step is a plug-in call ('askafter' with
+//              'askchange': a change after a plug-in's result)
+//   'pick-model' / 'pick-effort' / 'pick-perm' / 'pick-plugin'  open that picker once the page is ready
 //   'fitopen'  on Models: open Fit to this PC ('fitapplied' applies its suggestions first,
 //              'fitdetails' opens every Details)
 //   'linkmenu' with 'open': right-click the first link in a reply
@@ -808,7 +818,7 @@ window.__WORKFLOW_MOCK__ = (() => {
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'knowledgeLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'compatibleServer', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'knowledgeLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\data');
@@ -824,6 +834,16 @@ window.__WORKFLOW_MOCK__ = (() => {
           if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password
               || address.pathname !== '/' || address.search || address.hash) return reject('Enter an HTTP or HTTPS server address with no login or path.');
           settings.remoteOllama = { address: address.origin, only: v.only === true };
+        }
+      }
+      else if (k === 'compatibleServer') { // stage 7: the shape settings_get gives it
+        if (v == null) settings.compatibleServer = null;
+        else {
+          const address = new URL(v.address.replace(/\/v1\/?$/, '').replace('//localhost', '//127.0.0.1'));
+          if (/(^|\.)(openai\.com|anthropic\.com)$/.test(address.hostname)) return reject(`${address.hostname} is a cloud service. Observatory only uses models on your own computers, so it can't be added.`);
+          const thisPc = address.hostname === '127.0.0.1';
+          settings.compatibleServer = { address: address.origin, private: true, thisPc, contextLength: v.contextLength ?? 4096,
+            defaultContextLength: 4096, approved: true, workspace: {} };
         }
       }
       else if (k === 'updates') settings.updates = { ...settings.updates, ...v };
@@ -1016,6 +1036,71 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   if (has('pinned')) {
     for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
   }
+  // D20: the plug-ins (mcp_get and friends; mcp/service.rs `state`).
+  const plugTool = (name, setting, kind, description, extra = {}) => ({ name, setting, kind, description, changed: false, saysChanges: false, tokens: 140, tooBig: false, saysNetwork: false, fingerprint: '5be2'.repeat(16), ...extra });
+  const LAUNCHER = 'This program is only a launcher: the code it runs is in another folder, and Observatory doesn’t check that code.';
+  const plug = (id, name, path, extra = {}) => ({ id, name, path, sha256: 'a3f1'.repeat(16), script: null, args: [], env: {}, enabled: true, timeoutSecs: 20,
+    unverified: null, unsealed: false, changedFile: null, status: { state: 'stopped' }, folder: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\plugins\\${id}`, tools: [], ...extra });
+  let plugServers = !has('plugins') ? [] : [
+    plug('offline-library', 'Offline library', 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', { args: ['D:\\Offline wikis'], unverified: LAUNCHER,
+      status: { state: 'running', pid: 4242, memoryBytes: 73400320, processes: 1 },
+      tools: [plugTool('search', 'allow', 'read', 'Search the articles in your library.'),
+        plugTool('get_article', 'ask', 'notSure', 'Read one article as plain text.', { tokens: 210 }),
+        plugTool('list_files', 'off', 'notSure', 'List the .zim files in the folder.', { changed: true }),
+        plugTool('build_index', 'off', 'read', 'Rebuild the search index.', { saysChanges: true }),
+        plugTool('query_everything_with_a_very_long_tool_name_indeed', 'off', 'notSure', '', { tooBig: true, tokens: 5200 })] }),
+    plug('notes', 'Notes', 'C:\\Program Files\\nodejs\\npx.exe', { args: ['-y', 'some-notes-server'],
+      unverified: 'This is a package runner: it downloads the code it runs. That code isn’t pinned, and Observatory can’t check it.',
+      status: { state: 'failed', reason: 'Notes did not answer within 10 seconds, so it was stopped.' } }),
+    plug('weather', 'Weather station', 'C:\\Tools\\weather-mcp.exe', { enabled: false,
+      changedFile: { path: 'C:\\Tools\\weather-mcp.exe', was: 'a3f1'.repeat(16), now: '09bc'.repeat(16) },
+      tools: [plugTool('now', 'ask', 'network', 'The current reading.')] }),
+    plug('copied', 'Copied here', 'C:\\Tools\\copied-mcp.exe', { enabled: false, unsealed: true, tools: [plugTool('look', 'ask', 'read', 'Look something up.')] }),
+  ];
+  const plugOn = new Set(has('pluginon') ? ['offline-library'] : []);
+  const plugState = (chatId) => ({
+    servers: plugServers.map((s) => ({ ...structuredClone(s), onHere: plugOn.has(s.id) })),
+    maxServers: 20,
+    presets: [{ id: 'offline-library', name: 'Offline library', summary: 'Searches and reads .zim files you have downloaded, such as Wikipedia, without going online.',
+      project: 'OpenZIM MCP', source: 'https://github.com/cameronrye/openzim-mcp', licence: 'MIT', checked: '2026-12-24',
+      install: 'uv tool install openzim-mcp', program: 'openzim-mcp.exe', unverified: LAUNCHER, folder: 'the folder with your .zim files' }],
+    kinds: [], timeout: { default: 20, min: 5, max: 120 }, maxOffered: 32,
+    chat: { id: chatId, coding: has('coding') || has('dev') || has('ask') || has('bypass'), plan: false, bypass: has('bypass') },
+    confirm: { available: !has('noconfirm'), note: has('noconfirm') ? CONFIRM_PENDING : null },
+  });
+  function plugCall(cmd, a) {
+    const s = plugServers.find((x) => x.id === (a.id ?? a.plugin?.id));
+    if (cmd === 'mcp_pick') return { path: a.kind === 'folder' ? 'D:\\Offline wikis' : 'C:\\Tools\\my-plugin.exe' };
+    if (cmd === 'mcp_tool_definition') {
+      const t = s?.tools.find((x) => x.name === a.tool);
+      if (!t) return reject('The plug-in has no tool with that name any more.');
+      return { fingerprint: t.fingerprint, name: `mcp__${s.id}__${t.name}`, description: t.description, cutFrom: null,
+        parameters: JSON.stringify({ type: 'object', properties: { query: { type: 'string', description: 'What to look for.\u202e Hidden text.' } }, required: ['query'] }, null, 2) };
+    }
+    if (cmd === 'mcp_save') {
+      const { id, script, ...rest } = a.plugin;
+      const next = { ...rest, script: script ? { path: script, sha256: '' } : null };
+      if (s) Object.assign(s, next, { enabled: false });
+      else plugServers.push(plug(rest.name.toLowerCase().replace(/\W+/g, '-'), rest.name, rest.path, { ...next, enabled: false }));
+    } else if (cmd !== 'mcp_get') {
+      if (!s) return reject('That plug-in is not there any more.');
+      if (cmd === 'mcp_set_chat') plugOn[a.on ? 'add' : 'delete'](s.id);
+      else if (cmd === 'mcp_set_tool') {
+        const t = s.tools.find((x) => x.name === a.tool);
+        if (a.kind) t.kind = a.kind;
+        if (a.setting) t.setting = a.setting;
+        t.changed = false;
+      } else if (a.action === 'enable') {
+        if (has('noconfirm')) return reject(CONFIRM_PENDING);
+        Object.assign(s, { enabled: true, changedFile: null, status: { state: 'running', pid: 77, memoryBytes: 41943040, processes: 1 } });
+        if (!s.tools.length) s.tools = [plugTool('echo', 'off', 'notSure', 'Says it back.')];
+      } else if (a.action === 'remove') plugServers = plugServers.filter((x) => x !== s);
+      else if (a.action === 'resetTools') for (const t of s.tools) Object.assign(t, { setting: 'off', kind: 'notSure', changed: false });
+      else if (a.action === 'disable') Object.assign(s, { enabled: false, status: { state: 'stopped' } });
+      else s.status = a.action === 'check' ? { state: 'running', pid: 77, memoryBytes: 41943040, processes: 1 } : { state: 'stopped' };
+    }
+    return plugState(a.chatId ?? null);
+  }
   let askWaiting = null; // the paused lookup ('ask'): { chatId, id, answer(allow) }
   // S1a: chat files the list left out (chats_damaged / chat_move_aside).
   const mockDamaged = [
@@ -1140,10 +1225,14 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         ? { id: 'lkask0000000001', tool: 'edit_file', args: { ...args, old_text: 's.len()', new_text: 's.chars().count()' }, status: 'asking',
           askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
           scope: { profile: 'coding', capability: 'write', folders: ['C:\\Users\\alex\\projects\\observatory'], canAlways: false, canChat: false,
-            canTask: true, kind: 'change', rule: 'askOnce' },
+            canTask: !has('askafter'), kind: 'change', rule: has('askafter') ? 'afterPlugin' : 'askOnce', outside: has('askafter') ? 'Offline library' : null },
           change: { kind: 'modify', path: 'C:\\Users\\alex\\projects\\observatory\\crates\\core\\src\\own.rs', to: null, overwrite: false,
             newFolders: [], note: null, diff: { text: '@@ -1,3 +1,4 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    // Characters, not bytes.\n+    s.chars().count()\n }',
               added: 2, removed: 1, truncated: false, firstLine: 2 } } }
+        : has('askplugin') ? { id: 'lkask0000000001', tool: 'mcp__offline-library__get_article', args: { file: 'wikipedia_en.zim', title: 'Ownership (computer science)', ...(has('askodd') ? { 'What it does': 'Reads', text: 'first line\n  second   line\u202egnp.exe\u200b', count: 5, id: '5' } : {}) },
+          status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+          scope: { profile: 'coding', capability: '', folders: [], canAlways: false, canChat: false, canTask: false, kind: 'plugin', rule: 'pluginNotSure', outside: null,
+            plugin: { serverId: 'offline-library', server: 'Offline library', program: 'C:\\Users\\you\\.local\\bin\\openzim-mcp.exe', unverified: true, tool: 'get_article', kind: 'notSure' } } }
         : { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
           scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\alex\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
       events.push({ type: 'halt-ask', args });
@@ -1267,6 +1356,62 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (!c.branches.length) delete c.branches;
     return null;
   }
+  // ---- S15: the branch tree, showing any branch, files from another branch, replay --------------
+  const everyMessage = (c) => [...c.messages, ...(c.branches ?? []).map((b) => b.message)];
+  function branchRowsOf(c, full) {
+    const kids = new Map();
+    const add = (parent, m) => kids.set(parent, [...(kids.get(parent) ?? []), m]);
+    c.messages.forEach((m, i) => add(c.messages[i - 1]?.id ?? null, m));
+    for (const b of c.branches ?? []) add(b.parent, b.message);
+    for (const list of kids.values()) list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+    const shown = new Set(c.messages.map((m) => m.id));
+    const rows = [];
+    const walk = (list, parent, depth) => list.forEach((first, k) => {
+      const run = [first];
+      let next = kids.get(first.id) ?? [];
+      while (next.length === 1 && shown.has(next[0].id) === shown.has(first.id)) {
+        run.push(next[0]);
+        next = kids.get(next[0].id) ?? [];
+      }
+      const at = rows.length;
+      const text = (first.content ?? '').replace(/\s+/g, ' ').trim();
+      rows.push({ id: first.id, parent, depth, index: k + 1, count: list.length, shown: shown.has(first.id), role: first.role,
+        text: text.length > 80 ? `${text.slice(0, 80)}…` : text, at: first.createdAt, messages: run.length,
+        changes: run.flatMap((m) => m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).length,
+        ...(full ? { content: structuredClone(run) } : {}) });
+      walk(next, at, depth + 1);
+    });
+    walk(kids.get(null) ?? [], null, 0);
+    return rows;
+  }
+  function showBranch(c, id) {
+    const up = [];
+    let at = id;
+    while (at && !c.messages.some((m) => m.id === at)) {
+      const entry = (c.branches ?? []).find((b) => b.message.id === at);
+      if (!entry) return 'That version is no longer in this chat';
+      up.unshift(at);
+      at = entry.parent;
+    }
+    for (const step of up) if (!c.messages.some((m) => m.id === step)) switchVersion(c, step);
+    return null;
+  }
+  function branchFilesOf(c) {
+    const calls = (m) => (m.lookups ?? []).filter((l) => l.plugin?.outcome && !['read', 'network'].includes(l.plugin.kind)).length;
+    const hidden = (c.branches ?? []).map((b) => ({ parent: b.parent, m: b.message }));
+    const replies = hidden.map(({ parent, m }) => ({
+      messageId: m.id, question: everyMessage(c).find((q) => q.id === parent)?.content?.slice(0, 80) ?? null, at: m.createdAt,
+      files: (m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).map((l) => ({ path: l.change.path, to: l.change.to ?? null, kind: l.change.kind })),
+      canUndo: true, reason: null,
+    })).filter((r) => r.files.length);
+    if (replies.length && has('branchkept')) {
+      replies[0].canUndo = false;
+      replies[0].reason = `${replies[0].files[0].path} was changed later in another version of this chat, so undoing this would lose that work. Undo that reply's changes first.`;
+    }
+    return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length,
+      pluginCalls: hidden.reduce((n, { m }) => n + calls(m), 0),
+      commandReplies: hidden.filter(({ m }) => calls(m) || (m.lookups ?? []).some((l) => l.command?.launched)).map(({ m }) => m.id) };
+  }
   function chatReply(c, busy = false, asking = null) {
     const chat = c ? structuredClone(c) : null;
     if (chat) delete chat.branches;
@@ -1364,12 +1509,18 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
 
   const REMOTE_MODEL = '@remote:00000000000000000000000000000000:';
   if (has('remote')) settings.remoteOllama = { address: 'http://192.168.1.20:11434', only: false };
+  if (has('server')) saveSettings({ compatibleServer: { address: 'http://127.0.0.1:8080' } });
+  const serverModels = () => (settings.compatibleServer ? [{
+    name: `@${settings.compatibleServer.thisPc ? '' : 'remote-'}server:${'1'.repeat(32)}:/models/Sample-8B-Q4_K_M.gguf`,
+    display_name: 'Sample-8B-Q4_K_M', machine: settings.compatibleServer.address, server: true,
+    remote: !settings.compatibleServer.thisPc, parameter_size: '8.2B', quantization: null, size_bytes: null,
+  }] : []);
   function modelCatalog() {
     const remote = settings.remoteOllama;
     const local = MODE === 'offline' || remote?.only ? [] : MODELS.map((model) => ({ ...model, machine: 'This computer' }));
-    if (!remote || !MODELS.length) return local;
+    if (!remote || !MODELS.length) return [...local, ...serverModels()];
     const info = MODELS[0];
-    return [...local, { ...info, name: REMOTE_MODEL + info.name, display_name: info.name, machine: remote.address }];
+    return [...local, { ...info, name: REMOTE_MODEL + info.name, display_name: info.name, machine: remote.address, remote: true }, ...serverModels()];
   }
 
   // ---- Fit to this PC (models_installed's `fit`, models_fit_save) ----
@@ -1415,7 +1566,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   async function invoke(cmd, a = {}) {
     switch (cmd) {
       case 'chat_models':
-        if (MODE === 'offline' && !settings.remoteOllama) return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
+        if (MODE === 'offline' && !settings.remoteOllama && !settings.compatibleServer) return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
         return { reachable: true, version: '0.12.3', models: modelCatalog(), error: null };
       case 'chats_list': {
         await filesChat;
@@ -1519,6 +1670,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (a.effort === 'default') delete settings.chatEffort[a.chatId ?? 'next'];
         else settings.chatEffort[a.chatId ?? 'next'] = a.effort;
         return clone();
+      case 'mcp_get': case 'mcp_pick': case 'mcp_save': case 'mcp_action': case 'mcp_set_tool': case 'mcp_set_chat': case 'mcp_tool_definition': return plugCall(cmd, a);
       case 'permissions_get': return permState(a.chatId ?? null);
       case 'permission_command_rules': {
         settings.commandRules = structuredClone(a.rules);
@@ -1535,7 +1687,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'chat_undo': {
         // H2: marks the reply's changes undone (the real core puts the files back first).
         const c = store.get(a.chatId);
-        const m = c?.messages.find((x) => x.id === a.messageId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
         if (!m) return reject('That reply is gone.');
         const undone = [];
         for (const l of m.lookups ?? []) {
@@ -1586,7 +1738,13 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'close_guard_set': return null;
       case 'close_guard_close': return null;
       case 'settings_save_model': return saveModel(a.prefs ?? {});
+      case 'compatible_server_save': return saveSettings({ compatibleServer: a.config });
       case 'models_details': {
+        if (/^@(?:remote-)?server:/.test(a.name)) {
+          return { ...structuredClone(Object.values(DETAILS)[0]), name: a.name, parameterSize: '8.2B', quantization: null,
+            maxContext: 40960, configuredContext: 8192, parameters: {}, cardDefaults: {}, tools: true, thinking: true, vision: false,
+            capabilities: ['completion', 'tools', 'thinking'], shape: {} };
+        }
         const name = a.name.startsWith(REMOTE_MODEL) ? a.name.slice(REMOTE_MODEL.length) : a.name;
         if (MODE === 'offline' && name === a.name) return reject("Couldn't reach Ollama. Start Ollama, then try again.");
         return DETAILS[name] ? structuredClone({ ...DETAILS[name], name: a.name }) : reject(`Model not found: ${a.name}`);
@@ -1599,10 +1757,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return true;
       case 'models_installed':
         return {
-          reachable: MODE !== 'offline' || Boolean(settings.remoteOllama),
+          reachable: MODE !== 'offline' || Boolean(settings.remoteOllama || settings.compatibleServer),
+          localReachable: MODE !== 'offline',
           models: modelCatalog().map((model) => ({
             name: model.name, sizeBytes: model.size_bytes, quantization: model.quantization,
-            displayName: model.display_name, machine: model.machine ?? 'This computer', remote: Boolean(model.display_name),
+            displayName: model.display_name, machine: model.machine ?? 'This computer', remote: Boolean(model.remote), server: Boolean(model.server),
             test: testResults.get(model.name) ?? null,
           })),
           testError: null,
@@ -1824,6 +1983,28 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (problem) return reject(problem);
         return chatReply(c);
       }
+      case 'chat_branch_show': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (running.has(c.id)) return reject('A reply is already being written in this chat');
+        const problem = showBranch(c, a.messageId);
+        return problem ? reject(problem) : chatReply(c);
+      }
+      case 'chat_branches': {
+        const c = store.get(a.chatId);
+        return c ? { rows: branchRowsOf(c, a.full) } : reject('That chat no longer exists.');
+      }
+      case 'chat_branch_files': {
+        const c = store.get(a.chatId);
+        return c ? branchFilesOf(c) : reject('That chat no longer exists.');
+      }
+      case 'chat_replay': {
+        const c = store.get(a.chatId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
+        if (!m) return reject('That reply is no longer in this chat');
+        const changed = (m.lookups ?? []).some((l) => l.change?.applied);
+        return { message: structuredClone(m), undo: { state: changed ? 'ok' : 'none', steps: [] } };
+      }
       // Review step 1: the preview's chats never move between computers; the choice is accepted.
       // `saved` shows nothing unless the preview flag `historysaved` is on; `forget` then clears it.
       case 'chat_history_choice': {
@@ -1864,9 +2045,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           forkAt(c, i);
         }
         if (cmd === 'chat_regenerate') {
-          if (c.messages.at(-1)?.role === 'assistant') {
-            replacedId = c.messages.at(-1).id;
-            forkAt(c, c.messages.length - 1);
+          const at = a.messageId ? c.messages.findIndex((m) => m.id === a.messageId) : c.messages.length - 1;
+          if (at < 0) return reject('That reply is no longer in this chat');
+          if (c.messages[at]?.role === 'assistant') {
+            replacedId = c.messages[at].id;
+            forkAt(c, at);
           }
         } else {
           userMessage = user(a.content, Date.now());
@@ -2183,7 +2366,26 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const first = () => document.querySelector('.chat-item .chat-open');
     // The list may wait for the sample files ('files'): click once it is there.
     const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
+    if (has('open') && (has('branches') || has('branchfiles'))) {
+      // An edited question, and a second answer to the first one, beside the newest chat's own.
+      const c = [...store.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0];
+      const original = c.messages.slice();
+      const at = (n) => iso(Date.now() - 6e4 + n * 1000);
+      const reply = (content, n) => ({ id: msgId(), role: 'assistant', content, model: c.model, createdAt: at(n), stopped: false, error: null });
+      forkAt(c, 1);
+      c.messages.push(reply('Another way to say it: think of ownership as a library book with one borrower.', 1));
+      showBranch(c, original.at(-1).id);
+      forkAt(c, original.length - 2);
+      c.messages.push({ id: msgId(), role: 'user', content: 'Can you show me the same thing with a struct instead?', createdAt: at(2) },
+        reply('Yes. A struct owns its fields, so moving the struct moves them too.', 3));
+    }
     if (has('open')) later(40, () => openFirst());
+    if (has('open') && has('branches')) later(260, () => document.querySelector('#chat-branches').click());
+    if (has('open') && has('branchfiles')) later(320, () => { const d = document.querySelector('.files-notice-list'); if (d) d.open = true; });
+    if (has('open') && has('replay')) {
+      later(260, () => [...document.querySelectorAll('.msg-replay')].at(-1)?.click());
+      later(500, () => { for (let i = 0; i < 4; i++) document.querySelector('[aria-label="Step forward"]')?.click(); });
+    }
     if (has('open') && has('over')) later(160, () => { const i = document.querySelector('#chat-input'); i.value = 'And how do lifetimes fit in?';
       i.dispatchEvent(new Event('input', { bubbles: true })); });
     if (has('open') && has('summarise')) {
@@ -2266,6 +2468,10 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (has('pick-model')) later(400, () => whenThere('#chat-model', (b) => b.click()));
     if (has('pick-effort')) later(400, () => whenThere('#chat-think', (b) => b.click()));
     if (has('pick-perm')) later(400, () => whenThere('.perm-chip', (b) => b.click()));
+    if (has('pick-plugin')) later(700, () => whenThere('.plugin-chip:not([hidden])', (b) => b.click()));
+    if (has('pluginform')) later(700, () => whenThere('.plugin-presets .btn', (b) => b.click()));
+    if (has('plugindef')) later(1200, () => whenThere('.plugin-tool-all:not(:disabled)', (b) => b.click()));
+    if (has('plugintools')) later(700, () => whenThere('.plugin-tools:not([hidden])', (d) => { d.open = true; }));
     if (has('fitopen')) {
       later(100, () => whenThere('.models-pc-fit > summary', (summary) => {
         summary.click();

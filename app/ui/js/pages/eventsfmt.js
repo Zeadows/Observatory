@@ -14,6 +14,8 @@ export const KIND_LABELS = {
   compaction: 'Summary',
   cancellation: 'Stopped',
   permission_decision: 'Permission',
+  mcp_server: 'Plug-in',
+  mcp_call: 'Plug-in call',
 };
 
 /** Kinds shown with a warning colour. */

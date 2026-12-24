@@ -672,9 +672,10 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
     // the notes) is never rolled back by a restore: trust and approvals in the backup were
     // given before the changes since, so they ask again, and a step cut off by a crash is
     // still checked at launch.
-    let remote_state = crate::permissions::mode::remote_state(
-        &crate::permissions::restore::read_settings(&paths.settings),
-    );
+    // D20: this PC's plug-ins stay as they are too: a backup never adds, changes or enables a
+    // program.
+    let own_settings = crate::permissions::restore::read_settings(&paths.settings);
+    let remote_state = crate::permissions::mode::remote_state(&own_settings);
     let existed = state_entries(&paths.data);
     let aside = rollback_dir(paths);
     if fs::symlink_metadata(&aside).is_ok() {
@@ -735,7 +736,13 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
         // the backup's own grants are never in effect on their own: a crash before the commit
         // rolls everything back, and a failed write is a failed restore (rolled back too).
         hook(&Step::SafetyState)?;
-        write_safety_state(paths, keep_permissions.as_ref(), &remote_state).map_err(fail)?;
+        write_safety_state(
+            paths,
+            keep_permissions.as_ref(),
+            &remote_state,
+            &own_settings,
+        )
+        .map_err(fail)?;
         hook(&Step::Commit)?;
         let mut done = journal.clone();
         done["phase"] = json!("committed");
@@ -795,12 +802,13 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
 /// F4 and H9: writes the safety state from before the restore into the restored
 /// `settings.json`, in one write: the kept permission settings when the owner did not confirm
 /// the backup's broader ones (S2b), and the record of changes from another computer, which a
-/// restore never rolls back. Written only when the restored settings would differ. An error
-/// stops the restore before its commit point.
+/// restore never rolls back, and this PC's plug-ins (D20). Written only when the restored
+/// settings would differ. An error stops the restore before its commit point.
 fn write_safety_state(
     paths: &AppPaths,
     kept: Option<&Value>,
     before: &Value,
+    own: &observatory_chats::Settings,
 ) -> Result<(), String> {
     use crate::permissions::mode::carry_remote_state as carry;
     let merge = |s: &mut observatory_chats::Settings| {
@@ -808,6 +816,7 @@ fn write_safety_state(
             crate::permissions::restore::put_back(s, kept);
         }
         carry(s, before);
+        crate::mcp::config::carry(s, own);
     };
     let store = observatory_chats::SettingsStore::open(&paths.data).map_err(|e| e.to_string())?;
     let restored = store.get().map_err(|e| e.to_string())?;

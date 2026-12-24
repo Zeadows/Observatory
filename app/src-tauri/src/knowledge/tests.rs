@@ -1093,7 +1093,14 @@ fn a_stored_network_path_is_never_touched() {
     stored["files"][1]["label"] = json!("../b.md");
     fs::write(&path, stored.to_string()).unwrap();
     let shown = case.svc.get(&id).unwrap()["sources"][0]["files"].clone();
-    assert_eq!(shown[0]["disk"], "unchecked", "{shown}");
+    // On Linux a backslash is an ordinary character in a file name, so the first label is just a
+    // file that isn't in the folder; only Windows reads it as a network path.
+    let network_label = if cfg!(windows) {
+        "unchecked"
+    } else {
+        "missing"
+    };
+    assert_eq!(shown[0]["disk"], network_label, "{shown}");
     assert_eq!(shown[1]["disk"], "unchecked", "{shown}");
 }
 

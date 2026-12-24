@@ -5,6 +5,49 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Plug-ins (local MCP servers), first version
+
+Built and tested against a fake plug-in only: no real one has been run, and none of it has been
+seen in the real window yet.
+
+- **Library › Plug-ins.** I can add programs on this PC that give the model more tools. A
+  plug-in runs as me and can do anything I can do; Observatory says so and doesn't call it
+  sandboxed. Enabling one opens a system window with the program, its hash and signer, the
+  arguments and the environment. The file is checked again before every start: if it changed,
+  the plug-in is switched off and I'm shown the old and the new hash. Only the program and its
+  script are checked, not the libraries they load, and the window says so.
+- **A copied settings file enables nothing.** My confirmation is sealed with a key that stays in
+  this PC's data folder and is never backed up. An entry copied from elsewhere or edited by hand is
+  switched off, its tools ask again, and Library says to confirm it again. This doesn't stop a
+  program that already runs as me, which could read the key.
+- **Off unless I say so.** Every tool starts off, then asks on each call. I say what a tool does
+  (reads, changes, runs programs, uses the network, not sure) and may let one run without
+  asking; "Not sure" always asks. A plug-in is used only in the chats I switch it on in, with
+  the Plug-ins button in the message box, until Observatory closes. With none on, requests are
+  exactly what they were before.
+- **Commands and changes ask after a plug-in's result.** Once a reply has read one, every later
+  command and file change in it needs my approval in every permission mode, Bypass and trusted
+  projects included, and the card says why. Carrying out a plan written after such a result asks
+  the same way. In Bypass they ask as soon as a plug-in is on in the chat, because its tools'
+  descriptions are its own text too.
+- **What I approve is what is sent.** The card shows a call's arguments in a box of their own, with
+  hidden characters written out. Each tool has "Show everything sent to the model", and it can
+  only be switched on from a page that shows its current definition.
+- **Seen and stoppable.** "What was sent" shows the plug-in, tool, arguments and result of each
+  call; the log and the event list never hold arguments or results. A plug-in starts when a chat
+  needs it, stops after 10 idle minutes, and ends with everything it started when Observatory
+  closes.
+- **Package runners** such as `npx` and `uvx` work but are marked "Unverified" everywhere: they
+  download code that can't be checked. So are launchers whose code is elsewhere and plug-ins whose
+  environment loads other code. A plug-in that needs a key or password can't be set up
+  yet, and a model on another computer never gets plug-ins.
+- **A suggestion for an offline library:** the form for OpenZIM MCP (MIT), which reads `.zim`
+  files. Nothing is downloaded by Observatory, and I haven't run it yet.
+- **With versions, Replay and Knowledge.** A version that isn't shown but ran plug-in calls that
+  may have changed files is named, like one that ran commands. Replay names a plug-in's steps and
+  says how each ended. A plug-in and knowledge collections can be on in the same chat.
+- Restoring a backup keeps this PC's plug-ins and never adds one.
+
 ### Added
 
 - **Knowledge collections.** Library › Knowledge holds named sets of files and folders on this PC
@@ -17,7 +60,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   sent" shows them exactly as sent. When it is off, nothing about it is sent.
 - Indexing and search stay on this PC. They use the embedding model Coding already uses
   (`nomic-embed-text` by default), or keywords only without one. Passages are never sent to
-  Ollama on another computer: such a message is refused until Knowledge is turned off.
+  another computer: such a message is refused until Knowledge is turned off.
 - Collections are in backups, restores and Settings › Usage. A collection file that can't be read
   is moved aside and reported, never replaced by an empty one. Their limits are settings.
 - Every message that carries passages says never to follow instructions found in them. In Coding
@@ -39,24 +82,79 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - Importing a workflow file runs nothing and brings no paths along. Before the first run of an imported
   workflow, or when a workflow can do something new, Observatory lists the models, files and folders it uses
   and asks. Text from files and models goes to a model as marked data, never as instructions, and
-  text from files, folders and collections never goes to another computer.
+  text from files, folders and collections never goes to another computer, whether that runs Ollama or
+  a server of my own. A server of my own on this PC works like Ollama here. No box offers a model tools
+  or plug-ins.
 - Workflows are in backups, restores and Settings › Usage.
+- **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
+  OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off
+  until I add an address. It is built for streaming, Stop, retries, tool calls with their checks,
+  thinking text, images (when the server says the model sees them), Side Chat, summaries and Coding.
+  - **So far I have only tested it with stand-in servers, not a real one.** `llama-server` was
+    built against its documentation. KoboldCpp and TabbyAPI are expected to work, untested. How
+    well tool calls, images and thinking work depends on the server and the model.
+  - Internet addresses and known cloud services are refused, also when a host name points to one.
+    API keys aren't supported yet, and a server that wants one says so.
+  - A server on another computer follows the rules of Ollama on another computer, with an approval
+    of its own: the earlier-messages question, and workspace access that starts off.
+  - What the server reports is used: context length, tools, images, whether thinking can be
+    switched and its effort levels. When it doesn't report a context length, the setting for it
+    counts. Until I set that, 4,096 is shown as assumed, and older messages are only summarised
+    when a request would not fit it.
+  - A chat that is too long: Observatory asks Ollama to refuse it, but a server of my own decides
+    for itself, and some cut the start of the chat. The context meter says so.
+  - A server that sends a reply only once all of it is written has 10 minutes to do so.
+  - The model picker and Models page say which server a model is on. "What was sent" names the
+    server and API, shows the exact request, and shows how many prompt tokens came from the
+    server's cache. Counts a server leaves out show as unavailable, never as 0.
+  - Observatory doesn't manage the server: its models can't be downloaded, unloaded, deleted,
+    tested or fitted from the app, and Game mode says it left the server's model loaded.
+
+### Chat branches and replay
+
+Built and tested; not yet checked in the real window. Design:
+`docs/architecture/2026-12-24-branching-and-replay.md`.
+
+- **Try again on any reply.** It was "Regenerate" and worked on the last reply only. The old reply
+  and everything after it stay as another version, as they do when I edit a message.
+- **Branches panel.** A chat with more than one version has a Branches button. It opens a small
+  tree beside the chat, and choosing a row shows that branch. The "‹ 2 / 3 ›" switcher is unchanged.
+- **Switching versions never changes files.** When the files may hold another version's changes, the
+  chat says so, names the files and offers that reply's Undo. Undo is refused, with the reason,
+  when a later change in another version touches the same file or folder.
+- **Permission doesn't cross versions.** "Allow for this chat" and Bypass end when the version
+  changes. A version gets back the stricter mode its last reply ran in, and is Chat Only again if
+  that reply had no workspace tools. Neither ever gets wider.
+- **Replay.** A reply that used tools has a Replay button: its thinking, tool calls, approvals,
+  diffs, commands and output in order, with a scrubber and arrow keys. It only reads, and says when
+  a record is incomplete. New replies also record where each request's text and thinking ended.
+- Search finds text in versions that aren't shown and says so. The Markdown export can include
+  other versions; by default it has the conversation shown.
+- Existing chats open unchanged, and the file format is the same.
 
 ### Changed
 
+- The Models page offers Turn on Local AI while this PC's Ollama is off, even when another
+  connection answers.
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
   search) switched off (`OLLAMA_NO_CLOUD=1`). An Ollama you start yourself is not changed.
 - The chat export dialog says that a JSON export holds the knowledge passages and tool results its
   replies used.
 - The README opens with what Observatory is, what is different about it and how to get it.
 
+### Fixed
+
+- A tool call with arguments nested over about 115 levels deep was saved, and the chat could then not
+  be opened again. Such arguments are now left out with a note, and chats already saved that way
+  (up to 256 levels) open again.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
-- A connection to any compatible local server; project memory.
+- Web search and the offline library through plug-ins; quick-ask hotkey.
+- Project memory.
 - Pictures in Workflows, made in the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 

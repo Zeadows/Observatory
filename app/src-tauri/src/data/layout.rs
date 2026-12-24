@@ -404,6 +404,7 @@ mod tests {
         fs::write(d.join("logs/observatory.log"), "x").unwrap();
         fs::write(d.join("settings.json"), "{}").unwrap();
         fs::write(d.join("observatory.lock"), "").unwrap();
+        fs::write(d.join("plugins.key"), [1; 32]).unwrap();
         fs::write(d.join("credentials.json"), "{\"token\":1}").unwrap();
         let c = collect(d).unwrap();
         let rels: Vec<&str> = c.files.iter().map(|f| f.rel.as_str()).collect();
@@ -423,6 +424,7 @@ mod tests {
             "exports",
             "observatory.lock",
             "downloads",
+            "plugins.key",
         ] {
             assert!(c.excluded.iter().any(|e| e == ex), "{ex}");
         }
