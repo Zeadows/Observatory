@@ -20,6 +20,7 @@ import { startQuickTray } from '../js/quicktray.js';
 import { cancelAnnouncements } from '../js/announce.js';
 import { startCloseGuard, setLeaveGuard } from '../js/leaveguard.js';
 import { summaryRows } from '../js/chat/sentfmt.js';
+import { viewFrom } from '../js/chat/view.js';
 import { quickStart, rangeChoices, defaultRange, rangeProblem } from '../js/chat/compactfmt.js';
 
 const ui = fileURLToPath(new URL('..', import.meta.url));
@@ -433,6 +434,23 @@ test('the first close asks once, and the answer reaches the core', async () => {
     assert.equal(answers.at(-1), 'app_quit');
     assert.match(read('js/appmenu.js'), /'Quit Observatory', '', \(\) => runAction\('app:quit'\)/);
   } finally { cancelAnnouncements(); undo(); }
+});
+
+test('a model picked in the main window survives a quick ask in that chat', () => {
+  const made = [];
+  const makeView = (chat, versions) => {
+    const view = { chat, versions, model: null, setReadOnly(v) { this.readOnly = v; }, setVersionsNotice(v) { this.notice = v; } };
+    made.push(view);
+    return view;
+  };
+  const fresh = viewFrom(makeView, { chat: { id: 'c1' }, readOnly: 'newer' }, { model: 'gemma3:4b' });
+  assert.equal(fresh.model, 'gemma3:4b');
+  assert.deepEqual([fresh.chat.messages, fresh.readOnly, fresh.notice, fresh.versions], [[], 'newer', null, null]);
+  assert.equal(viewFrom(makeView, { chat: { id: 'c1' } }).model, null);
+  // Both ways the page reads such a chat again: the one on screen, and one opened later.
+  const page = read('js/pages/chat.js');
+  assert.match(page, /const fresh = viewFrom\(makeView, reply, view\)/);
+  assert.match(page, /if \(!view \|\| view\.stale\)[\s\S]{0,600}view = viewFrom\(makeView, reply, view\)/);
 });
 
 test('Quit asks about unsaved text and then ends Observatory; a plain close does not say quit', async () => {

@@ -27,7 +27,7 @@
 
 import { chatApi } from '../chat/api.js';
 import { errorText, selectedModelBlocker, isRemoteId } from '../chat/chatfmt.js';
-import { ChatView, chatIcon } from '../chat/view.js';
+import { ChatView, chatIcon, viewFrom } from '../chat/view.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { toast } from '../chat/dialog.js';
 import { undoResultText } from '../chat/difffmt.js';
@@ -311,19 +311,17 @@ export function startChat(tauri, settings) {
     }
     const token = ++openToken;
     let view = views.get(id);
-    if (!view) {
+    if (!view || view.stale) {
       try {
-        const { chat, busy, asking, readOnly, versions, versionsNotice } = (await api.get(id)) ?? {};
+        const reply = (await api.get(id)) ?? {};
+        const { chat, busy, asking } = reply;
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
           ctx.refreshList();
           return;
         }
-        chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
-        view = makeView(chat, versions ?? null);
-        view.setReadOnly(readOnly ?? null); // a chat from a newer version (S1a)
-        view.setVersionsNotice(versionsNotice ?? null); // saved versions set aside (S6a review)
+        view = viewFrom(makeView, reply, view);
         views.set(id, view);
         trimCache();
         if (busy) {
@@ -345,16 +343,14 @@ export function startChat(tauri, settings) {
     // A chat this page writes or watches already follows its reply.
     if (!view || turns.has(view) || waiting.has(view)) return;
     if (view !== state.current) {
-      views.delete(id); // read again when it is opened
+      view.stale = true; // read again when it is opened
       return;
     }
     if (view.editing) return; // never under text being typed; reopening the chat shows it
     let reply = null;
     try { reply = await api.get(id); } catch { return; }
     if (!reply?.chat || state.current !== view || view.editing || turns.has(view) || waiting.has(view)) return;
-    reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
-    const fresh = makeView(reply.chat, reply.versions ?? null);
-    fresh.setReadOnly(reply.readOnly ?? null);
+    const fresh = viewFrom(makeView, reply, view);
     views.set(id, fresh);
     show(fresh, { focus: false });
     if (reply.busy) ctx.watchBusy(fresh);
