@@ -76,6 +76,7 @@ export const MOTIONS = [
  *  permission chip and Send always show. */
 export const CHIPS = [
   ['chipAttach', 'attach', 'Attach'],
+  ['chipKnowledge', 'knowledge', 'Knowledge'], // S16: still shown in a chat where it is on
   ['chipThinking', 'thinking', 'Thinking'],
   ['chipContext', 'context', 'Context meter'],
   ['chipModel', 'model', 'Model'],
@@ -90,7 +91,7 @@ export const INTERFACE_DEFAULTS = {
   monitorStrip: false, showLabs: true, renderMaths: true, colourCode: true, chatWidth: 'comfortable',
   fontFamily: 'default', lineSpacing: 'default', sidebarSide: 'left', sidebarStart: 'remember',
   statusChip: 'right', stripPlace: 'top', motion: 'system',
-  chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
+  chipAttach: true, chipKnowledge: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
 };
 
 /** S12b: the words of `data-chips-hidden` for these interface settings ('' when all show). */

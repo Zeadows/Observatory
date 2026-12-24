@@ -32,6 +32,8 @@ export function startComposer(ctx) {
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
     const modelBlocker = selectedModelBlocker(state.models, state.selectedModel);
     if (modelBlocker) return modelBlocker;
+    const knowledge = ctx.knowledge?.blocker(); // S16: never to another computer
+    if (knowledge) return knowledge;
     if (tray.reading) return 'Wait until the attached files have been read';
     if (!inputEl.value.trim() && !tray.ready().length) return 'Type a message first';
     // S5: over 100% of the model's memory (estimate) until "Send anyway" (chat/meter.js).
@@ -39,6 +41,7 @@ export function startComposer(ctx) {
   }
 
   function renderComposer() {
+    ctx.knowledge?.sync(); // S16: the chip follows the chat and the model
     ctx.scheduleEstimate?.(); // S5: the meter follows the draft and its files (debounced)
     ctx.historyNote?.sync(); // the saved history choice follows the chat, model and replies
     const ctl = state.current && turns.get(state.current);

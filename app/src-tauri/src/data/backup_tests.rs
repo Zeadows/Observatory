@@ -78,6 +78,8 @@ fn a_backup_holds_exactly_the_state_byte_for_byte_and_verifies() {
         "skills/writer/SKILL.md".to_owned(),
         "skills-audit.jsonl".to_owned(),
         format!("trash/{}/chat.json", fx::TRASH_ENTRY),
+        format!("knowledge/{}/collection.json", fx::COLLECTION),
+        format!("knowledge/{0}/{0}.json", fx::COLLECTION),
         "observatory-data.json".to_owned(),
     ] {
         assert!(inside.contains_key(&rel), "{rel} is in the backup");
@@ -110,9 +112,10 @@ fn a_backup_holds_exactly_the_state_byte_for_byte_and_verifies() {
             m.counts.chats,
             m.counts.uploads,
             m.counts.skills,
-            m.counts.trash
+            m.counts.trash,
+            m.counts.knowledge
         ),
-        (2, 2, 1, 1)
+        (2, 2, 1, 1, 1)
     );
     for name in [
         "logs",
@@ -400,6 +403,10 @@ impl StoreLocks for ChatLocks {
                 .map_err(|e| io::Error::other(e.to_string()))?,
             _ => copy(),
         }
+    }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        copy();
     }
 }
 

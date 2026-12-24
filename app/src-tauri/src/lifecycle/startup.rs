@@ -242,6 +242,11 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
             "Skills won’t load until it is a folder.",
         ),
         (
+            &paths.knowledge,
+            "knowledge",
+            "Knowledge collections won’t work until it is a folder.",
+        ),
+        (
             &paths.exports,
             "exports",
             "Exporting chats won’t work until it is a folder.",
@@ -420,6 +425,7 @@ impl Services {
                     skills,
                     audit,
                     trash,
+                    knowledge: service.knowledge(),
                 },
                 Arc::clone(&picker),
                 Arc::clone(&chosen),

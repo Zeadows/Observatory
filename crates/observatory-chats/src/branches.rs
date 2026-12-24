@@ -17,6 +17,8 @@
 //! - **Switching** to another version ([`Chat::switch_version`]) moves the current tail from that
 //!   point into `branches` the same way, then takes the chosen version back out, followed by its
 //!   most recently shown continuation (the newest child entry at each step), until the path ends.
+//!   [`Chat::show_message`] does the same for a version several choices away (the branch tree,
+//!   [`Chat::branch_tree`]).
 //! - Versions of one message are ordered by `createdAt` (then id), so "1/3" is the oldest.
 //! - **No branches = no key.** A chat that never had a version has no `branches` key, so its
 //!   file is byte-for-byte what it was; the key is removed again when it empties.
@@ -59,6 +61,24 @@ pub struct Versions {
     pub ids: Vec<String>,
 }
 
+/// What showing a version answers when the chat has no such message (or no path to it).
+const VERSION_GONE: &str = "That version is no longer in this chat";
+
+/// One row of the branch tree (S15): a run of messages with no choice in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchRow {
+    /// The run's message ids, in order (never empty).
+    pub ids: Vec<String>,
+    /// The row this one continues, as an index into the tree. `None` at the chat's start.
+    pub parent: Option<usize>,
+    pub depth: usize,
+    /// Which version it is (1-based, oldest first) of how many.
+    pub index: usize,
+    pub count: usize,
+    /// Part of the conversation shown.
+    pub shown: bool,
+}
+
 /// A well-formed entry's parent and message id.
 fn entry_parts(entry: &JsonValue) -> Option<(Option<&str>, &str)> {
     let o = entry.as_object()?;
@@ -79,6 +99,25 @@ fn entry_created(entry: &JsonValue) -> &str {
         .and_then(|m| m.get("createdAt"))
         .and_then(JsonValue::as_str)
         .unwrap_or("")
+}
+
+/// A branch the tree has still to walk: its first message, the row it continues, its depth, its
+/// 1-based place among its versions and how many there are.
+type Todo<'a> = (&'a str, Option<usize>, usize, usize, usize);
+
+/// Queues the versions that follow `parent`, so that the oldest is taken first.
+fn push_children<'a>(
+    children: &mut HashMap<Option<&'a str>, Vec<&'a str>>,
+    todo: &mut Vec<Todo<'a>>,
+    parent: Option<&'a str>,
+    row: Option<usize>,
+    depth: usize,
+) {
+    let list = children.remove(&parent).unwrap_or_default();
+    let count = list.len();
+    for (i, id) in list.into_iter().enumerate().rev() {
+        todo.push((id, row, depth, i + 1, count));
+    }
 }
 
 fn new_entry(parent: Option<&str>, message: Message) -> JsonValue {
@@ -194,43 +233,63 @@ impl Chat {
     /// with the continuation it had when it was last shown. `Err` (nothing changed) when there is
     /// no such version or it does not sit next to the conversation shown.
     pub fn switch_version(&mut self, message_id: &str) -> Result<(), String> {
-        let list = self.branch_list()?;
         if self.messages().iter().any(|m| m.id() == message_id) {
             return Ok(()); // already shown
         }
-        let Some(parent) = list
-            .iter()
-            .filter_map(entry_parts)
-            .find(|(_, id)| *id == message_id)
-            .map(|(p, _)| p.map(str::to_owned))
-        else {
-            return Err("That version is no longer in this chat".to_owned());
+        let parents = self.parents();
+        let Some(parent) = parents.get(message_id) else {
+            return Err(VERSION_GONE.to_owned());
         };
-        let at = match &parent {
-            None => 0,
-            Some(p) => match self.messages().iter().position(|m| m.id() == p) {
-                Some(i) => i + 1,
-                None => {
-                    return Err(
-                        "That version belongs to a part of the chat that isn't shown".to_owned(),
-                    );
-                }
-            },
+        if let Some(p) = parent
+            && !self.messages().iter().any(|m| m.id() == p)
+        {
+            return Err("That version belongs to a part of the chat that isn't shown".to_owned());
+        }
+        self.show_message(message_id)
+    }
+
+    /// Shows the branch that `message_id` is in, however many choices away it is (S15: the
+    /// branch tree). The messages between it and the conversation shown come back with it, then
+    /// the continuation it had when it was last shown. The conversation shown from that point is
+    /// kept as a version. `Err` (nothing changed) when no path from the chat's start reaches it.
+    pub fn show_message(&mut self, message_id: &str) -> Result<(), String> {
+        if self.messages().iter().any(|m| m.id() == message_id) {
+            return Ok(()); // already shown
+        }
+        let parents = self.parents();
+        // From the wanted message up to the first one that is shown.
+        let mut chain: Vec<String> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut at = message_id;
+        let from = loop {
+            let Some(parent) = parents.get(at) else {
+                return Err(VERSION_GONE.to_owned());
+            };
+            if !seen.insert(at) {
+                return Err(VERSION_GONE.to_owned()); // a damaged file's loop
+            }
+            chain.push(at.to_owned());
+            match parent {
+                None => break 0,
+                Some(p) => match self.messages().iter().position(|m| m.id() == p) {
+                    Some(i) => break i + 1,
+                    None => at = p,
+                },
+            }
         };
-        self.fork_at(at)?;
+        self.fork_at(from)?;
         let mut list = self.branch_list()?;
-        let mut want: Option<String> = Some(message_id.to_owned());
-        let mut parent = parent;
+        let mut parent = from
+            .checked_sub(1)
+            .map(|i| self.messages()[i].id().to_owned());
         loop {
-            // The chosen version first; then, step by step, the newest stored child of the
+            // The chosen messages first; then, step by step, the newest stored child of the
             // message just shown (the continuation that was shown last).
-            let pick = list.iter().enumerate().rev().find_map(|(i, e)| {
-                let (p, id) = entry_parts(e)?;
-                let fits = match &want {
-                    Some(w) => id == w,
-                    None => p == parent.as_deref(),
-                };
-                (fits && p == parent.as_deref()).then_some(i)
+            let want = chain.pop();
+            let pick = list.iter().rposition(|e| {
+                entry_parts(e).is_some_and(|(p, id)| {
+                    p == parent.as_deref() && want.as_deref().is_none_or(|w| w == id)
+                })
             });
             let Some(i) = pick else { break };
             let JsonValue::Object(mut entry) = list.remove(i) else {
@@ -242,10 +301,115 @@ impl Chat {
             let message = Message::from_object(fields);
             parent = Some(message.id().to_owned());
             self.messages_mut().push(message);
-            want = None;
         }
         self.put_branch_list(list);
         Ok(())
+    }
+
+    /// Every message's parent (`None` for a first message), shown or not. A message that is
+    /// shown keeps its place in the conversation if a damaged file also lists it as hidden.
+    pub fn parents(&self) -> HashMap<String, Option<String>> {
+        let mut out = HashMap::new();
+        if let Some(JsonValue::Array(list)) = self.get(BRANCHES) {
+            for (parent, id) in list.iter().filter_map(entry_parts) {
+                // The newest entry of an id counts, as when a version is shown again.
+                out.insert(id.to_owned(), parent.map(str::to_owned));
+            }
+        }
+        let mut parent: Option<String> = None;
+        for m in self.messages() {
+            out.insert(m.id().to_owned(), parent.replace(m.id().to_owned()));
+        }
+        out
+    }
+
+    /// The ids on the same branch line as `message_id`: itself, every message before it and
+    /// every message that follows it in any branch. A message outside this set belongs to
+    /// another branch (S15: the undo rule). Just the id itself when it isn't in the chat.
+    pub fn same_line(&self, message_id: &str) -> HashSet<String> {
+        Self::line_in(&self.parents(), message_id)
+    }
+
+    /// [`Self::same_line`] with [`Self::parents`] already read, for asking about many messages.
+    pub fn line_in(parents: &HashMap<String, Option<String>>, message_id: &str) -> HashSet<String> {
+        let mut line = HashSet::from([message_id.to_owned()]);
+        let mut at = parents.get(message_id).cloned().flatten();
+        while let Some(id) = at {
+            at = parents.get(&id).cloned().flatten();
+            if !line.insert(id) {
+                break; // a damaged file's loop
+            }
+        }
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, parent) in parents {
+            if let Some(p) = parent {
+                children.entry(p).or_default().push(id);
+            }
+        }
+        let mut todo = vec![message_id];
+        while let Some(id) = todo.pop() {
+            for child in children.get(id).into_iter().flatten() {
+                if line.insert((*child).to_owned()) {
+                    todo.push(child);
+                }
+            }
+        }
+        line
+    }
+
+    /// The chat as a tree of branches (S15), parents before children, each choice's versions
+    /// oldest first. Empty for an empty chat; one row when there are no versions.
+    pub fn branch_tree(&self) -> Vec<BranchRow> {
+        let shown: HashSet<&str> = self.messages().iter().map(Message::id).collect();
+        let parents = self.parents();
+        let stored = self.branch_messages();
+        let created: HashMap<&str, &str> = stored
+            .iter()
+            .chain(self.messages())
+            .map(|m| (m.id(), m.created_at()))
+            .collect();
+        let mut children: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+        for (id, parent) in &parents {
+            children.entry(parent.as_deref()).or_default().push(id);
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|id| (created.get(id).copied().unwrap_or(""), *id));
+        }
+        let mut rows: Vec<BranchRow> = Vec::new();
+        let mut todo: Vec<Todo> = Vec::new();
+        push_children(&mut children, &mut todo, None, None, 0);
+        while let Some((first, parent, depth, index, count)) = todo.pop() {
+            let row = rows.len();
+            let is_shown = shown.contains(first);
+            let mut ids = vec![first.to_owned()];
+            let mut last = first;
+            loop {
+                let before = todo.len();
+                push_children(&mut children, &mut todo, Some(last), Some(row), depth + 1);
+                // One child in the same state (shown or not) continues this row.
+                if todo.len() != before + 1 {
+                    break;
+                }
+                let Some(&(next, ..)) = todo.last() else {
+                    break;
+                };
+                if shown.contains(next) != is_shown {
+                    break;
+                }
+                todo.pop();
+                ids.push(next.to_owned());
+                last = next;
+            }
+            rows.push(BranchRow {
+                ids,
+                parent,
+                depth,
+                index,
+                count,
+                shown: is_shown,
+            });
+        }
+        rows
     }
 
     /// The messages of the active path that have other versions, in path order.

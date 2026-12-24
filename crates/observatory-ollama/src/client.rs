@@ -182,14 +182,26 @@ impl OllamaClient {
         cpu_only: bool,
         cancel: &CancelToken,
     ) -> Result<Vec<Vec<f32>>> {
+        self.embed_keeping(model, input, cpu_only, 0, cancel)
+    }
+
+    /// [`Self::embed`] that keeps the model loaded for `keep_seconds` afterwards, so a run of
+    /// batches (indexing a knowledge collection) does not load it again for each one.
+    pub fn embed_keeping(
+        &self,
+        model: &str,
+        input: &[String],
+        cpu_only: bool,
+        keep_seconds: u32,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Vec<f32>>> {
         if self.is_self_hosted() {
             return Err(OllamaError::new(
                 ErrorKind::NotLoopback,
                 "Embeddings require local Ollama",
             ));
         }
-        let mut body =
-            serde_json::json!({"model": model, "input": input, "truncate": true, "keep_alive": 0});
+        let mut body = serde_json::json!({"model": model, "input": input, "truncate": true, "keep_alive": keep_seconds});
         if cpu_only {
             body["options"] = serde_json::json!({"num_gpu": 0});
         }

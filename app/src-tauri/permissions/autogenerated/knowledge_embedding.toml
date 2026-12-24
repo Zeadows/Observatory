@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-embedding"
+description = "Enables the knowledge_embedding command without any pre-configured scope."
+commands.allow = ["knowledge_embedding"]
+
+[[permission]]
+identifier = "deny-knowledge-embedding"
+description = "Denies the knowledge_embedding command without any pre-configured scope."
+commands.deny = ["knowledge_embedding"]

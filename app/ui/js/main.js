@@ -289,7 +289,8 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
-  const library = startLibrary(settings);
+  const library = startLibrary(settings, { pulls });
+  window.addEventListener('observatory:open-knowledge', () => navigate('library', library.showKnowledge));
   registerPage('library', library);
   addActions(library.actions);
   startLabs(settings);

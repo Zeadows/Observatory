@@ -204,18 +204,24 @@ pub fn describe(file: File) -> io::Result<Opened> {
 /// The entries of the folder open as `dir` (from [`open_no_follow`]), read from its handle.
 /// `.` and `..` are left out.
 pub fn list_dir(dir: &Opened) -> io::Result<Vec<DirEntryInfo>> {
+    list_dir_up_to(dir, usize::MAX)
+}
+
+/// [`list_dir`], but reading stops soon after `most` entries (a few more may come back), so a
+/// folder with millions of files is not read into memory for a caller that uses only some.
+pub fn list_dir_up_to(dir: &Opened, most: usize) -> io::Result<Vec<DirEntryInfo>> {
     #[cfg(windows)]
     {
-        windows::list_dir(&dir.file)
+        windows::list_dir(&dir.file, most)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::list_dir(&dir.file)
+        linux::list_dir(&dir.file, most)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let mut out = Vec::new();
-        for e in std::fs::read_dir(&dir.final_path)? {
+        for e in std::fs::read_dir(&dir.final_path)?.take(most) {
             let e = e?;
             let meta = std::fs::symlink_metadata(e.path())?;
             out.push(DirEntryInfo {
@@ -368,7 +374,7 @@ mod windows {
     }
 
     /// The folder's entries from its handle (`FILE_FULL_DIR_INFO` records, read by offset).
-    pub fn list_dir(dir: &File) -> io::Result<Vec<DirEntryInfo>> {
+    pub fn list_dir(dir: &File, most: usize) -> io::Result<Vec<DirEntryInfo>> {
         // u64 storage keeps the buffer 8-byte aligned, as the call requires.
         let mut store = vec![0u64; 8 * 1024];
         let bytes_len = store.len() * 8;
@@ -435,6 +441,9 @@ mod windows {
                     break;
                 }
                 at += next;
+            }
+            if out.len() >= most {
+                return Ok(out);
             }
         }
     }
@@ -574,10 +583,10 @@ mod linux {
     /// whatever its name is now); each entry is looked at without following it. An entry that
     /// is gone (or can't be looked at) by the time it is looked at is left out, as on Windows,
     /// where the listing itself carries each entry's details.
-    pub fn list_dir(dir: &File) -> io::Result<Vec<DirEntryInfo>> {
+    pub fn list_dir(dir: &File, most: usize) -> io::Result<Vec<DirEntryInfo>> {
         let base = fd_path(dir);
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(&base)? {
+        for entry in std::fs::read_dir(&base)?.take(most) {
             names.push(entry?.file_name());
         }
         #[cfg(test)]

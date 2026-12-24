@@ -443,6 +443,7 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("chipContext", "true".to_owned()),
             ("chipModel", "true".to_owned()),
             ("chipSideChat", "true".to_owned()),
+            ("chipKnowledge", "true".to_owned()),
         ]
     );
     // Bad values fall back one by one; good ones are kept; unknown inner keys are dropped.

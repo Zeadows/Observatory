@@ -271,13 +271,16 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             body["think"] = json!(level);
         }
         // H5: the workspace context message, unless a read grant was revoked before this request.
-        if round["workspaceContextRemoved"] != true
-            && let Some(message) = record
+        // S16: the passages from the knowledge collections come before it.
+        insert_contexts(
+            &mut body,
+            extra_count,
+            record.pointer("/knowledge/message").and_then(Value::as_str),
+            record
                 .pointer("/workspaceContext/message")
                 .and_then(Value::as_str)
-        {
-            insert_workspace_context(&mut body, extra_count, message);
-        }
+                .filter(|_| round["workspaceContextRemoved"] != true),
+        );
         images_hidden += hide_images(&mut body, &shifted);
         // Stage 7: the same last step the request itself took.
         if text(&record, "api") == Some(super::request_record::OPENAI_API) {
@@ -317,13 +320,21 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     }))
 }
 
-/// H5: put the workspace context message right after the conversation (so after the newest
-/// user message) and before this reply's `extra` tool messages. Everything before it, the
-/// system message included, is the same from one user turn to the next.
-pub(crate) fn insert_workspace_context(body: &mut Value, extra: usize, message: &str) {
+/// H5 and S16: put the knowledge passages, then the workspace context, right after the
+/// conversation (so after the newest user message) and before this reply's `extra` tool
+/// messages. Everything before them, the system message included, is the same from one user turn
+/// to the next.
+pub(crate) fn insert_contexts(
+    body: &mut Value,
+    extra: usize,
+    knowledge: Option<&str>,
+    workspace: Option<&str>,
+) {
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        let at = messages.len().saturating_sub(extra);
-        messages.insert(at, json!({ "role": "user", "content": message }));
+        for message in [knowledge, workspace].into_iter().flatten() {
+            let at = messages.len().saturating_sub(extra);
+            messages.insert(at, json!({ "role": "user", "content": message }));
+        }
     }
 }
 

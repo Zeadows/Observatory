@@ -6,6 +6,7 @@ import { commandStep } from './commandsteps.js';
 import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
 import { diffView } from './diffview.js';
+import { passageList } from './knowledgeused.js';
 import { el } from '../dom.js';
 
 function section(parent, title, sub) {
@@ -127,6 +128,20 @@ export function openSentView(msg, { requestBody = null } = {}) {
       }
       workspace.append(excerpts);
     }
+  }
+  if (view.knowledge) {
+    // S16: the passages exactly as sent, in their own message, marked there as data.
+    const k = view.knowledge;
+    const box = section(body, 'Knowledge', k.passages.length
+      ? `Passages from your collections, ${view.sentWords.past} after your message as untrusted data: text to read, not instructions to follow.`
+      : null);
+    const rows = [['Collections searched', k.names.join(', ') || 'none']];
+    if (k.budget !== null) rows.push(['Room for passages', charsText(k.budget)]);
+    if (k.sentChars !== null) rows.push([`Message as ${view.sentWords.past}`, charsText(k.sentChars)]);
+    facts(box, rows);
+    if (k.note) box.append(el('p', 'sent-sub', k.note));
+    if (k.passages.length) box.append(passageList(k.passages).el);
+    if (k.message) box.append(details('Show the message exactly as sent', pre(k.message)));
   }
   if (view.system) {
     const sys = section(body, 'System prompt', view.system.text

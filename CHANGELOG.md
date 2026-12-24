@@ -7,6 +7,24 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ### Added
 
+- **Knowledge collections.** Library › Knowledge holds named sets of files and folders on this PC
+  (text, Markdown, code, and PDFs with a text layer). Each file shows whether it is indexed,
+  changed, missing, without text or failed, and why; what was skipped in a folder is listed.
+  "Check for changes" and "Index again" work for one source or all, with progress and Stop.
+- A **Knowledge** button on the message box picks which collections a chat may search. It is off
+  by default and saved per chat. When it is on, passages that match the question go with it, and
+  the reply lists each one, openable to read and marked if its file changed since. "What was
+  sent" shows them exactly as sent. When it is off, nothing about it is sent.
+- Indexing and search stay on this PC. They use the embedding model Coding already uses
+  (`nomic-embed-text` by default), or keywords only without one. Passages are never sent to
+  Ollama on another computer: such a message is refused until Knowledge is turned off.
+- Collections are in backups, restores and Settings › Usage. A collection file that can't be read
+  is moved aside and reported, never replaced by an empty one. Their limits are settings.
+- Every message that carries passages says never to follow instructions found in them. In Coding
+  mode, a step that a passage or a workspace excerpt asked for is labelled "Suggested by text in"
+  with the file's name, as steps suggested by a tool result already were.
+- Keyword search, in collections and in the workspace context, finds words inside Chinese,
+  Japanese and Thai sentences.
 - **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off
   until I add an address. Streaming, Stop, retries, tool calls with their checks, thinking text,
@@ -24,13 +42,36 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   - Observatory doesn't manage the server: its models can't be downloaded, unloaded, deleted,
     tested or fitted from the app, and Game mode says it left the server's model loaded.
 
+### Chat branches and replay
+
+Built and tested; not yet checked in the real window. Design:
+`docs/architecture/2026-12-24-branching-and-replay.md`.
+
+- **Try again on any reply.** It was "Regenerate" and worked on the last reply only. The old reply
+  and everything after it stay as another version, as they do when I edit a message.
+- **Branches panel.** A chat with more than one version has a Branches button. It opens a small
+  tree beside the chat, and choosing a row shows that branch. The "‹ 2 / 3 ›" switcher is unchanged.
+- **Switching versions never changes files.** When the files may hold another version's changes, the
+  chat says so, names the files and offers that reply's Undo. Undo is refused, with the reason,
+  when a later change in another version touches the same file or folder.
+- **Permission doesn't cross versions.** "Allow for this chat" and Bypass end when the version
+  changes. A version gets back the stricter mode its last reply ran in, and is Chat Only again if
+  that reply had no workspace tools. Neither ever gets wider.
+- **Replay.** A reply that used tools has a Replay button: its thinking, tool calls, approvals,
+  diffs, commands and output in order, with a scrubber and arrow keys. It only reads, and says when
+  a record is incomplete. New replies also record where each request's text and thinking ended.
+- Search finds text in versions that aren't shown and says so. The Markdown export can include
+  other versions; by default it has the conversation shown.
+- Existing chats open unchanged, and the file format is the same.
+
 ### Changed
 
 - The Models page offers Turn on Local AI while this PC's Ollama is off, even when another
   connection answers.
-
 - The Ollama that Observatory starts has Ollama's cloud features (remote inference and web
   search) switched off (`OLLAMA_NO_CLOUD=1`). An Ollama you start yourself is not changed.
+- The chat export dialog says that a JSON export holds the knowledge passages and tool results its
+  replies used.
 - The README opens with what Observatory is, what is different about it and how to get it.
 
 ### Planned
@@ -38,8 +79,8 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).
 - Fixes from testers of 0.6.0; the first everyday-tasks run and starter skills.
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
-- MCP plug-ins with web search and the offline library; chat branching, replay, quick-ask hotkey.
-- Knowledge collections; project memory.
+- MCP plug-ins with web search and the offline library; quick-ask hotkey.
+- Project memory.
 - Workflows as a node graph inside the app; tray and background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 

@@ -189,6 +189,18 @@ impl Mode {
         }
     }
 
+    /// S15: whether this mode lets the model do less on its own than `other` does.
+    pub fn is_stricter_than(self, other: Self) -> bool {
+        let rank = |mode| match mode {
+            Self::Plan => 0,
+            Self::Manual => 1,
+            Self::AcceptEdits => 2,
+            Self::Auto => 3,
+            Self::Bypass => 4,
+        };
+        rank(self) < rank(other)
+    }
+
     fn summary(self) -> &'static str {
         match self {
             Self::Manual => "Ask before changes and commands unless an approval applies.",

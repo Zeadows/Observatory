@@ -6,8 +6,10 @@
 //      End / Up / Home move between chats;
 //   2. the long chat (found with the list's search) opens at its end with most messages not
 //      drawn; Find counts a word only its first message has, and going to it draws it;
-//   3. Regenerate keeps the old reply ("2 / 2"), "‹" shows it again ("1 / 2"), and editing an
-//      earlier question keeps the old one ("2 / 2").
+//   3. "Try again" keeps the old reply ("2 / 2"), "‹" shows it again ("1 / 2"), and editing an
+//      earlier question keeps the old one ("2 / 2");
+//   4. S15: the Branches panel lists every branch, shows the old question's branch from two
+//      choices away, and goes back to the edited one.
 
 import { $ } from './dom.js';
 
@@ -16,7 +18,7 @@ const key = (el, k, extra = {}) => el.dispatchEvent(new KeyboardEvent('keydown',
 /** Runs the steps; returns the `history` part of the report. `waitFor` and `open` are selftest.js's. */
 export async function runHistorySelftest({ mode, waitFor, open }) {
   const h = mode.history ?? {};
-  const out = { list: {}, long: {}, versions: {} };
+  const out = { list: {}, long: {}, versions: {}, branches: {} };
   try {
     await open('chat');
     const list = $('#chat-list');
@@ -102,13 +104,13 @@ export async function runHistorySelftest({ mode, waitFor, open }) {
       && (!CSS.highlights || Boolean(range && first.contains(range.startContainer)));
     key(find, 'Escape');
 
-    // 3. Versions: regenerate, switch back, edit an earlier question.
+    // 3. Versions: try again, switch back, edit an earlier question.
     $('#chat-jump')?.click();
     scroll.scrollTop = scroll.scrollHeight;
     const lastReply = () => rows().filter((r) => r.classList.contains('msg-assistant')).at(-1);
     const label = (el) => el?.querySelector('.msg-versions-label')?.textContent ?? '';
-    const regen = await waitFor('Regenerate', () => {
-      const btn = lastReply()?.querySelector('.icon-btn[aria-label="Regenerate"]');
+    const regen = await waitFor('Try again', () => {
+      const btn = lastReply()?.querySelector('.icon-btn[aria-label="Try again"]');
       return btn && !btn.hidden && btn;
     });
     regen.click();
@@ -141,6 +143,27 @@ export async function runHistorySelftest({ mode, waitFor, open }) {
     await waitFor('the reply to the edited question', () => rows().length === qIndex + 2
       && lastReply()?.dataset.stored === 'true');
     out.versions.edited = label(rows()[qIndex]);
+
+    // 4. The branch tree: shows a reply of the old question's branch, then the edited one again.
+    const panel = $('#branch-panel');
+    const branches = await waitFor('the Branches button', () => !$('#chat-branches').hidden && $('#chat-branches'));
+    branches.click();
+    const treeRows = () => [...panel.querySelectorAll('[role="treeitem"]')];
+    await waitFor('the branch tree', () => !panel.hidden && treeRows().length > 1);
+    out.branches.rows = treeRows().length;
+    out.branches.oneTabStop = treeRows().filter((r) => r.tabIndex === 0).length === 1;
+    const settled = (what, count) => waitFor(what, () => rows().length === count
+      && treeRows().length === out.branches.rows && treeRows().some((r) => r.getAttribute('aria-selected') === 'true')
+      && !send.classList.contains('is-stop'));
+    treeRows()[2].click(); // the first reply to the last question of the old branch
+    await settled('the old branch', h.longMessages);
+    await waitFor('the old branch marked in the tree', () => treeRows()[2].getAttribute('aria-selected') === 'true');
+    out.branches.shown = rows().length;
+    treeRows().at(-1).click();
+    await settled('the edited branch again', qIndex + 2);
+    out.branches.back = label(rows()[qIndex]);
+    $('#branch-close').click();
+    out.branches.closed = panel.hidden;
   } catch (err) {
     out.error = String(err?.message ?? err);
   }

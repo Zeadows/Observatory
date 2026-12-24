@@ -12,6 +12,8 @@ pub const UP1: &str = "d4d4d4d4d4d4d4d4d4d4d4d4";
 pub const UP_UNSENT: &str = "e5e5e5e5e5e5e5e5e5e5e5e5";
 pub const TRASHED: &str = "f6f6f6f6f6f6f6f6f6f6f6f6";
 pub const TRASH_ENTRY: &str = "0a0a0a0a0a0a0a0a0a0a0a0a";
+/// A knowledge collection (its passage file has the same id, which the store allows).
+pub const COLLECTION: &str = "0b0b0b0b0b0b0b0b0b0b0b0b";
 
 /// A chat file as LOCAL writes it. `messages` are (id, text) user messages.
 pub fn chat_text(id: &str, title: &str, messages: &[(&str, &str)]) -> String {
@@ -96,6 +98,16 @@ pub fn data_folder(root: &Path) -> AppPaths {
     write(
         &d.join(format!("trash/{TRASH_ENTRY}/chat.json")),
         chat_text(TRASHED, "Old", &[]),
+    );
+    write(
+        &d.join(format!("knowledge/{COLLECTION}/collection.json")),
+        format!(
+            "{{\"format\":\"observatory-knowledge-collection\",\"version\":1,\"id\":\"{COLLECTION}\",\"name\":\"Notes\",\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"updatedAt\":\"2026-12-01T00:00:00.000Z\",\"sources\":[],\"files\":[]}}"
+        ),
+    );
+    write(
+        &d.join(format!("knowledge/{COLLECTION}/{COLLECTION}.json")),
+        "{\"format\":\"observatory-knowledge-passages\",\"version\":1,\"model\":null,\"dims\":0,\"passages\":[],\"vectors\":null}",
     );
     write(
         &d.join("observatory-data.json"),

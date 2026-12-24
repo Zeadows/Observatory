@@ -24,15 +24,24 @@ export function chatApi(tauri) {
     get: (id) => invoke('chat_get', { id }),
     /** S6a: shows another version of a message; answers what `get` answers. */
     switchVersion: (chatId, messageId) => invoke('chat_version_switch', { chatId, messageId }),
+    /** S15: the branch tree, { rows }; with `full` each row has its messages (the export). */
+    branches: (chatId, full = false) => invoke('chat_branches', { chatId, full }),
+    /** S15: shows the branch a message is in, however far away; answers what `get` answers. */
+    showBranch: (chatId, messageId) => invoke('chat_branch_show', { chatId, messageId }),
+    /** S15: files on disk that a branch not shown changed. Changes nothing. */
+    branchFiles: (chatId) => invoke('chat_branch_files', { chatId }),
+    /** S15: { message, undo } of one saved reply, for replay. Changes nothing. */
+    replay: (chatId, messageId) => invoke('chat_replay', { chatId, messageId }),
     rename: (id, title) => invoke('chat_rename', { id, title }),
     remove: (id) => invoke('chat_delete', { id }),
     /**
      * Resolves when the turn has started; the reply arrives on `onEvent`. chatId null = new chat.
      * `attachments`: upload ids (2d-2); the message may then be empty.
      * `continuedFrom`: for a new chat started from a summary, the chat it continues.
+     * `knowledge` (S16): for a new chat, the collections it may search (null: none).
      */
-    send: ({ chatId, content, model, attachments = [], continuedFrom = null, approvesPlan = null, checkOnly = false }, onEvent) =>
-      invoke('chat_send', { chatId, content, model, attachments, continuedFrom, approvesPlan, checkOnly, onEvent: channel(onEvent) }),
+    send: ({ chatId, content, model, attachments = [], continuedFrom = null, approvesPlan = null, checkOnly = false, knowledge = null }, onEvent) =>
+      invoke('chat_send', { chatId, content, model, attachments, continuedFrom, approvesPlan, checkOnly, knowledge, onEvent: channel(onEvent) }),
     /**
      * `resendFiles` + `keepFiles`: your answer for that message's files (H6), else omit.
      * `resendAddress`: the connection the question was about (from its mark).
@@ -40,8 +49,9 @@ export function chatApi(tauri) {
      */
     edit: ({ chatId, messageId, content, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
       invoke('chat_edit', { chatId, messageId, content, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
-    regenerate: ({ chatId, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
-      invoke('chat_regenerate', { chatId, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
+    /** `messageId` (S15): the reply to answer again; omit it for the last one. */
+    regenerate: ({ chatId, model, messageId = null, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
+      invoke('chat_regenerate', { chatId, model, messageId, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
     /**
      * Review step 1: what this chat sends to the computer behind `model` ('include' its
      * earlier messages, or 'fresh': only new ones). `through` and `address` (the connection)
@@ -112,8 +122,13 @@ export function chatApi(tauri) {
      * effective, source, trained, level, method, charsPerToken, parts }, summaries, excluded,
      * messages, lastReply, warnPct }. Sends nothing to the model. chatId null = a new chat.
      */
-    estimate: ({ chatId, model, draft = '', attachments = [] }) =>
-      invoke('chat_estimate', { chatId, model, draft, attachments }),
+    estimate: ({ chatId, model, draft = '', attachments = [], knowledge = null }) =>
+      invoke('chat_estimate', { chatId, model, draft, attachments, knowledge }),
+    // ---- S16: knowledge collections ----
+    /** Saves which collections a chat may search ([] turns it off). Resolves the saved ids. */
+    knowledgeSet: (chatId, collections) => invoke('chat_knowledge_set', { chatId, collections }),
+    /** How each passage a reply used compares with its source now: 'same', 'changed', … */
+    knowledgeUsed: (chatId, messageId) => invoke('chat_knowledge_used', { chatId, messageId }),
     /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
     /** `destination`: 'local' or the other computer's address the dialog named (H8). */
     summarise: ({ chatId, firstId, lastId, model, destination }) => invoke('chat_summarise', { chatId, firstId, lastId, model, destination }),

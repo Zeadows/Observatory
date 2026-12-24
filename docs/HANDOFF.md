@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-17 (0.6.0 published). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (S16 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -30,10 +30,47 @@ IDs (F1…F22) used below.
     card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
     tool calls, the thinking switch, the cached-token row and a request that is too long.
   - Not built: API keys, more than one saved server, and the later options in the design note.
+- **S16 knowledge collections are merged** (2026-12-24), after an independent review.
+  Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
+  contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,
+  `search`, `service`, `limits`, `bridge`), `chat/service/knowledge.rs`, and `retrieval.rs`, which
+  holds the embedding and ranking code the workspace context (H5) now shares. Page:
+  `settings/knowledgetab.js`, `chat/knowledgechip.js`, `chat/knowledgeused.js`,
+  `chat/knowledgefmt.js`.
+  - Not verified: the real window, the system file dialog, a real embedding model or chat model,
+    pdf.js on real PDFs in a job, Linux, and a big folder's speed. The similarity floor (0.45) is
+    H5's and has not been tuned on real documents. I looked at the page and the chip only in a
+    headless browser with the mock bridge.
+  - The independent review found 13 problems and all are fixed on the branch, each with a test. The
+    parts worth knowing: `Source.left_out` remembers every file that was looked into and is not a
+    document (`skipped` holds only what the rules left out); the file limit counts documents, one
+    at a time, in `Job::run_all`; rows under an unreadable folder stay (`Listed::unknown`); stored
+    paths pass `policy::check_path_text` before the disk is asked; a backup copies one collection
+    under one lock (`StoreLocks::hold_collections`), so a question waits while a big one is copied.
+  - Left for later: sending passages to another computer after asking, a folder watcher, citations
+    in the reply, Office files and OCR.
 
 - **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First
   build under it: sandbox step 1 for Windows, on branch `t3/sandbox-windows-writes`.
+- **Windows command sandbox: not shipped (2026-12-24).** Two no-admin mechanisms were built and
+  measured, and neither is good enough: a write-restricted token leaves deletes open and breaks
+  Node and Python; AppContainer contains commands well but Node hangs, pytest and Git Bash
+  fail. Findings and the comparison table: `docs/architecture/2026-12-24-windows-command-sandbox.md`.
+  The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
+  separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
+
+- **S15 chat branching and replay (2026-12-24, merged after an independent review,
+  not seen in the real window).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
+  `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
+  `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
+  - Its safety review (2026-12-24) found nine things, all fixed on the branch: a panic on Try again
+    or Edit inside a summarised part with a remote model (`switch::unchosen_summary`), a Chat Only
+    version keeping the other version's workspace access, "Allow for this chat" stored before its
+    card was known to be waiting, and smaller ones. The fixes have not been reviewed.
+  - **Not checked:** the real window, a real model, a screen reader, Linux.
 
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
