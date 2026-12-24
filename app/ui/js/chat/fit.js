@@ -223,6 +223,7 @@ export function fitCheck({ size, shape = null, context, memory, cache = 'f16' })
  * gameEnabled }.
  */
 export function suggestFit(model, detail, snapshot) {
+  if (model.server) return { reason: 'Your own server decides how its models load, so Observatory can’t fit them. Set the context and graphics layers when you start that server.' };
   if (model.remote) return { reason: 'This Ollama connection cannot measure the other computer’s graphics card or system memory.' };
   if (!detail) return { reason: 'Model metadata from Ollama is unavailable.' };
   if (detail.capabilities?.includes('embedding') && !detail.capabilities.includes('completion')) {

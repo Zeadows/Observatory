@@ -323,8 +323,8 @@ async function start() {
   startAppMenu(settings);
   const gameNotice = document.querySelector('#game-notice');
   const gameMonitor = document.querySelector('#game-monitor');
-  const showGameMode = (status, trigger) => {
-    const view = gameModeView(status, trigger);
+  const showGameMode = (status, trigger, serverKept) => {
+    const view = gameModeView(status, trigger, serverKept === true);
     if (!view) return;
     const { active, detail } = view;
     if (gameNotice.textContent !== detail && active) gameNotice.textContent = detail;
@@ -335,9 +335,9 @@ async function start() {
   let gameEventReceived = false;
   Promise.resolve(tauri.event?.listen?.('game-mode', ({ payload }) => {
     gameEventReceived = true;
-    showGameMode(payload?.status, payload?.trigger);
+    showGameMode(payload?.status, payload?.trigger, payload?.server_kept);
   })).then(() => settings.api.telemetry()).then((sample) => {
-    if (!gameEventReceived) showGameMode(sample.game_mode, sample.game_trigger);
+    if (!gameEventReceived) showGameMode(sample.game_mode, sample.game_trigger, sample.game_server_kept);
   }).catch(() => {});
   await loaded;
   // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.

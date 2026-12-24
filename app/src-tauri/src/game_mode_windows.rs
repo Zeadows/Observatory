@@ -31,14 +31,15 @@ impl Detector {
         }
     }
 
-    /// One reading: the program that looks like a game now, if any.
-    pub fn read(&mut self) -> Option<Option<Trigger>> {
+    /// One reading: the program that looks like a game now, if any. `server_writing`: see
+    /// [`graphics_trigger`].
+    pub fn read(&mut self, server_writing: bool) -> Option<Option<Trigger>> {
         let uses = self
             .counters
             .as_mut()
             .map(|c| c.heavy(self.own_pid))
             .unwrap_or_default();
-        Some(full_screen(self.own_pid).or_else(|| graphics_trigger(&uses)))
+        Some(full_screen(self.own_pid).or_else(|| graphics_trigger(&uses, server_writing)))
     }
 }
 
@@ -119,6 +120,11 @@ impl Counters {
 
     fn heavy(&mut self, own_pid: u32) -> Vec<GpuUse> {
         unsafe {
+            let mut front_pid = 0;
+            let window = GetForegroundWindow();
+            if !window.is_null() {
+                GetWindowThreadProcessId(window, &mut front_pid);
+            }
             if PdhCollectQueryData(self.query) != 0 {
                 return Vec::new();
             }
@@ -172,6 +178,7 @@ impl Counters {
                     Some(GpuUse {
                         image: image_path(pid)?,
                         own: pid == own_pid,
+                        foreground: pid == front_pid,
                         percent: value.Anonymous.doubleValue,
                     })
                 })

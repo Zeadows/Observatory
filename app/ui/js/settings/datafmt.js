@@ -2,6 +2,7 @@
 // those of usage_get in docs/architecture/2026-12-09-phase2c-chat-contract.md (section 2d-5).
 
 import { formatBytes, formatInt } from './prefs.js';
+import { isServerId } from '../chat/chatfmt.js';
 
 /** Long totals: 1500 → "1.5 s", 75_000 → "1 min 15 s", 7_380_000 → "2 h 3 min". */
 export function durationText(ms) {
@@ -110,10 +111,11 @@ export function cellText(value, missing) {
 
 /**
  * The rows of one model's totals (or the all-models totals), label → value. Tokens and times
- * add up every request a reply made (review M1), for every version kept. A count Ollama didn't
- * send is "not measured", never zero, and input, output and time are each said apart.
+ * add up every request a reply made (review M1), for every version kept. A count that didn't
+ * come back is "not measured", never zero, and input, output and time are each said apart.
  */
 export function modelRows(m) {
+  const server = isServerId(m.model);
   const rows = [
     ['Replies saved', `${formatInt(m.replies)}${m.chats ? ` in ${plural(m.chats, 'chat', 'chats')}` : ''}`],
   ];
@@ -124,12 +126,12 @@ export function modelRows(m) {
     if (m.failed) parts.push(`${formatInt(m.failed)} failed`);
     rows.push(['Outcome', parts.join(' · ')]);
   }
-  if (m.requests && m.requests !== m.counted) rows.push(['Requests to Ollama', formatInt(m.requests)]);
+  if (m.requests && m.requests !== m.counted) rows.push([`Requests to ${server ? 'your server' : 'Ollama'}`, formatInt(m.requests)]);
   rows.push(
     ['Tokens read', measured(formatInt(m.prompt_tokens), m.input_unmeasured)],
     ['Tokens written', measured(formatInt(m.output_tokens), m.output_unmeasured)],
     ['Time writing', measured(durationText(m.eval_ms), evalUnmeasured(m))],
-    ['Time in Ollama', measured(durationText(m.total_ms), m.time_unmeasured)],
+    [server ? 'Time on your server' : 'Time in Ollama', measured(durationText(m.total_ms), m.time_unmeasured)],
   );
   // Separate from Ollama's own time: the whole reply, tools included. F9: it starts once the
   // model is chosen and the question saved, so it isn't called "Send to end".
@@ -144,7 +146,7 @@ export function modelRows(m) {
   if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not). Their tokens are counted; their times aren’t saved, so the times leave them out`]);
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);
   const unknown = unmeasuredReplies(m);
-  if (unknown) rows.push(['Not counted', `${plural(unknown, 'reply', 'replies')} without Ollama's counts`]);
+  if (unknown) rows.push(['Not counted', `${plural(unknown, 'reply', 'replies')} without ${server ? 'token' : "Ollama's"} counts`]);
   if (m.unanswered_replies) rows.push(['No answer', unansweredText(m)]);
   return rows;
 }
@@ -160,7 +162,7 @@ export function repliesSourceText(r) {
   if (r.damaged_files) skipped.push(files(r.damaged_files, 'damaged'));
   if (r.too_large_files) skipped.push(files(r.too_large_files, 'oversized'));
   if (r.unreadable_files) skipped.push(files(r.unreadable_files, 'unreadable'));
-  const read = `Added up from the counts Ollama sent for every request it answered, for every saved reply, including earlier versions, and for every compaction summary kept: ${files(r.chat_files, 'chat')} in ${r.folder}`;
+  const read = `Added up from the counts that came back for every request that was answered, for every saved reply, including earlier versions, and for every compaction summary kept: ${files(r.chat_files, 'chat')} in ${r.folder}`;
   const tail = skipped.length ? `, ${skipped.join(', ')} skipped.` : '.';
   const unmeasured = isIncomplete(r.totals)
     ? ' Some requests came back without counts (often a stopped reply), so those totals are incomplete, not zero.'

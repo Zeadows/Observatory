@@ -7,7 +7,9 @@
 //! - by a [`CancelToken`], checked every [`POLL`];
 //! - by size limits, so a misbehaving server can never make us allocate without bound.
 //!
-//! Redirects are refused: Ollama never sends them, so one means something else answered.
+//! Redirects are refused: a model server never sends them, so one means something else answered.
+//!
+//! Shared by both kinds of server; a [`Server`] says how each is named in messages.
 
 use crate::error::{ErrorKind, OllamaError, Result};
 use std::io::{ErrorKind as IoKind, Read, Write};
@@ -21,6 +23,27 @@ pub(crate) const POLL: Duration = Duration::from_millis(100);
 pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The kind of server a connection is to: how messages name it, and what it is asked for.
+#[derive(Debug)]
+pub(crate) struct Server {
+    pub name: &'static str,
+    /// What a user is told when nothing listens.
+    pub not_running: &'static str,
+    accept: &'static str,
+}
+
+pub(crate) static OLLAMA: Server = Server {
+    name: "Ollama",
+    not_running: "Ollama is not running",
+    accept: "application/json, application/x-ndjson",
+};
+
+pub(crate) static COMPATIBLE: Server = Server {
+    name: "Your server",
+    not_running: "Your server is not answering. Start it, or check its address in Settings › Model.",
+    accept: "application/json, text/event-stream",
+};
 
 /// Cooperative cancellation shared between the caller and a running request. Cheap to clone.
 #[derive(Clone, Debug, Default)]
@@ -56,6 +79,7 @@ enum BodyState {
 
 /// One open request/response.
 pub(crate) struct Conn {
+    server: &'static Server,
     stream: Box<dyn Read + Send>,
     buf: Vec<u8>,
     pos: usize,
@@ -69,7 +93,9 @@ pub(crate) struct Conn {
 
 impl Conn {
     /// Connects and sends one request. `body` is JSON text, if any.
+    #[allow(clippy::too_many_arguments)] // one request, spelled out; `Link::connect` calls it
     pub fn send(
+        server: &'static Server,
         addr: SocketAddr,
         method: &str,
         path: &str,
@@ -83,19 +109,23 @@ impl Conn {
         let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(idle_limit)).map_err(
             |e| match e.kind() {
                 IoKind::ConnectionRefused => {
-                    OllamaError::new(ErrorKind::NotRunning, "Ollama is not running")
+                    OllamaError::new(ErrorKind::NotRunning, server.not_running)
                 }
-                IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(),
-                _ => OllamaError::new(ErrorKind::Io, format!("Could not reach Ollama: {e}")),
+                IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(server),
+                _ => OllamaError::new(
+                    ErrorKind::Io,
+                    format!("Could not reach {}: {e}", server.mid_sentence()),
+                ),
             },
         )?;
         stream
             .set_read_timeout(Some(POLL))
             .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(10).min(idle_limit))))
             .and_then(|()| stream.set_nodelay(true))
-            .map_err(io_error)?;
+            .map_err(|e| io_error(server, e))?;
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json, application/x-ndjson\r\nConnection: close\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: {}\r\nConnection: close\r\n",
+            server.accept
         );
         if let Some(body) = body {
             head.push_str(&format!(
@@ -105,20 +135,29 @@ impl Conn {
         }
         head.push_str("\r\n");
         let mut stream = stream;
-        stream.write_all(head.as_bytes()).map_err(io_error)?;
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| io_error(server, e))?;
         if let Some(body) = body {
-            stream.write_all(body).map_err(io_error)?;
+            stream.write_all(body).map_err(|e| io_error(server, e))?;
         }
-        stream.flush().map_err(io_error)?;
-        Ok(Self::from_reader(Box::new(stream), cancel, idle_limit))
+        stream.flush().map_err(|e| io_error(server, e))?;
+        Ok(Self::from_reader(
+            server,
+            Box::new(stream),
+            cancel,
+            idle_limit,
+        ))
     }
 
     pub(crate) fn from_reader(
+        server: &'static Server,
         stream: Box<dyn Read + Send>,
         cancel: &CancelToken,
         idle_limit: Duration,
     ) -> Self {
         Self {
+            server,
             stream,
             buf: Vec::with_capacity(8192),
             pos: 0,
@@ -152,7 +191,7 @@ impl Conn {
                 return Err(OllamaError::cancelled());
             }
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(OllamaError::timeout());
+                return Err(OllamaError::timeout(self.server));
             }
             match self.stream.read(&mut tmp) {
                 Ok(0) => return Ok(false),
@@ -162,13 +201,18 @@ impl Conn {
                 }
                 Err(e) if matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => {
                     if waited_since.elapsed() >= self.idle_limit {
-                        return Err(OllamaError::timeout());
+                        return Err(OllamaError::timeout(self.server));
                     }
                 }
                 Err(e) if e.kind() == IoKind::Interrupted => {}
-                Err(e) => return Err(io_error(e)),
+                Err(e) => return Err(io_error(self.server, e)),
             }
         }
+    }
+
+    /// Something this server did that ends the request, in plain words.
+    fn bad(&self, what: &str) -> OllamaError {
+        OllamaError::protocol(format!("{} {what}", self.server.name))
     }
 
     fn available(&self) -> &[u8] {
@@ -187,14 +231,10 @@ impl Conn {
                 return Ok(line);
             }
             if self.available().len() > max {
-                return Err(OllamaError::protocol(
-                    "Ollama's reply had an over-long header line",
-                ));
+                return Err(self.bad("sent an over-long header line"));
             }
             if !self.fill()? {
-                return Err(OllamaError::protocol(
-                    "Ollama closed the connection mid-reply",
-                ));
+                return Err(self.bad("closed the connection mid-reply"));
             }
         }
     }
@@ -209,9 +249,10 @@ impl Conn {
         let version = parts.next().unwrap_or_default();
         let status = parts.next().and_then(|s| s.parse::<u16>().ok());
         let Some(status) = status.filter(|_| version.starts_with("HTTP/1.")) else {
-            return Err(OllamaError::protocol(
-                "Something other than Ollama answered (not HTTP)",
-            ));
+            return Err(OllamaError::protocol(format!(
+                "Something other than {} answered (not HTTP)",
+                self.server.mid_sentence()
+            )));
         };
         let mut head = Head {
             status,
@@ -222,9 +263,7 @@ impl Conn {
             let line = self.read_line(MAX_HEADER_BYTES)?;
             total += line.len() + 2;
             if total > MAX_HEADER_BYTES {
-                return Err(OllamaError::protocol(
-                    "Ollama's reply headers were too large",
-                ));
+                return Err(self.bad("sent reply headers that were too large"));
             }
             if line.is_empty() {
                 break;
@@ -237,16 +276,20 @@ impl Conn {
             if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
                 head.chunked = true;
             } else if name == "content-length" {
-                head.content_length =
-                    Some(value.parse().map_err(|_| {
-                        OllamaError::protocol("Ollama sent an invalid Content-Length")
-                    })?);
+                head.content_length = Some(
+                    value
+                        .parse()
+                        .map_err(|_| self.bad("sent an invalid Content-Length"))?,
+                );
             }
         }
         if (300..400).contains(&status) {
             return Err(OllamaError::new(
                 ErrorKind::Protocol,
-                "Ollama's address answered with a redirect; refusing to follow it",
+                format!(
+                    "{} answered with a redirect; refusing to follow it",
+                    self.server.name
+                ),
             ));
         }
         self.body = Some(if head.chunked {
@@ -274,9 +317,7 @@ impl Conn {
                 BodyState::Chunked { done: true, .. } => return Ok(None),
                 BodyState::Length(_) => {
                     if self.pos == self.buf.len() && !self.fill()? {
-                        return Err(OllamaError::protocol(
-                            "Ollama closed the connection mid-reply",
-                        ));
+                        return Err(self.bad("closed the connection mid-reply"));
                     }
                     let state = self.body.as_mut().expect("body state");
                     let BodyState::Length(left) = state else {
@@ -299,9 +340,7 @@ impl Conn {
                 }
                 BodyState::Chunked { left_in_chunk, .. } if *left_in_chunk > 0 => {
                     if self.pos == self.buf.len() && !self.fill()? {
-                        return Err(OllamaError::protocol(
-                            "Ollama closed the connection mid-reply",
-                        ));
+                        return Err(self.bad("closed the connection mid-reply"));
                     }
                     let state = self.body.as_mut().expect("body state");
                     let BodyState::Chunked { left_in_chunk, .. } = state else {
@@ -314,7 +353,7 @@ impl Conn {
                     if *left_in_chunk == 0 {
                         let end = self.read_line(16)?; // the CRLF after the chunk data
                         if !end.is_empty() {
-                            return Err(OllamaError::protocol("Ollama sent a malformed chunk"));
+                            return Err(self.bad("sent a malformed chunk"));
                         }
                     }
                     return Ok(Some(piece));
@@ -324,7 +363,7 @@ impl Conn {
                     let size_text = String::from_utf8_lossy(&line);
                     let size_text = size_text.split(';').next().unwrap_or_default().trim();
                     let size = usize::from_str_radix(size_text, 16)
-                        .map_err(|_| OllamaError::protocol("Ollama sent a malformed chunk size"))?;
+                        .map_err(|_| self.bad("sent a malformed chunk size"))?;
                     if size == 0 {
                         // Trailers (normally none) end with an empty line.
                         while !self.read_line(MAX_HEADER_BYTES)?.is_empty() {}
@@ -348,7 +387,7 @@ impl Conn {
         let mut body = Vec::new();
         while let Some(piece) = self.next_body_piece()? {
             if body.len() + piece.len() > max {
-                return Err(OllamaError::protocol("Ollama's reply was too large"));
+                return Err(self.bad("sent a reply that was too large"));
             }
             body.extend_from_slice(&piece);
         }
@@ -356,13 +395,30 @@ impl Conn {
     }
 }
 
-fn io_error(e: std::io::Error) -> OllamaError {
+impl Server {
+    /// The name inside a sentence ("Could not reach your server").
+    pub fn mid_sentence(&self) -> &'static str {
+        if std::ptr::eq(self, &COMPATIBLE) {
+            "your server"
+        } else {
+            self.name
+        }
+    }
+}
+
+fn io_error(server: &Server, e: std::io::Error) -> OllamaError {
     match e.kind() {
         IoKind::ConnectionReset | IoKind::ConnectionAborted | IoKind::BrokenPipe => {
-            OllamaError::new(ErrorKind::Io, "Ollama closed the connection")
+            OllamaError::new(
+                ErrorKind::Io,
+                format!("{} closed the connection", server.name),
+            )
         }
-        IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(),
-        _ => OllamaError::new(ErrorKind::Io, format!("Could not reach Ollama: {e}")),
+        IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(server),
+        _ => OllamaError::new(
+            ErrorKind::Io,
+            format!("Could not reach {}: {e}", server.mid_sentence()),
+        ),
     }
 }
 

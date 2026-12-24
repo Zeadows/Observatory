@@ -7,11 +7,11 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-type Handler = Box<dyn FnOnce(&mut TcpStream) + Send>;
+pub(crate) type Handler = Box<dyn FnOnce(&mut TcpStream) + Send>;
 
 /// Serves one connection per handler, in order, then stops listening. Each handler runs after
 /// the full request was read; the join handle returns the raw requests.
-fn serve(handlers: Vec<Handler>) -> (SocketAddr, JoinHandle<Vec<String>>) {
+pub(crate) fn serve(handlers: Vec<Handler>) -> (SocketAddr, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let join = thread::spawn(move || {
@@ -27,7 +27,7 @@ fn serve(handlers: Vec<Handler>) -> (SocketAddr, JoinHandle<Vec<String>>) {
     (addr, join)
 }
 
-fn read_request(stream: &mut TcpStream) -> String {
+pub(crate) fn read_request(stream: &mut TcpStream) -> String {
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -51,7 +51,7 @@ fn read_request(stream: &mut TcpStream) -> String {
     }
 }
 
-fn json_reply(status: u16, body: &Value) -> Handler {
+pub(crate) fn json_reply(status: u16, body: &Value) -> Handler {
     let body = body.to_string();
     Box::new(move |s| {
         write!(
@@ -63,7 +63,7 @@ fn json_reply(status: u16, body: &Value) -> Handler {
     })
 }
 
-fn chunk(s: &mut TcpStream, data: &[u8]) {
+pub(crate) fn chunk(s: &mut TcpStream, data: &[u8]) {
     write!(s, "{:x}\r\n", data.len()).unwrap();
     s.write_all(data).unwrap();
     s.write_all(b"\r\n").unwrap();
@@ -97,7 +97,7 @@ fn done_line(reason: &str) -> Vec<u8> {
 /// A handler that sends nothing and keeps the connection open until the client gives up and
 /// closes it (or 10 s pass). Unlike a fixed sleep, the server can never hang up first on a
 /// slow machine, which would turn the client's timeout into a "connection closed" error.
-fn silent_until_the_client_leaves() -> Handler {
+pub(crate) fn silent_until_the_client_leaves() -> Handler {
     Box::new(|s| {
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let mut buf = [0u8; 256];
@@ -105,7 +105,7 @@ fn silent_until_the_client_leaves() -> Handler {
     })
 }
 
-fn fast_config() -> StreamConfig {
+pub(crate) fn fast_config() -> StreamConfig {
     StreamConfig {
         first_byte_timeout: Duration::from_secs(3),
         stall_timeout: Duration::from_secs(3),
@@ -128,14 +128,14 @@ fn run(addr: SocketAddr, config: &StreamConfig) -> (TurnOutcome, Vec<ChatEvent>)
     (outcome, events)
 }
 
-fn finished_count(events: &[ChatEvent]) -> usize {
+pub(crate) fn finished_count(events: &[ChatEvent]) -> usize {
     events
         .iter()
         .filter(|e| matches!(e, ChatEvent::TurnFinished { .. }))
         .count()
 }
 
-fn text(events: &[ChatEvent]) -> String {
+pub(crate) fn text(events: &[ChatEvent]) -> String {
     events
         .iter()
         .filter_map(|e| match e {
@@ -1191,6 +1191,7 @@ fn effective_context_is_never_the_trained_length() {
 }
 
 /// A provider that claims to be in the cloud: refused at construction time.
+#[derive(Debug)]
 struct CloudPretender;
 
 impl InferenceProvider for CloudPretender {
@@ -1203,23 +1204,23 @@ impl InferenceProvider for CloudPretender {
     fn health(&self) -> Result<Health> {
         unreachable!()
     }
-    fn list_models(&self) -> Result<Vec<ModelSummary>> {
+    fn list_models_cancellable(&self, _: &CancelToken) -> Result<Vec<ModelSummary>> {
         unreachable!()
     }
-    fn model_details(&self, _: &str) -> Result<ModelDetails> {
+    fn model_details_cancellable(&self, _: &str, _: &CancelToken) -> Result<ModelDetails> {
         unreachable!()
     }
-    fn loaded_models(&self) -> Result<Vec<LoadedModel>> {
+    fn loaded_models_cancellable(&self, _: &CancelToken) -> Result<Vec<LoadedModel>> {
         unreachable!()
     }
     fn build_request(&self, _: &ChatRequestInput) -> Value {
         unreachable!()
     }
-    fn chat_stream(
+    fn chat_stream_attempts(
         &self,
-        _: &Value,
         _: &CancelToken,
         _: &StreamConfig,
+        _: &mut dyn FnMut() -> Result<Vec<u8>>,
         _: &mut dyn FnMut(ChatEvent),
     ) -> TurnOutcome {
         unreachable!()

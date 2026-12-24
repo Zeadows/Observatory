@@ -507,10 +507,10 @@ export class ChatView {
     } else if (msg.stopped) {
       status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));
     }
-    // S5: Ollama evaluated far fewer tokens than estimated, so part of the prompt may be missing.
+    // S5: far fewer tokens were evaluated than estimated, so part of the prompt may be missing.
     if (msg.stats?.possibleTruncation) {
       const tag = div('tag tag-warn', 'Possible truncation: see What was sent');
-      tag.title = 'Ollama read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
+      tag.title = 'The model read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
       status.append(tag);
     }
     let fixes = null;
@@ -527,10 +527,10 @@ export class ChatView {
       text.append(t);
       syncErrorDetails(t, said);
       if (msg.errorKind === 'context_overflow') {
-        // S5: Ollama refused a chat too long for the model's memory; nothing was cut.
+        // S5: the server refused a chat too long for the model's memory; nothing was cut.
         err.classList.add('is-overflow');
         // The core's own wording already gives the numbers; the short line is for older wording.
-        if (!/Nothing was cut/i.test(msg.error)) text.append(div('msg-error-detail', overflowLine(msg.errorDetail)));
+        if (!/Nothing was cut/i.test(msg.error)) text.append(div('msg-error-detail', overflowLine(msg.errorDetail, msg.request?.api === 'openai')));
         fixes = div('msg-error-actions');
         for (const a of OVERFLOW_ACTIONS) {
           const b = document.createElement('button');

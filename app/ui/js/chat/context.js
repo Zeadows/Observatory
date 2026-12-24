@@ -59,8 +59,9 @@ export function measuredContext(messages, model, summaries, fallbackLimit = null
   return { ...contextUsage([last], last.request?.estimate?.effective ?? fallbackLimit), source };
 }
 
-export function lastReplyLabel(u) {
-  return u.source === 'default' ? 'Last reply counts from Ollama, with an estimated context limit' : 'Last reply counts from Ollama';
+/** `server`: the reply came from your own server, not Ollama. */
+export function lastReplyLabel(u, server = false) {
+  return `Last reply counts from ${server ? 'your server' : 'Ollama'}${u.source === 'default' ? ', with an estimated context limit' : ''}`;
 }
 
 /** The meter's short text: "6.7k / 8.2k", or "6.7k tokens" when the limit is unknown. */
@@ -83,10 +84,11 @@ export function meterShown(hasChat, estimate, real) {
   return Boolean(hasChat) && (Boolean(estimate) || Boolean(real?.last));
 }
 
-/** The 75 % banner, or null below it. */
-export function bannerText(u) {
+/** The 75 % banner, or null below it. `server`: the chat's model is on your own server. */
+export function bannerText(u, server = false) {
   if (u.pct === null || u.pct < BANNER_PCT) return null;
   if (u.source === 'default') return `This chat uses about ${u.pct}% of the assumed context limit. Check the model’s context setting before sending more.`;
+  if (server) return `This chat is using ${u.pct}% of the model's context. When it no longer fits, your server decides what happens; some cut the start of the chat. Starting a new chat keeps answers sharp.`;
   return `This chat is using ${u.pct}% of the model's context. Soon it will start forgetting the beginning. Starting a new chat keeps answers sharp.`;
 }
 
@@ -94,6 +96,7 @@ export function bannerText(u) {
 export function contextDetails(u) {
   const limitSources = {
     option: 'request setting', model: 'model setting', loaded: 'loaded model', default: 'assumed default',
+    server: 'reported by your server', setting: 'set in Settings › Model',
   };
   return {
     headline: u.limit

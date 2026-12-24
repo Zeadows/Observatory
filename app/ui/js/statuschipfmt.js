@@ -93,7 +93,8 @@ export function statusPanelLines(status, loaded = null, chat = null, now = Date.
         ? `Loaded now: ${models.map((m) => m?.name ?? m?.model).filter(Boolean).join(', ')}.`
         : 'No model is loaded. Ollama loads one when it is sent a message.';
   // The installed count comes from the Chat page's check ("Ollama · 3 models").
-  const modelsText = chip?.state === 'running' && chat?.state === 'ok' ? `${chat.text.replace(/^Ollama · /, '')} installed.`
+  const installed = chat?.ollama ?? chat?.text?.replace(/^Ollama · /, '');
+  const modelsText = chip?.state === 'running' && chat?.state === 'ok' ? (installed ? `${installed} installed.` : '')
     : chip?.state === 'running' && chat?.state === 'warn' ? 'No models are installed yet.' : '';
   const rows = chip?.state === 'running' ? loadedRows(loaded, now) : [];
   return { heading: chip ? `Local AI: ${chip.label}` : 'Local AI', detail: detail ?? '', loadedText, rows, modelsText };

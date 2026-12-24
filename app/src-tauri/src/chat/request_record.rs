@@ -107,6 +107,10 @@ impl Round {
         {
             o.insert("permissions".into(), Value::Array(self.permissions.clone()));
         }
+        // Only a compatible server says how much of the prompt it took from its cache.
+        if let Some(cached) = s.cached_tokens {
+            v["cachedTokens"] = json!(cached);
+        }
         if let Some(ip) = self.peer_ip {
             v["peerIp"] = json!(ip);
         }
@@ -448,6 +452,9 @@ fn describe_attachment(a: &JsonValue, uploads: &UploadStore, vision: bool) -> Va
     })
 }
 
+/// A record's `api` for a compatible server; a record without one went to Ollama.
+pub const OPENAI_API: &str = "openai";
+
 /// Everything about one reply's request, filled in as the reply runs.
 #[derive(Clone, Debug, Default)]
 pub struct RequestRecord {
@@ -458,6 +465,8 @@ pub struct RequestRecord {
     /// H7: the connection's `address_id` (another computer only), so a later connection at
     /// the same address counts as another machine.
     pub destination_address: Option<String>,
+    /// Stage 7: sent to a compatible server, in the OpenAI chat API's form (`api: "openai"`).
+    pub server: bool,
     /// Review (2026-12-17): the furthest any of this reply's requests got: refused before
     /// sending, tried without an answer, or answered (see [`observatory_ollama::Delivery`]).
     pub delivery: observatory_ollama::Delivery,
@@ -531,6 +540,9 @@ impl RequestRecord {
             // `requestAttempted` for older readers; `delivery` says whether it arrived.
             v["requestAttempted"] = json!(self.delivery != observatory_ollama::Delivery::NotSent);
             v["delivery"] = json!(self.delivery.id());
+        }
+        if self.server {
+            v["api"] = json!(OPENAI_API);
         }
         if let Some(choice) = &self.history_choice {
             v["historyChoice"] = choice.clone();
@@ -767,6 +779,7 @@ pub fn bounded(mut v: Value) -> Value {
             "possibleTruncation",
             "destination",
             "destinationAddress",
+            "api",
             "requestAttempted",
             "delivery",
             "historyChoice",

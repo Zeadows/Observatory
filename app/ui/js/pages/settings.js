@@ -12,7 +12,7 @@ import { setLeaveGuard, unsavedChanged } from '../leaveguard.js';
 import { embeddingOnly } from '../chat/modelpick.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
-import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
+import { errorText, isRemoteId, isServerId, modelLabel, modelDisplayName, modelsFromReply } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, contextNote, thinkingHelp,
@@ -38,6 +38,8 @@ import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
+import { buildServerCard, buildWorkspaceAccess } from '../settings/servercard.js';
+import { serverContextText, serverFactsText, serverFieldNote } from '../settings/serverfmt.js';
 import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
 import { createCatalogRefresh, modelCatalogKey } from '../settings/store.js';
@@ -200,8 +202,8 @@ export function startSettings(settings, {
   const generalSwitches = [
     ['autoCompact', 'Automatically compact older messages', 'Before a local request uses more than about 80% of the context, summarise older turns. The two newest turns and all original messages are kept.', contextPrefs],
     ['workspaceEmbeddingCpu', 'Run workspace embeddings on the CPU', 'Leave graphics memory available to the chat model during workspace search.', contextPrefs],
-    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. Detection is available on Windows.'],
-    ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed.'],
+    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. While a server of your own on this PC writes a reply, only a full-screen app or the program in front counts, because the server itself keeps the graphics card busy. Detection is available on Windows.'],
+    ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed. Only Ollama\'s models can be unloaded.'],
   ].map(([key, label, description, group = monitorPrefs]) => {
     const setting = row(group, label, description);
     let saving = false;
@@ -395,7 +397,7 @@ export function startSettings(settings, {
   // ---- Model: default model, about it, loaded models ------------------------------------------
   const modelPanel = panels.get('model');
   const pick = card(modelPanel, 'Model',
-    'Choose from the Ollama machines enabled below. Your choice applies from the next message.');
+    'Choose from this PC’s Ollama and the connections turned on below. Your choice applies from the next message.');
   const pickRow = row(pick, 'Default model', 'New chats and Side Chat use it. A chat you open keeps the model it last used.');
   pickRow.row.classList.add('set-row-wide');
   const modelSelect = el('select', 'set-select');
@@ -456,24 +458,7 @@ export function startSettings(settings, {
   const resetRemote = resetLine('Ollama on another computer', 'Off, this computer only', () => updateRemote(null));
   remoteBar.append(resetRemote.el, saveRemote);
   remoteForm.append(remoteBar);
-  const remoteAccess = el('div', 'remote-workspace');
-  remoteAccess.append(el('p', 'set-help', 'What this computer’s models may do in Coding chats. Each starts off and covers the Developer folders you have when you allow it. Here Bypass works like Manual, and Auto asks before project checks. After it changes files or runs a command, project trust and saved command approvals end for every project, in your workspace or not, so the next run here asks again.'));
-  const accessControls = [
-    ['read', 'Read workspace files'], ['write', 'Change workspace files'], ['execute', 'Run commands on this PC'],
-  ].map(([cap, label]) => {
-    const item = row(remoteAccess, label);
-    const status = el('span', 'set-help');
-    const allow = button('Allow');
-    const revoke = button('Revoke');
-    allow.setAttribute('aria-label', `Allow ${label.toLowerCase()}`);
-    revoke.setAttribute('aria-label', `Revoke permission to ${label.toLowerCase()}`);
-    item.control.classList.add('set-buttons');
-    item.control.append(status, allow, revoke);
-    allow.addEventListener('click', () => updateRemote({ address: savedAddress, workspaceCapability: cap, allow: true }));
-    revoke.addEventListener('click', () => updateRemote({ address: savedAddress, workspaceCapability: cap, allow: false }));
-    return { cap, status, allow, revoke };
-  });
-  remote.append(remoteAccess);
+  const remoteAccess = buildWorkspaceAccess(remote, (workspaceCapability, allow) => updateRemote({ address: savedAddress, workspaceCapability, allow }));
   const remoteNote = note(remote);
   let addressSaving = false;
   let savedAddress;
@@ -493,15 +478,7 @@ export function startSettings(settings, {
     saveRemote.disabled = !s || addressSaving || !address.value.trim()
       || (config?.approved === true && address.value.trim() === savedAddress && sources.value === savedSources);
     setText(saveRemote, addressSaving ? 'Saving…' : config?.approved === false ? 'Confirm Ollama address' : 'Save Ollama address');
-    remoteAccess.hidden = !config?.approved;
-    for (const { cap, status, allow, revoke } of accessControls) {
-      const { allowed = 0, total = 0, hasGrant = false } = config?.workspace?.[cap] ?? {};
-      setText(status, total === 0 ? 'Add folders in Developer settings' : allowed === 0 ? 'Off' : `${allowed} of ${total} folders`);
-      allow.hidden = total > 0 && allowed === total;
-      allow.disabled = addressSaving || total === 0;
-      revoke.hidden = !hasGrant;
-      revoke.disabled = addressSaving;
-    }
+    remoteAccess.sync(config, addressSaving);
   }
   async function updateRemote(value) {
     if (addressSaving) return;
@@ -531,6 +508,7 @@ export function startSettings(settings, {
     event.preventDefault();
     if (!saveRemote.disabled) updateRemote({ address: address.value.trim(), only: sources.value === 'remote' });
   });
+  const serverCard = buildServerCard(modelPanel, settings, { catalog: () => models });
   window.addEventListener('observatory:models-changed', () => { if (active) refreshModels(); });
 
   // ---- Generation: thinking and sampling for one model --------------------------------------
@@ -578,7 +556,7 @@ export function startSettings(settings, {
     // Per-row reset, only while this value differs from the recommended one.
     const reset = resetButton('Reset', () => resetOption(f));
     r.control.append(reset.el, input);
-    const entry = { row: r.row, rec, input, reset, warn: null, last: null };
+    const entry = { row: r.row, help: r.help, rec, input, reset, warn: null, last: null };
     if (f.key === 'num_ctx') {
       entry.warn = note(r.text);
       input.addEventListener('input', () => syncContextNote(Number(input.value)));
@@ -640,7 +618,7 @@ export function startSettings(settings, {
     return {
       size: models.models.find((m) => m.name === genModel)?.size_bytes ?? null,
       shape: d?.shape ?? null,
-      gpu: genModel?.startsWith('@remote:') ? null : gpuNow,
+      gpu: isRemoteId(genModel) ? null : gpuNow,
       ramBytes: ramNow,
       holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
       maxContext: d?.maxContext ?? null,
@@ -656,19 +634,20 @@ export function startSettings(settings, {
     else if (models.reachable === null) status = 'Asking Ollama for your models…';
     else if (!models.models.length) status = 'No models are installed, so there are no facts to show.';
     else if (!name) status = 'Choose a model above to see its facts.';
-    else if (!d && detailErrors.has(name)) status = `Couldn't read details for ${name}. ${detailErrors.get(name)}`;
+    else if (!d && detailErrors.has(name)) status = `Couldn't read details for ${modelDisplayName(name)}. ${detailErrors.get(name)}`;
     else if (!d) status = 'Reading model details…';
+    if (!status && isServerId(name)) status = serverFactsText(d);
     if (status) {
-      genFacts.sync({ status, name });
+      genFacts.sync({ status, name: modelDisplayName(name) || null });
       return;
     }
     const inputs = fitInputs();
     const est = fitEstimate(inputs);
-    genFacts.sync({ name, details: d, size: inputs.size, est, estReason: est ? null : noEstimateReason(inputs) });
+    genFacts.sync({ name: modelDisplayName(name), details: d, size: inputs.size, est, estReason: est ? null : noEstimateReason(inputs) });
   }
 
   function syncContextNote(value) {
-    const d = genDetails();
+    const d = isServerId(genModel) ? null : genDetails();
     const w = fieldRows.get('num_ctx').warn;
     const n = d && Number.isFinite(value) ? contextNote(value, d, vramTotal) : null;
     // S10: how the value compares with what fits on the card, said first when it is past it.
@@ -681,7 +660,7 @@ export function startSettings(settings, {
   async function saveOption(f, entry) {
     const d = genDetails();
     if (!d || !genModel) return;
-    const { rec } = recommended(d);
+    const { rec } = recommended(d, { server: isServerId(genModel) });
     const bounds = inputBounds(f, d);
     const v = cleanOptionInput(f, entry.input.value, rec[f.key], bounds);
     entry.input.value = formatOption(v);
@@ -710,7 +689,7 @@ export function startSettings(settings, {
     const name = genModel;
     const ok = await confirmDialog({
       title: 'Reset to recommended?',
-      message: `All generation settings for ${name} go back to the recommended values. The thinking switch is kept.`,
+      message: `All generation settings for ${modelDisplayName(name)} go back to the recommended values. The thinking switch is kept.`,
       confirmLabel: 'Reset',
     });
     if (!ok) return;
@@ -738,19 +717,30 @@ export function startSettings(settings, {
     // Thinking
     thinkToggle.input.checked = Boolean(name && thinkFor(s, name));
     thinkToggle.input.disabled = !ready || !d.thinking;
-    setText(thinkRow.help, thinkingHelp(name, d));
+    const server = isServerId(name);
+    setText(thinkRow.help, thinkingHelp(name, d, { server }));
     thinkRow.row.classList.toggle('is-off', Boolean(d && !d.thinking));
     effortCard.sync();
     toolCard.sync();
     // Sampling
-    const rec = d ? recommended(d) : null;
+    const rec = d ? recommended(d, { server }) : null;
     const opts = name ? optionsFor(s, name) : {};
     for (const f of FIELDS) {
       const entry = fieldRows.get(f.key);
       entry.input.disabled = !ready;
+      setText(entry.help, f.help + (server ? serverFieldNote(f.key) : ''));
       if (!rec) {
         setText(entry.rec, 'Recommended: …');
         if (document.activeElement !== entry.input) entry.input.value = '';
+        entry.row.classList.remove('changed');
+        entry.reset.show(false);
+        continue;
+      }
+      if (server && f.key === 'num_ctx') {
+        // The server's own: shown, never sent, and a value saved here before does not count.
+        entry.input.disabled = true;
+        entry.input.value = String(d.configuredContext ?? s?.compatibleServer?.contextLength ?? '');
+        setText(entry.rec, serverContextText(d, s?.compatibleServer));
         entry.row.classList.remove('changed');
         entry.reset.show(false);
         continue;
@@ -762,7 +752,7 @@ export function startSettings(settings, {
       const stored = opts[f.key];
       const changed = typeof stored === 'number';
       entry.row.classList.toggle('changed', changed);
-      entry.reset.show(changed && ready, `Back to ${formatOption(rec.rec[f.key])}, the recommended value`);
+      entry.reset.show(changed && ready, rec.rec[f.key] === null ? 'Back to your server’s own setting' : `Back to ${formatOption(rec.rec[f.key])}, the recommended value`);
       if (document.activeElement !== entry.input) entry.input.value = formatOption(changed ? stored : rec.rec[f.key]);
     }
     resetBtn.disabled = !ready || !Object.keys(opts).length;
@@ -805,7 +795,8 @@ export function startSettings(settings, {
   }
 
   function ollamaProblem() {
-    if (models.remoteError) return models.remoteError;
+    const connection = [models.remoteError, models.serverError].filter(Boolean).join(' ');
+    if (connection) return connection;
     if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
     if (models.reachable && !models.models.length) return 'No models are installed on the enabled machines.';
     return null;
@@ -823,6 +814,7 @@ export function startSettings(settings, {
     });
     if (def && [...modelSelect.options].some((o) => o.value === def)) modelSelect.value = def;
     modelSelect.disabled = !names.length || !s;
+    serverCard.sync();
     const issue = ollamaProblem();
     showNote(pickNote, issue ?? (models.reachable === null ? 'Asking Ollama for your models…' : null), issue ? 'error' : 'info');
     setHidden(pickRetryBar, !issue);
@@ -848,12 +840,7 @@ export function startSettings(settings, {
     syncModelPanel();
     try {
       const r = await api.models();
-      return {
-        reachable: Boolean(r?.reachable),
-        models: Array.isArray(r?.models) ? r.models : [],
-        error: r?.error ?? null,
-        remoteError: r?.remote_error ?? null,
-      };
+      return modelsFromReply(r);
     } catch (err) {
       return { reachable: false, models: [], error: errorText(err) };
     }
@@ -941,6 +928,14 @@ export function startSettings(settings, {
     const { key, model } = e.detail ?? {};
     const entry = fieldRows.get(key);
     if (!entry) return;
+    if (key === 'num_ctx' && isServerId(model)) {
+      // Not a setting of the model: the server's own, or the length set for that server.
+      navigate('settings', () => {
+        showTab('model');
+        serverCard.focusContext();
+      });
+      return;
+    }
     navigate('settings', () => {
       showTab('generation');
       if (model && genSelect.value !== model && [...genSelect.options].some((o) => o.value === model)) {
