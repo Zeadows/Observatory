@@ -193,6 +193,7 @@ jobs:
       # here has shown that the runner has Landlock.
       - name: Sandbox tests (with what ran and what was skipped)
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         run: |
           uname -r
           cat /sys/kernel/security/lsm || true
