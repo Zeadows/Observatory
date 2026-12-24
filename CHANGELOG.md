@@ -45,6 +45,12 @@ seen in the real window yet.
   files. Nothing is downloaded by Observatory, and I haven't run it yet.
 - Restoring a backup keeps this PC's plug-ins and never adds one.
 
+### Fixed
+
+- A tool call with arguments nested over about 115 levels deep was saved, and the chat could then not
+  be opened again. Such arguments are now left out with a note, and chats already saved that way
+  (up to 256 levels) open again.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).

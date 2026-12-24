@@ -2034,14 +2034,16 @@ description, changed, saysChanges, saysNetwork, fingerprint, tokens, tooBig }] }
 is checked each time it is read; a wrong one is left out and an unknown value counts as the
 strictest. `settings_save` refuses the key. A restore keeps this PC's own entries.
 
-An entry that is enabled or has an `allow` tool carries a `seal`: HMAC-SHA-256 over its id, name,
+An entry that is enabled, has an `allow` tool or holds a confirmed hash carries a `seal`: HMAC-SHA-256 over its id, name,
 files, hashes, arguments, environment, whether it is enabled, and each `allow` with its kind,
 hints and fingerprint. The key is `<data>/plugins.key`, 32 random bytes made when first needed and
 never part of a backup, an export or the log. With a missing or wrong seal the entry reads as
-disabled, every `allow` as `ask`, and `unsealed` is true until I confirm it again. This stops
+disabled with no confirmed hash, every `allow` as `ask`, and `unsealed` is true until I confirm it again. This stops
 copied, restored and hand-edited files from enabling anything. It does not stop a program that
-already runs as me: it can read the key. An older entry I did confirm on this PC keeps a valid
-seal.
+already runs as me: it can read the key. **Known limit:** an older entry I did confirm on this PC
+keeps a valid seal, so putting it back by hand switches it on again (its files are still checked).
+A new key at every switch-off would end that, but the key and `settings.json` are two files: a
+failed write between them would switch off every other plug-in.
 
 The confirmation shows every path, argument and environment entry in full, escaped and each on a
 numbered line. An entry that would need more than 24 lines for them can't be saved.
@@ -2049,7 +2051,7 @@ numbered line. An entry that would need more than 24 lines for them can't be sav
 ### Starting and calling
 
 - Before every start: absolute path on a local disk, no link or junction in it, no shell, batch or
-  `#!` file, and the hash of the opened file equals the confirmed one. A different hash disables
+  `#!` file (on Linux only an ELF program), and the hash of the opened file equals the confirmed one. A different hash disables
   the plug-in and fills `changedFile`. On Windows the files stay held until the handshake is done,
   so what was checked is what runs. **Linux doesn't lock an open file:** there a program running as
   me could swap a file between the check and the start.
@@ -2067,7 +2069,8 @@ numbered line. An entry that would need more than 24 lines for them can't be sav
 - A reply starts the plug-ins of its chat before its first request and fixes its tools then: at
   most 32, a definition at most 8 KiB and 32 levels deep, named `mcp__<plug-in>__<tool>`. One that fails is left out
   with a note. A tool that was not offered, was switched off or changed since is refused. Calls count
-  as lookups. A result is cut to 6,000 characters and sent as untrusted data.
+  as lookups. Any tool call's arguments nested over 32 levels are replaced by a note when they arrive,
+  because they are saved with the chat. A result is cut to 6,000 characters and sent as untrusted data.
 - Needs the Coding profile; no workspace folder is needed. Never for a model on another
   computer. Plan mode offers only `read` and `network` tools.
 
@@ -2079,7 +2082,7 @@ tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every
 change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
 replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
 (`approvesPlan`) whose reply ran a plug-in call saves `planAfterPlugin` (the plug-in's name) on the
-approving message, and every reply to that message starts with the gate closed, also when it is
+approving message (also when Plan mode replies right after that one revised the plan), and every reply to that message starts with the gate closed, also when it is
 answered again or edited. In **Bypass** the gate is closed for commands and file changes as soon as
 a plug-in's tools are offered in the reply, because their descriptions are the plug-in's own text;
 a plug-in tool set to `allow` still runs until a result came in. A call that can't start its
