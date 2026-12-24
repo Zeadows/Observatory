@@ -51,7 +51,10 @@ only in these cases:
   Install (Windows).
 - **Programs that Coding runs** (tests, builds) run with your account's permissions
   and can read any file your account can. On Linux with Landlock (kernel 5.13 or newer) the
-  system keeps their changes inside your workspace folders and blocks the network. On Windows
+  system keeps their changes inside your workspace folders and blocks the network. One way round
+  that is open on almost every system today: a program can ask another one that is already
+  running, such as Docker or the desktop's service manager, to do something for it. Settings ›
+  Developer › Command limits › Block local connections closes it, and breaks some tools. On Windows
   nothing does that yet: they can change other files and reach the network. Each command's
   details say what was limited and how.
 
@@ -101,7 +104,8 @@ Programs that Coding runs aren't held to the lookup filters: they can read anyth
 can. The table's "Changes" column is about the model's file tools. What a program can change
 depends on the system. On Linux with Landlock: only the workspace folders you added (for another
 computer's model, only those you allowed it to run commands in), Observatory's own folder for
-temporary files and caches, and shared memory. Elsewhere: anything your account can. Open a
+temporary files and caches, and shared memory, unless it asks another running program to act for
+it (see above). Elsewhere: anything your account can. Open a
 command's details to see which it was.
 
 Permission modes apply to Coding chats. The default is **Manual**.

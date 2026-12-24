@@ -1664,9 +1664,13 @@ can be undone. Branch `h2-edits`.
 - **What the system limits** (`dev/commands/sandbox.rs`, 2026-12-24). Windows: nothing; a command
   can change other files and reach the network. Linux: Landlock refuses every change outside the
   workspace folders and Observatory's `sandbox` folder, and seccomp (x86-64 and ARM64) refuses
-  every socket but a Unix one, and io_uring. There is no approval that opens the network. A kernel
+  every socket but a Unix one, io_uring, namespaces and the kernel's key storage. Unless
+  `commandLimits.blockServices` is on, a command can still ask a running program to act for it
+  over a Unix socket (below Landlock ABI 9). There is no approval that opens the network. A kernel
   without Landlock runs the command without that limit; a kernel that has it but can't apply it
-  runs nothing (`status: "failed"`, `launched: false`). Read-only Git may change nothing.
+  runs nothing (`status: "failed"`, `launched: false`). Read-only Git may change nothing and
+  connect to nothing. The workspace folders are compared again under the launch lock, in every
+  mode; if one has gone the command is `refused`.
   Details: `docs/architecture/2026-12-24-linux-command-sandbox.md`.
 - **`command.sandbox`** is in the record of every command that started. One that was refused or
   failed to start has none, and neither do records from before; the page then shows nothing.
@@ -1675,16 +1679,18 @@ can be undone. Branch `h2-edits`.
   |---|---|
   | `writesLimited` | whether the system held the command's changes to folders |
   | `writable` | the workspace folders it could change; `[]` with `writesLimited: true` means none |
-  | `ownFolders` | Observatory's folders for its temporary files and caches, and `/dev/shm` |
+  | `ownFolders` | Observatory's folders for its temporary files and the project's caches |
+  | `sharedFolders` | `/dev/shm`, where it may make plain files that every program can see |
   | `skipped` | `[{ folder, reason }]`: workspace folders left out (gone, or now a link) |
   | `readsLimited` | always `false` for now |
   | `network` | `"kernel"` (refused by the system) or `"settings"` (only proxies and offline settings, which a program can ignore) |
-  | `gaps` | what this Landlock level can't stop: `"emptyFiles"` (below ABI 3), `"devices"` (5), `"processes"` (6), `"services"` (9) |
-  | `alsoBlocked` | side effects: `"localServers"`, `"moves"` (ABI 1) |
+  | `gaps` | what the system can't stop: `"emptyFiles"` (below ABI 3), `"devices"` (5), `"processes"` (6), `"services"` (9, or `blockServices`) |
+  | `alsoBlocked` | side effects: `"localServers"`, `"namespaces"`, `"services"` (local connections), `"moves"` (ABI 1) |
   | `redirected` | names of the settings pointed at `ownFolders` |
   | `mechanism` | for example `"Landlock ABI 4 + seccomp"`, `"seccomp"` or `null` |
   | `reason` | one sentence when `writesLimited` is `false`, else `null` |
 - `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
+  `blockServices` is `true` or `false` (the default) and has an effect only on Linux.
   `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and
   `perReply` to 5 (maximum 8). The command budget is separate from reads and edits. Capture
   keeps the end of both output streams under the combined byte limit.

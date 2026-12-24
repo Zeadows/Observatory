@@ -30,8 +30,9 @@ IDs (F1…F22) used below.
   Branch `t3/sandbox-linux-report`. Landlock and seccomp around every command on Linux,
   `command.sandbox` in every started command's record on both systems, and a line for it in the
   command's details. Design, limits and the test list:
-  `docs/architecture/2026-12-24-linux-command-sandbox.md`. **Unverified:** I could only type-check
-  and lint the Linux code from Windows. The first Linux CI run is the first real run: read its
+  `docs/architecture/2026-12-24-linux-command-sandbox.md`. **Unproved at runtime:** I could only type-check
+  and lint the Linux code from Windows, and the first Linux CI run hung in a test mistake (fixed
+  since). In the next run read the
   "Sandbox tests" step for the kernel's Landlock level and which tools ran. If that shows
   Landlock, set `OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1` in `ci.yml`. The new line in the command
   details has not been seen in the real window.
