@@ -117,7 +117,7 @@ export function stateLine(b) {
   if (b.state === 'running' && b.text) return `Writing, ${charsWord(b.text.length)}`;
   const parts = [word];
   if (b.state === 'done' && b.ms >= 100) parts.push(tookText(b.ms));
-  if (b.note && b.state !== 'reused') parts.push(b.note);
+  if (b.note) parts.push(b.note);
   return parts.join(' · ');
 }
 

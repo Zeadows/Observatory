@@ -183,6 +183,7 @@ fn only_what_changed_is_asked_again() {
     let done = case.run_fine(&id);
     assert_eq!(asked(&case.fake), 2, "nothing changed");
     assert_eq!(state(&done, "one"), "reused");
+    assert_eq!(done["boxes"]["one"]["note"], "last answer used again");
     assert_eq!(shown(&done, "out"), "Answer 1. Answer 2.");
     assert_eq!(done["boxes"]["one"]["text"], "Answer 1.");
     case.change(&id, &boxes("second"), &wires);

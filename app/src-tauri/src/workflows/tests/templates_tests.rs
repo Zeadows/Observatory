@@ -50,7 +50,7 @@ fn every_template_is_whole_and_uses_only_what_there_is() {
             for key in b.settings.keys() {
                 assert!(kind.settings.iter().any(|s| s.id == key), "{id}: {key}");
             }
-            // The owner of this PC chooses the model and the files.
+            // The person using it chooses the model and the files.
             for key in ["model", "file", "folder", "collections", "chat"] {
                 assert!(!b.settings.contains_key(key), "{id}: {key}");
             }

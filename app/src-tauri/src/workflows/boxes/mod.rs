@@ -159,7 +159,8 @@ pub fn reads_private(kind: &str) -> bool {
 /// What a box's result depends on besides its settings and inputs, for a box whose result may be
 /// used again. `None`: it runs every time. Those that only change values are not worth
 /// remembering, files are read again to see whether they changed, and a question to me is a new
-/// question each time.
+/// question each time. A box that writes always writes: Run means do it, and what it wrote
+/// before may be gone by now.
 pub fn salt(ctx: &Ctx<'_>) -> Option<String> {
     let s = &ctx.planned.settings;
     match ctx.planned.node.kind.as_str() {
@@ -186,8 +187,6 @@ pub fn salt(ctx: &Ctx<'_>) -> Option<String> {
             )
         }
         "delay" => Some(String::new()),
-        "save" if s.text("how") != "replace" => Some(String::new()),
-        "chat" => Some(String::new()),
         _ => None,
     }
 }

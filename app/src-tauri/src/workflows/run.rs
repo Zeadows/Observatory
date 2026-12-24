@@ -290,9 +290,11 @@ impl<'a> Run<'a> {
             if let Some(text) = outputs.get("text").filter(|_| is_ai(&planned.node.kind)) {
                 more["text"] = json!(text.text().chars().take(20_000).collect::<String>());
             }
-            if outputs.is_empty() {
-                more["note"] = json!("Nothing changed, so it was not sent again");
-            }
+            more["note"] = json!(if is_ai(&planned.node.kind) {
+                "last answer used again"
+            } else {
+                "last result used again"
+            });
         }
         let state = if reused { State::Reused } else { State::Done };
         self.live.set(id, state, more);

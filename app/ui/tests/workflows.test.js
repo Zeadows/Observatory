@@ -208,6 +208,7 @@ test('a missed event or another run asks for the whole state', () => {
 });
 
 test('states and values are put in words', () => {
+  assert.equal(stateLine({ state: 'reused', note: 'last answer used again' }), 'Unchanged · last answer used again');
   assert.equal(stateLine(undefined), '');
   assert.equal(stateLine({ state: 'failed', error: 'No model.' }), 'Failed: No model.');
   assert.equal(stateLine({ state: 'running', progress: { done: 2, of: 5 } }), 'Running, 2 of 5');

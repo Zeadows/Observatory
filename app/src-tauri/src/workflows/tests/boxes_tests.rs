@@ -550,11 +550,21 @@ fn a_file_is_replaced_added_to_or_numbered() {
     assert_eq!(read("r.md"), "1");
     let id = saved("add", "a.md", 3);
     assert_eq!(read("a.md"), "0\n1\n2");
-    // Pressing Run again with nothing new adds nothing twice.
-    assert_eq!(state(&case.run_fine(&id), "s"), "reused");
-    assert_eq!(read("a.md"), "0\n1\n2");
-    saved("number", "n.md", 2);
+    // A box that writes does so in every run, also when nothing changed.
+    assert_eq!(state(&case.run_fine(&id), "s"), "done");
+    assert_eq!(read("a.md"), "0\n1\n2\n2");
+    let id = saved("number", "n.md", 2);
     assert_eq!((read("n.md"), read("n 2.md")), ("0".into(), "1".into()));
+    assert_eq!(state(&case.run_fine(&id), "s"), "done");
+    assert_eq!(read("n 3.md"), "1");
+    // What it wrote is gone: it is written again.
+    for how in ["replace", "add", "number"] {
+        let name = format!("gone {how}.md");
+        let id = saved(how, &name, 1);
+        fs::remove_file(case.mine.0.join(&name)).unwrap();
+        assert_eq!(state(&case.run_fine(&id), "s"), "done");
+        assert_eq!(read(&name), "0", "{how}");
+    }
 }
 
 #[test]
@@ -575,15 +585,24 @@ fn text_goes_into_a_new_chat_or_one_i_chose() {
     assert!(stored().messages()[0].content().contains("Test"));
     assert_eq!(stored().messages()[1].content(), "**Done**");
     assert_eq!(asked(&case.fake), 0, "no model is asked");
+    // Again with nothing changed: another new chat, also after the first one was deleted.
+    let again = case.run_fine(&id);
+    assert_eq!(state(&again, "c"), "done");
+    let second = again["boxes"]["c"]["chat"].as_str().unwrap().to_owned();
+    assert_ne!(second, chat);
+    case.chat.delete(&second).unwrap();
+    let third = case.run_fine(&id)["boxes"]["c"]["chat"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(case.chat.store().get(&third).unwrap().is_some());
     let id = case.add(&boxes(&chat), &["a.text>c.text"]);
     case.run_fine(&id);
     assert_eq!(stored().messages().len(), 4);
+    case.run_fine(&id);
+    assert_eq!(stored().messages().len(), 6);
     case.chat.delete(&chat).unwrap();
-    case.go(Start {
-        id,
-        from: Some("c".to_owned()),
-        ..Start::default()
-    });
+    case.start(&id);
     assert_eq!(case.finish()["outcome"], "failed");
 }
 
