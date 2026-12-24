@@ -7,6 +7,19 @@ history, tags and branches (`phase0-tauri-spike`, `master` and others below) are
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
+**Next step (2026-12-24): the hand check.** Eight stages were merged today and none has been seen in the
+real window. The list, shortest first, is `docs/HAND-CHECK-2026-12-24.md`. No new stage starts until
+that is done; fixes for what it finds are fine.
+
+**On hold: the Windows account sandbox.** Opt-in "stronger protection" that runs commands under a
+separate local Windows account (one administrator prompt; default stays approvals only). Decided
+2026-12-24, plan unchanged, delayed until after the hand check. Branch `t3/sandbox-windows-account`
+(local only, identical to main `83c8a04`, nothing built yet); its working copy is
+`t3-eaffd12a-6f7f9d90d0f1f7c0` under the T3 worktrees folder and stays as it is. Findings from the two
+rejected prototypes: `docs/architecture/2026-12-24-windows-command-sandbox.md` (code on the unmerged
+branch `t3/sandbox-windows-writes`). Nothing that needs administrator rights is to run on my PC during
+the build; those tests run on the CI's Windows machines.
+
 **Docs map:** how it fits together `docs/ARCHITECTURE.md`; adding a Tauri command
 `docs/ADDING-A-COMMAND.md`; releases `docs/RELEASING.md`; the command shapes
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
