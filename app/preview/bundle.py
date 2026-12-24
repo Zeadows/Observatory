@@ -25,13 +25,17 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/popover.js', 'js/fitdo
          'js/settings/knowledgetab.js', 'js/settings/resetrow.js', 'js/settings/serverfmt.js', 'js/settings/servercard.js', 'js/pages/library.js', 'js/settings/uitab.js', 'js/settings/appearancetab.js', 'js/settings/profilestab.js', 'js/editmodefmt.js', 'js/editmode.js', 'js/settings/askcard.js', 'js/settings/editcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
          'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/recoveryfmt.js', 'js/settings/recovery.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
          'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/pages/loadedfmt.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/gamemodefmt.js', 'js/titlebar.js', 'js/appmenu.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
-         'js/updates.js', 'js/settings/updatescard.js',
+         'js/updates.js', 'js/settings/updatescard.js', 'js/settings/quicktrayfmt.js', 'js/settings/quickaskcard.js', 'js/settings/traycard.js', 'js/quicktray.js',
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',
          'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
          'js/pages/modelslibraryfmt.js', 'js/pages/modelsdiscover.js', 'js/pages/pcfit.js', 'js/pages/models.js',
-         'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
+         'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/look.js', 'js/popout.js', 'js/quickaskfmt.js', 'js/quickask.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']
-h = open(f'{ui}/index.html', encoding='utf-8').read()
+# S18a: '+quick' renders the quick ask box (quick.html, js/quickmain.js) instead of the main window.
+quick = 'quick' in mode.split('+')
+if quick:
+    ORDER[-1] = 'js/quickmain.js'
+h = open(f'{ui}/{"quick" if quick else "index"}.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
 parts = []
@@ -51,7 +55,7 @@ for f in ORDER:
     s = s.replace('new Worker(PRISM_WORKER)', 'window.__PREVIEW_PRISM_WORKER__()')
     parts.append(f'// {f}\n(() => {{\n{s}\nObject.assign(M, {{ {", ".join(names)} }});\n}})();')
 js = 'const M = {};\n' + '\n'.join(parts)
-h = h.replace('<script type="module" src="js/main.js"></script>', '')
+h = re.sub(r'<script type="module" src="js/(?:main|quickmain)\.js"></script>', '', h)
 # S11: KaTeX and Prism load from the app's files at run time; here they are inlined up front
 # (KaTeX's fonts as data: addresses), so the page finds them already there.
 def vendored():

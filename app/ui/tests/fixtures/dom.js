@@ -157,6 +157,7 @@ export function installDom() {
   document.createTextNode = (text) => Object.assign(new FakeElement('#text'), { text });
   document.body = new FakeElement('body');
   document.activeElement = document.body;
+  document.getElementById = (id) => document.body.querySelector(`#${id}`);
   document.querySelector = (selector) => document.body.querySelector(selector);
   document.querySelectorAll = (selector) => document.body.querySelectorAll(selector);
   return () => Object.assign(globalThis, before);

@@ -436,6 +436,8 @@ export class ChatView {
     actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content ?? '', b)));
     const edit = iconButton('pencil', 'Edit', () => this.startEdit(row));
     actions.append(edit);
+    // S18a: from the quick ask box; requests on this PC start here (compactfmt.js quickStart).
+    if (msg.quickAsk === true) el.append(div('set-help msg-context-note', 'Quick ask · starts fresh'));
     if (msg.content) el.append(bubble);
     el.append(actions);
     Object.assign(row, { el, edit, actions, ver: null, verKey: '' });

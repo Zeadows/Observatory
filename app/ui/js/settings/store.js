@@ -43,8 +43,24 @@ export function settingsApi(tauri) {
     saveCompatibleServer: (config) => invoke('compatible_server_save', { config }),
     /** Polish C: the page holds unsaved text, so a close of the window asks first. */
     setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
-    /** Closes the main window, once that text was saved or discarded. */
-    closeWindow: () => invoke('close_guard_close'),
+    /** Closes the main window, once that text was saved or discarded; `quit` ends Observatory
+     *  even when closing would keep it in the tray. */
+    closeWindow: (quit = false) => invoke('close_guard_close', { quit }),
+    // ---- S18a: the tray, Quit and quick ask (the contract's "Stage S18a" section) ----
+    /** { keepRunning, shown, problem }. */
+    trayStatus: () => invoke('tray_status'),
+    /** Resolves the status; on again tries a missing icon once more. */
+    traySet: (on) => invoke('tray_set', { on }),
+    /** The answer to the first close: 'hide', 'quit' or 'stay'. */
+    trayFirstClose: (answer) => invoke('tray_first_close', { answer }),
+    /** Ends Observatory, whatever the tray setting says (asks about unsaved text first). */
+    quit: () => invoke('app_quit'),
+    /** { on, shortcut, defaultShortcut, registered, problem, unsupported, note }. */
+    quickAskSettings: () => invoke('quick_ask_settings'),
+    quickAskSet: (on) => invoke('quick_ask_set', { on }),
+    /** '' for none; rejects, changing nothing, when it is not allowed or something else holds it. */
+    quickAskShortcut: (shortcut) => invoke('quick_ask_shortcut', { shortcut }),
+    quickAskOpen: () => invoke('quick_ask_open'),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */

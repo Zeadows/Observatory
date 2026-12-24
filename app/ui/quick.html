@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-view="quick">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick ask</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/features.css">
+<link rel="stylesheet" href="css/quick.css">
+<script type="module" src="js/quickmain.js"></script>
+</head>
+<body>
+<!-- S18a: the quick ask box: js/quickask.js, and src/quick_ask/ in Rust, which owns the window. -->
+<main class="quick" id="quick">
+  <form class="quick-form" id="quick-form">
+    <label class="visually-hidden" for="quick-input">Ask a model on this PC</label>
+    <textarea id="quick-input" rows="1" placeholder="Ask a model on this PC" spellcheck="true" autocomplete="off" autofocus></textarea>
+    <button class="btn btn-primary quick-send" id="quick-send" type="submit">Ask</button>
+    <button class="btn quick-send" id="quick-stop" type="button" hidden>Stop</button>
+  </form>
+  <p class="quick-note" id="quick-note" role="status" hidden><span></span><button class="btn btn-small" id="quick-retry" type="button" hidden>Try again</button></p>
+  <section class="quick-thread" id="quick-thread" aria-label="Answers" tabindex="0" hidden><div id="quick-exchanges"></div></section>
+  <footer class="quick-foot">
+    <select class="quick-model" id="quick-model" aria-label="Model" title="The model that answers, on this PC" disabled><option value="">Looking for models…</option></select>
+    <span class="quick-keys" id="quick-keys"></span>
+    <span class="quick-actions" id="quick-actions" hidden>
+      <button class="btn btn-small" id="quick-new" type="button" title="Start a new question (Ctrl+N)">New question</button>
+      <button class="btn btn-small" id="quick-copy" type="button" title="Copy the last answer">Copy</button>
+      <button class="btn btn-small" id="quick-open" type="button" title="Continue this chat in Observatory’s window">Open in Observatory</button>
+    </span>
+  </footer>
+</main>
+</body>
+</html>

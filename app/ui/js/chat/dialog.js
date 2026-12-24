@@ -82,6 +82,36 @@ export function unsavedDialog({ title, message }) {
 }
 
 /**
+ * S18a: the first close of the window with "Keep running in the tray" on. Resolves 'hide',
+ * 'quit' or null (Cancel: the window stays, focused, and what Esc and the backdrop do).
+ */
+export function trayDialog() {
+  return new Promise((resolve) => {
+    const { dlg, form, actions, cancel, ok } = buildDialog({
+      title: 'Observatory keeps running in the tray',
+      message: 'The window closes, but replies, quick ask and Local AI go on. Observatory’s icon is in the tray, near the clock; it may be behind the small arrow there. Click it to bring the window back. To end Observatory, choose Quit in its menu or in the File menu.',
+    });
+    ok.textContent = 'Close to the tray';
+    const quit = document.createElement('button');
+    quit.type = 'button';
+    quit.className = 'btn';
+    quit.textContent = 'Quit instead';
+    actions.insertBefore(quit, ok);
+    form.append(actions);
+    let result = null;
+    cancel.addEventListener('click', () => dlg.close());
+    quit.addEventListener('click', () => { result = 'quit'; dlg.close(); });
+    form.addEventListener('submit', () => { result = 'hide'; });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(result);
+    });
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
+/**
  * Review step 1: an existing chat's first reply on another computer. Resolves 'include',
  * 'fresh' or null (Cancel: the safe default, focused, and what Esc and the backdrop do).
  */

@@ -22,6 +22,7 @@ export function startAppMenu(settings) {
       ['New chat', 'Ctrl+Shift+O', () => runAction('chat:new')],
       ['Export chat…', '', () => runAction('chat:export')],
       ['Settings', 'Ctrl+,', preferences],
+      ['Quit Observatory', '', () => runAction('app:quit')],
     ]],
     ['Edit', () => [
       [currentPage() === 'settings' ? 'Find in Settings' : 'Find in chat', 'Ctrl+F', find],

@@ -194,6 +194,11 @@ export function shortcutList(sendKey = 'enter') {
       ['Ctrl+Shift+S', 'Open or close the side chat'],
       ['Esc', 'Stop the reply being written'],
     ]],
+    ['In the quick ask box', [
+      [send, 'Ask, or follow up on the answer'],
+      ['Ctrl+N', 'New question'],
+      ['Esc', 'Close the box (an answer being written goes on)'],
+    ]],
     ['In Settings', [
       ['Ctrl+F / /', 'Search all settings'],
       ['Enter', 'Go to the first match (in the search box)'],
