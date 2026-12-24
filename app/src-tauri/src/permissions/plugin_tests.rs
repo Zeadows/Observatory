@@ -1144,3 +1144,243 @@ fn very_deep_arguments_never_make_the_chat_unreadable() {
         }
     }
 }
+
+// ---- with chat branches (S15) and knowledge (S16) -----------------------------------------------
+
+impl Rig {
+    fn question(&self, back: usize) -> String {
+        let chat = self.svc.get(&self.chat).unwrap()["chat"].clone();
+        let all = chat["messages"].as_array().unwrap().clone();
+        let mut asked = all.iter().rev().filter(|m| m["role"] == "user");
+        asked.nth(back).unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    fn edit(&self, message: &str, text: &str) -> Receiver<Value> {
+        let (tx, rx) = mpsc::channel();
+        self.svc
+            .edit(
+                &self.chat,
+                message,
+                text,
+                "qwen3:8b",
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        rx
+    }
+
+    fn again(&self, reply: &Value) -> Result<Receiver<Value>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.svc
+            .try_again(
+                &self.chat,
+                reply["id"].as_str(),
+                "qwen3:8b",
+                &Default::default(),
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .map(|_| rx)
+    }
+}
+
+/// Try again on a reply that used a plug-in starts like the question did: what the hidden reply
+/// read is not in the new one. Its files are named as another version's.
+#[test]
+fn trying_a_plugin_reply_again_starts_fresh_and_the_hidden_one_is_named() {
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let now = Arc::clone(&step);
+    let next = move |done| match (now.load(Ordering::SeqCst), done) {
+        (0, 0) => Some(("mcp__fake__echo", json!({"text": "secret words"}))),
+        (1, 0) => Some((
+            "write_file",
+            json!({"path": "new.txt", "content": "hello\n"}),
+        )),
+        _ => None,
+    };
+    let r = rig_with(next, &[("echo", ToolSetting::Allow, Kind::Write)], &[]);
+    r.mode(Mode::AcceptEdits);
+    let first = saved(&until_saved(&r.start()));
+    assert_eq!(first["lookups"][0]["ok"], true);
+    step.store(1, Ordering::SeqCst);
+    let second = saved(&until_saved(&r.again(&first).unwrap()));
+    assert_eq!(second["lookups"][0]["ok"], true, "no gate: {second}");
+    let body = r.fake.chat_bodies().pop().unwrap().to_string();
+    assert!(!body.contains("secret words"), "{body}");
+    let files = r.svc.branch_files(&r.chat).unwrap();
+    assert_eq!(files["pluginCalls"], 1);
+    assert_eq!(files["commands"], 0);
+    assert_eq!(files["commandReplies"], json!([first["id"]]));
+    // The hidden reply still replays with its plug-in step.
+    let hidden = r
+        .svc
+        .replay(&r.chat, first["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(hidden["message"]["lookups"][0]["plugin"]["outcome"], "ok");
+}
+
+/// The approving message keeps its mark in every version, also when its reply is no longer the
+/// last one, and a plan written again without the plug-in in a new version has none.
+#[test]
+fn the_plan_mark_follows_its_own_version() {
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let now = Arc::clone(&step);
+    let next = move |done| match (now.load(Ordering::SeqCst), done) {
+        (0, 0) => Some(("mcp__fake__echo", json!({"text": "do it"}))),
+        (1, 0) => Some((
+            "write_file",
+            json!({"path": "new.txt", "content": "hello\n"}),
+        )),
+        _ => None,
+    };
+    let r = rig_with(next, &[ECHO], &[]);
+    let approve = |plan: &Value| {
+        let (tx, rx) = mpsc::channel();
+        r.svc
+            .send_message(
+                Some(&r.chat),
+                "I approve the plan in the preceding reply.",
+                "qwen3:8b",
+                &[],
+                SendOptions {
+                    approves_plan: plan["id"].as_str(),
+                    ..SendOptions::default()
+                },
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+        rx
+    };
+    let gated = |rx: Receiver<Value>| {
+        let asked = until_asked(&rx);
+        assert_eq!(asked["scope"]["outsideHow"], "plan");
+        assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
+        saved(&until_saved(&rx))
+    };
+    r.mode(Mode::Plan);
+    let plan = saved(&until_saved(&r.start()));
+    step.store(1, Ordering::SeqCst);
+    r.mode(Mode::AcceptEdits);
+    gated(approve(&plan));
+    // The approving message, edited, is still about that plan.
+    let done = gated(r.edit(&r.question(0), "I approve, but keep it short."));
+    step.store(2, Ordering::SeqCst);
+    until_saved(&r.start());
+    step.store(1, Ordering::SeqCst);
+    gated(r.again(&done).unwrap());
+
+    // The question before the plan, edited: the new plan never saw the plug-in.
+    step.store(2, Ordering::SeqCst);
+    r.mode(Mode::Plan);
+    let rx = r.edit(&r.question(1), "Plan it without the plug-in.");
+    let plan = saved(&until_saved(&rx));
+    assert_eq!(plan["agent"]["planReady"], true);
+    step.store(1, Ordering::SeqCst);
+    r.mode(Mode::AcceptEdits);
+    let message = saved(&until_saved(&approve(&plan)));
+    assert_eq!(message["lookups"][0]["ok"], true, "{message}");
+}
+
+/// A waiting plug-in card holds its version: nothing forks or switches under it, and once it is
+/// over its answer counts nowhere else.
+#[test]
+fn a_plugin_card_never_answers_for_another_version() {
+    let r = rig(
+        vec![("mcp__fake__echo", json!({"text": "x"}))],
+        &[("echo", ToolSetting::Ask, Kind::Read)],
+        &[],
+    );
+    let rx = r.start();
+    let first = until_asked(&rx);
+    let busy = crate::chat::service::BUSY;
+    assert_eq!(
+        r.svc.switch_version(&r.chat, &r.question(0)),
+        Err(busy.into())
+    );
+    assert_eq!(r.again(&Value::Null).unwrap_err(), busy);
+    assert_eq!(r.answer(&first, Answer::Deny), Ok(true));
+    let hidden = saved(&until_saved(&rx));
+    let rx = r.again(&hidden).unwrap();
+    let second = until_asked(&rx);
+    assert_ne!(first["id"], second["id"]);
+    assert_ne!(r.answer(&first, Answer::Once), Ok(true));
+    assert_eq!(r.answer(&second, Answer::Deny), Ok(true));
+    let message = saved(&until_saved(&rx));
+    assert!(message["lookups"][0]["plugin"].get("outcome").is_none());
+}
+
+/// Both in one chat: the passages and the plug-in's tools are sent, a call runs and closes the
+/// gate. With both off, a request is what it was before either was set up.
+#[test]
+fn a_plugin_and_knowledge_work_in_one_chat_and_cost_nothing_when_off() {
+    use crate::data::picker::FixedPicker;
+    let r = rig(
+        vec![
+            ("mcp__fake__echo", json!({"text": "from the plug-in"})),
+            (
+                "write_file",
+                json!({"path": "new.txt", "content": "hello\n"}),
+            ),
+        ],
+        &[ECHO],
+        &[],
+    );
+    let new_chat = || {
+        let (rx, chat) = start(&r.svc, None);
+        until_saved(&rx);
+        (r.fake.chat_bodies().pop().unwrap(), chat)
+    };
+    let (before, _) = new_chat();
+    let knowledge = r.svc.knowledge();
+    knowledge.set_picker(Arc::new(FixedPicker::new([Some(r.p.dir.clone().into())])));
+    let id = knowledge.create("Owls").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    knowledge
+        .add(
+            &id,
+            crate::knowledge::store::SourceKind::Folder,
+            &mut |_| {},
+        )
+        .unwrap();
+    let (after, _) = new_chat();
+    assert_eq!(before, after);
+
+    r.svc.knowledge_set(&r.chat, &[id]).unwrap();
+    r.mode(Mode::AcceptEdits);
+    let (tx, rx) = mpsc::channel();
+    r.svc
+        .send(
+            Some(&r.chat),
+            "What is the magic number of the owls?",
+            "qwen3:8b",
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    let asked = until_asked(&rx);
+    assert_eq!(asked["tool"], "write_file");
+    assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
+    assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
+    let message = saved(&until_saved(&rx));
+    assert_eq!(message["lookups"][0]["output"], "from the plug-in");
+    let record = &message["request"]["knowledge"];
+    assert_eq!(record["passages"][0]["file"], "README.md", "{record}");
+    let body = r.fake.chat_bodies().pop().unwrap();
+    assert!(tool_names(&body).contains(&"mcp__fake__echo".to_owned()));
+    let text = body["messages"].to_string();
+    assert!(text.contains("4217") && text.contains("from the plug-in"));
+    // "What was sent" can rebuild it, both included.
+    let rebuilt = r
+        .svc
+        .request_body(&r.chat, message["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rebuilt["exact"], true, "{}", rebuilt["notes"]);
+}

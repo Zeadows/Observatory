@@ -86,13 +86,17 @@ export function branchFilesNotice(report, seen = []) {
   }));
   const commands = Number.isInteger(report?.commands) ? report.commands : 0;
   const commandReplies = (Array.isArray(report?.commandReplies) ? report.commandReplies : []).filter((r) => typeof r === 'string');
-  if (!replies.length && !commands) return null;
+  const pluginCalls = Number.isInteger(report?.pluginCalls) ? report.pluginCalls : 0;
+  if (!replies.length && !commands && !pluginCalls) return null;
   if (!replies.length && commandReplies.length && commandReplies.every((r) => seen.includes(r))) return null;
-  const ran = commands ? `Another version also ran ${branchCount(commands, 'command')}. Undo can’t put back what a command changed.` : '';
-  const key = JSON.stringify([replies.map((r) => [r.messageId, r.files.length, r.canUndo]), commands, commandReplies]);
+  // Plug-in calls (D20) that may change files: like a command, nothing records what they did.
+  const what = [commands && branchCount(commands, 'command'), pluginCalls && branchCount(pluginCalls, 'plug-in call')].filter(Boolean).join(' and ');
+  const by = [commands && 'a command', pluginCalls && 'a plug-in'].filter(Boolean).join(' or ');
+  const ran = what ? `Another version also ran ${what}. Undo can’t put back what ${by} changed.` : '';
+  const key = JSON.stringify([replies.map((r) => [r.messageId, r.files.length, r.canUndo]), commands, commandReplies, ...(pluginCalls ? [pluginCalls] : [])]);
   if (!replies.length) {
     return {
-      title: `Another version of this chat ran ${branchCount(commands, 'command')}`,
+      title: `Another version of this chat ran ${what}`,
       text: 'Files on disk may include what they changed. Switching versions never changes files.',
       replies, commandReplies, more: 0, key,
     };

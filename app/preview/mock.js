@@ -1190,6 +1190,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     return null;
   }
   function branchFilesOf(c) {
+    const calls = (m) => (m.lookups ?? []).filter((l) => l.plugin?.outcome && !['read', 'network'].includes(l.plugin.kind)).length;
     const hidden = (c.branches ?? []).map((b) => ({ parent: b.parent, m: b.message }));
     const replies = hidden.map(({ parent, m }) => ({
       messageId: m.id, question: everyMessage(c).find((q) => q.id === parent)?.content?.slice(0, 80) ?? null, at: m.createdAt,
@@ -1201,7 +1202,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       replies[0].reason = `${replies[0].files[0].path} was changed later in another version of this chat, so undoing this would lose that work. Undo that reply's changes first.`;
     }
     return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length,
-      commandReplies: hidden.filter(({ m }) => (m.lookups ?? []).some((l) => l.command?.launched)).map(({ m }) => m.id) };
+      pluginCalls: hidden.reduce((n, { m }) => n + calls(m), 0),
+      commandReplies: hidden.filter(({ m }) => calls(m) || (m.lookups ?? []).some((l) => l.command?.launched)).map(({ m }) => m.id) };
   }
   function chatReply(c, busy = false, asking = null) {
     const chat = c ? structuredClone(c) : null;

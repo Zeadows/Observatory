@@ -43,6 +43,9 @@ seen in the real window yet.
   yet, and a model on another computer never gets plug-ins.
 - **A suggestion for an offline library:** the form for OpenZIM MCP (MIT), which reads `.zim`
   files. Nothing is downloaded by Observatory, and I haven't run it yet.
+- **With versions, Replay and Knowledge.** A version that isn't shown but ran plug-in calls that
+  may have changed files is named, like one that ran commands. Replay names a plug-in's steps and
+  says how each ended. A plug-in and knowledge collections can be on in the same chat.
 - Restoring a backup keeps this PC's plug-ins and never adds one.
 
 ### Added
