@@ -757,7 +757,12 @@ fn a_folder_swapped_for_a_link_is_not_followed() {
     assert!(!target.0.join("from-marker").exists());
     let skipped = &output.details["sandbox"]["skipped"][0];
     assert_eq!(skipped["folder"], "link");
-    assert!(skipped["reason"].as_str().unwrap().contains("link"));
+    let reason = skipped["reason"].as_str().unwrap();
+    assert!(reason.contains("link") && !reason.contains('/'), "{reason}");
+    // The record of the limits has no path at all but the shared memory's.
+    let mut record = output.details["sandbox"].clone();
+    assert_eq!(record["sharedFolders"].take(), json!(["/dev/shm"]));
+    assert!(!record.to_string().contains('/'), "{record}");
     // As the project itself it isn't started in at all.
     let output = go(&fixture_plan("marker_fixture", &[&link]));
     assert!(!output.launched);
@@ -832,7 +837,7 @@ fn a_projects_caches_are_never_seen_by_another_project() {
         assert!(!seen["temporary"]);
         let root = dir.0.canonicalize().unwrap();
         let name = home::cache_name(false, &[&root]);
-        (seen, home::get().unwrap().join("c").join(name))
+        (seen, home::get().unwrap().current().join(name))
     };
     let (first, cache_a) = go_in(&a);
     let (again, _) = go_in(&a);
@@ -850,7 +855,7 @@ fn a_projects_caches_are_never_seen_by_another_project() {
     assert!(!seen["other"] && !seen["beside"], "{seen:?}");
     assert!(!cache_b.join("planted").exists());
     // Clearing them waits until no command is running (other tests may have one).
-    home::clear_caches().unwrap();
+    home::get().unwrap().clear_caches().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     while cache_a.exists() || cache_b.exists() {
         assert!(
@@ -859,6 +864,108 @@ fn a_projects_caches_are_never_seen_by_another_project() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// Clearing holds at once for new commands, also while one runs and after a crash.
+#[test]
+fn cleared_caches_are_never_used_again() {
+    let dir = TempDir::in_workspace();
+    let path = dir.0.join("sandbox");
+    let start = || -> &'static home::Home { Box::leak(Box::new(home::Home::new(path.clone()))) };
+    let first = start();
+    let run = || home::RunFolder::new(first, Some("w")).unwrap();
+    let (a, b) = (run(), run());
+    assert_eq!(a.cache, b.cache);
+    fs::write(a.cache.join("planted"), "x").unwrap();
+    // Two run, so the files stay, and the next command gets others.
+    assert!(!first.clear_caches().unwrap());
+    let c = run();
+    assert_ne!(a.cache, c.cache);
+    assert!(!c.cache.join("planted").exists());
+    let (cleared, fresh) = (a.cache.clone(), c.cache.clone());
+    drop(a);
+    assert!(cleared.join("planted").exists(), "b still uses it");
+    // Observatory ends without cleaning up. The next start remembers what was cleared.
+    std::mem::forget((b, c));
+    let second = start();
+    second.clean().join().unwrap();
+    assert!(!cleared.exists() && fresh.exists());
+    let d = home::RunFolder::new(second, Some("w")).unwrap();
+    assert_eq!(d.cache, fresh);
+    // The last command that has them takes them along.
+    assert!(!second.clear_caches().unwrap());
+    drop(d);
+    assert!(!fresh.exists());
+    assert!(second.clear_caches().unwrap());
+    // The next folder can't be made: the caches are temporary until it can.
+    let all = path.join("c");
+    fs::remove_dir_all(&all).unwrap();
+    fs::write(&all, "in the way").unwrap();
+    assert!(second.clear_caches().is_err());
+    let e = home::RunFolder::new(second, Some("w")).unwrap();
+    assert!(!e.kept() && e.cache.starts_with(&e.temp));
+    fs::remove_file(&all).unwrap();
+    assert!(home::RunFolder::new(second, Some("w")).unwrap().kept());
+}
+
+/// The names in the record are never the same for two folders, and never have more of the path.
+#[test]
+fn folder_names_in_the_record_differ() {
+    let paths = ["/r", "/a/x/app", "/b/x/app", "/c/app (2)", "/app", "/d/r"];
+    let labels = super::linux::labels(Path::new("/r"), &paths.map(PathBuf::from));
+    assert_eq!(
+        labels,
+        [".", "app", "app (2)", "app (2) (2)", "app (3)", "r"]
+    );
+}
+
+/// A tree far deeper than a path or the open files allow, with rights taken off some folders.
+#[test]
+fn a_very_deep_tree_is_deleted_with_few_open_files() {
+    let dir = TempDir::in_workspace();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "--nocapture"])
+        .arg(fixture("deep_tree_fixture"))
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(dir.0.join("done").exists(), "the fixture did not run");
+    assert!(!dir.0.join("job").exists());
+    assert_eq!(fs::read_to_string(dir.0.join("outside/keep")).unwrap(), "x");
+}
+
+#[test]
+#[ignore = "run as a program of its own by the test above"]
+fn deep_tree_fixture() {
+    let few = libc::rlimit {
+        rlim_cur: 40,
+        rlim_max: 40,
+    };
+    check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }.into()).unwrap();
+    fs::create_dir("outside").unwrap();
+    fs::write("outside/keep", "x").unwrap();
+    let outside = fs::canonicalize("outside").unwrap();
+    fs::create_dir_all("job/0").unwrap();
+    // Each level is made through the one above, held open: no path is long enough for all.
+    let mut at = fs::File::open("job/0").unwrap();
+    for level in 0..5000 {
+        let next = short(&at, "d");
+        fs::create_dir(&next).unwrap();
+        fs::write(short(&at, "file"), "x").unwrap();
+        if level % 50 == 0 {
+            std::os::unix::fs::symlink(&outside, short(&at, "link")).unwrap();
+        }
+        let below = fs::File::open(&next).unwrap();
+        if level % 7 == 0 {
+            check(unsafe { libc::fchmod(at.as_raw_fd(), 0) }.into()).unwrap();
+        }
+        at = below;
+    }
+    drop(at);
+    home::delete(Path::new("job")).unwrap();
+    fs::write("done", "").unwrap();
 }
 
 /// Which commands share caches: the same folders in any order, from the same side.
@@ -968,7 +1075,8 @@ fn old_temporary_folders_are_cleared_and_links_in_them_are_not_followed() {
     let outside = Outside::new();
     let left = dir.0.join("t/1");
     fs::create_dir_all(&left).unwrap();
-    fs::create_dir(dir.0.join("c")).unwrap();
+    fs::create_dir_all(dir.0.join("c/3/kept")).unwrap();
+    fs::create_dir_all(dir.0.join("c/2/cleared")).unwrap();
     fs::write(left.join("file"), "x").unwrap();
     std::os::unix::fs::symlink(outside.path(), left.join("link")).unwrap();
     // Folders without their owner's rights, at the top and further down.
@@ -981,14 +1089,15 @@ fn old_temporary_folders_are_cleared_and_links_in_them_are_not_followed() {
     for folder in [locked.as_path(), locked.parent().unwrap(), &left] {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).unwrap();
     }
-    // One that an earlier start left behind.
-    fs::create_dir(dir.0.join("old0")).unwrap();
-    home::clear(&dir.0).join().unwrap();
-    let left: Vec<_> = fs::read_dir(&dir.0)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(left, ["c"], "only the caches are kept");
+    // However many an earlier start left behind, half done, none is in the way.
+    for n in 0..1500 {
+        fs::create_dir_all(dir.0.join(format!("old/{n}/7/more"))).unwrap();
+    }
+    home::Home::new(dir.0.clone()).clean().join().unwrap();
+    assert!(!dir.0.join("t").exists());
+    assert_eq!(fs::read_dir(dir.0.join("old")).unwrap().count(), 0);
+    assert!(dir.0.join("c/3/kept").exists(), "the current caches stay");
+    assert!(!dir.0.join("c/2").exists());
     assert_eq!(rights(outside.path()), before);
     assert_eq!(outside.state().len(), FILES.len() + 1);
 }

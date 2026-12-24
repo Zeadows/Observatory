@@ -36,11 +36,13 @@ pub fn start(home: PathBuf) {
     let _ = home;
 }
 
-/// Deletes the caches commands left (Linux). While a command is running they go when it ends.
+/// Deletes the caches commands left (Linux). Commands that start after this never see them; those
+/// of a running command go when it ends, or at the next start.
 /// Returns whether they are gone already.
 pub fn clear_caches() -> Result<bool, String> {
     #[cfg(target_os = "linux")]
-    return linux::home::clear_caches()
+    return linux::home::get()
+        .and_then(linux::home::Home::clear_caches)
         .map_err(|e| format!("The caches could not be deleted: {e}"));
     #[cfg(not(target_os = "linux"))]
     Ok(true)
@@ -106,6 +108,8 @@ impl Access {
             "text": self.text(),
             "changesLimited": self.files,
             "networkBlocked": self.network,
+            "canEmpty": self.can_empty,
+            "services": self.services,
         })
     }
 }
@@ -208,6 +212,12 @@ mod wording {
         assert!(text.starts_with("Programs can read any file your account can."));
         assert!(text.contains("keeps their changes inside the workspace folders and blocks the network, unless they ask"));
         assert!(!text.contains("emptying"));
+        // The page needs the ways round the limits for its own sentence.
+        let page = LINUX.json();
+        assert_eq!(
+            (&page["services"], &page["canEmpty"]),
+            (&json!(true), &json!(false))
+        );
         let old = Access {
             can_empty: true,
             ..LINUX

@@ -385,9 +385,8 @@ fn go_works() {
     tool(&dir.0, "go", &["test"]);
 }
 
-/// Every major version installed builds one project. Before .NET 10 the first `dotnet` of an
-/// account makes a lock in `/tmp`, which nothing can move, so that one fails; once NuGet's marker
-/// is in the home folder it works.
+/// The newest SDK of every major version installed builds a project, for an account that never ran
+/// `dotnet`, with local connections allowed and blocked.
 #[test]
 fn dotnet_builds_offline() {
     if level_or_skip("dotnet").is_none() {
@@ -407,37 +406,27 @@ fn dotnet_builds_offline() {
     assert!(!sdks.is_empty(), "dotnet has no SDK");
     let mut wrong = Vec::new();
     for (major, sdk) in &sdks {
-        for used_before in [false, true] {
+        for blocked in [false, true] {
             let dir = TempDir::in_workspace();
             dotnet_project(&dir.0, "tiny", *major, &[]);
             pin_sdk(&dir.0, sdk);
-            let output = dotnet(&dir.0, &["build"], used_before, 300);
+            BLOCK_SERVICES.set(blocked);
+            let output = dotnet(&dir.0, &["build"], 120);
+            BLOCK_SERVICES.set(false);
             let built = dir.0.join(format!("bin/Debug/net{major}.0/tiny.dll"));
             let works = output.details["exitCode"] == 0 && built.is_file();
-            let took = output.details["durationMs"].clone();
+            let took = &output.details["durationMs"];
             eprintln!(
-                "dotnet build, SDK {sdk}, used before: {used_before}, built: {works}, ms: {took}"
+                "dotnet build, SDK {sdk}, blockServices: {blocked}, built: {works}, ms: {took}"
             );
-            if works != (*major >= 10 || used_before) {
-                wrong.push(format!("SDK {sdk}, {used_before}: {}", output.model));
+            if !works {
+                wrong.push(format!("SDK {sdk}, {blocked}: {}", output.model));
             }
         }
     }
-    // With local connections blocked, also only printed.
-    let (major, sdk) = sdks.last_key_value().unwrap();
-    let dir = TempDir::in_workspace();
-    dotnet_project(&dir.0, "tiny", *major, &[]);
-    pin_sdk(&dir.0, sdk);
-    BLOCK_SERVICES.set(true);
-    let output = dotnet(&dir.0, &["build"], true, 120);
-    BLOCK_SERVICES.set(false);
-    let works = output.details["exitCode"] == 0;
-    eprintln!("dotnet build, SDK {sdk}, blockServices: true, built: {works}");
-    if !works {
-        eprintln!("{}", output.model);
-    }
     // Several projects: one process builds them. More of them talk over sockets in `/tmp`, so
     // what happens without `-m:1` is only printed, for the design note.
+    let (major, sdk) = sdks.last_key_value().unwrap();
     for args in [&["build", "app", "-m:1"][..], &["build", "app"]] {
         let dir = TempDir::in_workspace();
         pin_sdk(&dir.0, sdk);
@@ -447,7 +436,7 @@ fn dotnet_builds_offline() {
         }
         fs::create_dir(dir.0.join("app")).unwrap();
         dotnet_project(&dir.0.join("app"), "app", *major, &["one", "two"]);
-        let output = dotnet(&dir.0, args, true, 120);
+        let output = dotnet(&dir.0, args, 60);
         let works = output.details["exitCode"] == 0;
         eprintln!("dotnet {}, three projects, built: {works}", args.join(" "));
         if !works {
@@ -481,14 +470,9 @@ fn dotnet_project(dir: &Path, name: &str, major: u32, uses: &[&str]) {
     fs::write(dir.join("Program.cs"), code).unwrap();
 }
 
-/// Runs `dotnet` for an account that has used it before, or never.
-fn dotnet(dir: &Path, args: &[&str], used_before: bool, seconds: u64) -> Output {
+/// Runs `dotnet` for an account that never used it before.
+fn dotnet(dir: &Path, args: &[&str], seconds: u64) -> Output {
     let user = TempDir::in_workspace();
-    if used_before {
-        let migrations = user.0.join(".local/share/NuGet/Migrations");
-        fs::create_dir_all(&migrations).unwrap();
-        fs::write(migrations.join("1"), "").unwrap();
-    }
     let folders = [dir.to_str().unwrap().to_owned()];
     let call = json!({"program": "dotnet", "args": args, "cwd": "."});
     let mut plan = Plan::prepare(&folders, &call).unwrap();

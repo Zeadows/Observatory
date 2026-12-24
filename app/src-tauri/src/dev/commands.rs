@@ -30,7 +30,7 @@ pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
 
 /// In [`LIMITS`]: whether a command may not connect to other running programs. Only Linux can
 /// refuse that (`sandbox/linux.rs`). Off by default, because it stops tools that talk to their
-/// own helpers the same way (Python's `multiprocessing` since 3.14, .NET builds).
+/// own helpers the same way (Python's `multiprocessing` since 3.14).
 pub const BLOCK_SERVICES: &str = "blockServices";
 
 pub fn limits(value: Option<&Value>) -> Value {
