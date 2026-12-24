@@ -81,6 +81,20 @@ IDs (F1…F22) used below.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
+- **Linux command sandbox and the sandbox report: merged, its limits proved on Linux 6.8
+  (2026-12-24, after two security reviews and a re-check).** Landlock and seccomp around
+  every command on Linux, `command.sandbox` in every started command's record on both systems, and
+  a line for it in the command's details, "What was sent" and Replay. Design, limits, the test list
+  and "What is proved": `docs/architecture/2026-12-24-linux-command-sandbox.md`.
+  - Linux CI runs 51475743137 and 51480494978: every escape test passed at Landlock levels 1, 2, 3
+    and 4, with local connections allowed and blocked, and read-only Git could change nothing. .NET 8
+    to 11 build one project; several need `-m:1`.
+  - **Next:** the Linux run of what came after: numbered cache folders, deleting deep trees, and
+    names without paths in the record. Read its "Sandbox tests" step.
+  - Not seen in the real window: the new line in the command details, "Block local connections" and
+    the cache row in Settings › Usage.
+  - Not built: a setting for folders commands may change besides the workspace (adding the folder to
+    the workspace is the workaround), and hiding private files from commands.
 - **S15 chat branching and replay (2026-12-24, merged after an independent review,
   not seen in the real window).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
   chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,

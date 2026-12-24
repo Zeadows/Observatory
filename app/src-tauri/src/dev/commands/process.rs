@@ -1,4 +1,4 @@
-use super::{Plan, checked_folder};
+use super::{Plan, checked_folder, sandbox};
 use crate::{chat::service::js_len, dev::tools::js_slice};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
@@ -272,11 +272,13 @@ mod tests {
 /// from another computer also take is held. An error stops the launch with that reason.
 pub type LaunchCheck<'a> = dyn Fn() -> Result<(), String> + 'a;
 
+/// Without a check, for tests: the app always has one.
+#[cfg(test)]
 pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
     run_inner(plan, limits, cancel, false, None)
 }
 
-/// [`run`] with a check at the moment of launch (see [`LaunchCheck`]).
+/// Runs a command, with a check at the moment of launch (see [`LaunchCheck`]).
 pub fn run_checked(
     plan: &Plan,
     limits: &Value,
@@ -306,7 +308,8 @@ fn run_inner(
     let mut stderr = Tail::default();
     let mut error = None;
     let mut launched = false;
-    let status = match launch(plan, cancel, readonly_git, check) {
+    let mut sandbox = None;
+    let status = match launch(plan, limits, cancel, readonly_git, check) {
         Err(e) => {
             error = Some(e);
             if cancel.is_cancelled() {
@@ -315,8 +318,13 @@ fn run_inner(
                 "failed"
             }
         }
-        Ok((mut child, tree)) => {
+        Ok(Started {
+            mut child,
+            tree,
+            limits,
+        }) => {
             launched = true;
+            sandbox = Some(limits.report.clone());
             let mut out = child.stdout.take().expect("piped stdout");
             let mut err = child.stderr.take().expect("piped stderr");
             let mut status = loop {
@@ -373,6 +381,8 @@ fn run_inner(
                     status = "failed";
                 }
             }
+            // The command's temporary folder goes once nothing can be using it.
+            drop(limits);
             status
         }
     };
@@ -381,7 +391,15 @@ fn run_inner(
     let truncated = stdout.total > stdout_cap || stderr.total > stderr_cap;
     let stdout = stdout.text(stdout_cap);
     let stderr = stderr.text(stderr_cap);
-    let model = model_output(code, status, error.as_deref(), &stdout, &stderr, truncated);
+    let mut model = model_output(code, status, error.as_deref(), &stdout, &stderr, truncated);
+    if status == "exited"
+        && code != Some(0)
+        && let Some(sandbox) = &mut sandbox
+        && let Some(hint) = sandbox::failure_hint(sandbox)
+    {
+        sandbox["hint"] = json!(hint);
+        model.push_str(&format!("\n{hint}"));
+    }
     let mut details = plan.details();
     details["status"] = json!(status);
     details["launched"] = json!(launched);
@@ -391,6 +409,10 @@ fn run_inner(
     details["stderr"] = json!(stderr);
     details["truncated"] = json!(truncated);
     details["error"] = json!(error);
+    // Only a program that started was held to anything.
+    if let Some(sandbox) = sandbox {
+        details["sandbox"] = sandbox;
+    }
     Output {
         details,
         model,
@@ -399,12 +421,20 @@ fn run_inner(
     }
 }
 
+/// A program that is running, with what limits it.
+struct Started {
+    child: Child,
+    tree: platform::Tree,
+    limits: sandbox::Setup,
+}
+
 fn launch(
     plan: &Plan,
+    limits: &Value,
     cancel: &CancelToken,
     readonly_git: bool,
     check: Option<&LaunchCheck<'_>>,
-) -> Result<(Child, platform::Tree), String> {
+) -> Result<Started, String> {
     let folder = checked_folder(&plan.place)?;
     super::safety::validate(plan).map_err(str::to_owned)?;
     if plan.executable.canonicalize().ok().as_ref() != Some(&plan.target) {
@@ -426,6 +456,8 @@ fn launch(
     } else {
         cmd.args(&plan.args);
     }
+    let limits = sandbox::prepare(plan, readonly_git, limits[super::BLOCK_SERVICES] == true)?;
+    cmd.envs(limits.env.iter().map(|(k, v)| (k, v)));
     if cancel.is_cancelled() {
         return Err("Stopped before launch.".into());
     }
@@ -440,7 +472,13 @@ fn launch(
         }
         None => None,
     };
-    platform::spawn(cmd, &folder, plan).map_err(|e| format!("Could not start program: {e}"))
+    let (child, tree) = platform::spawn(cmd, &folder, &limits)
+        .map_err(|e| format!("Could not start program: {e}"))?;
+    Ok(Started {
+        child,
+        tree,
+        limits,
+    })
 }
 
 fn read_available(
@@ -482,7 +520,7 @@ mod platform {
     pub fn spawn(
         mut cmd: Command,
         folder: &crate::win_fs::Opened,
-        _plan: &Plan,
+        _limits: &sandbox::Setup,
     ) -> io::Result<(Child, Tree)> {
         // No child code executes until the job is assigned. Command owns the child and its
         // stdio handles; the job is private and its last handle kills the whole tree.
@@ -566,7 +604,7 @@ mod platform {
 }
 
 #[cfg(target_os = "linux")]
-mod platform {
+pub(super) mod platform {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -585,22 +623,25 @@ mod platform {
     pub fn spawn(
         mut cmd: Command,
         folder: &crate::win_fs::Opened,
-        plan: &Plan,
+        limits: &sandbox::Setup,
     ) -> io::Result<(Child, Tree)> {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
-        // execvp may fall back to a shell on ENOEXEC. Invoke execve directly.
-        let path = CString::new(plan.executable.as_os_str().as_bytes())?;
+        // execvp may fall back to a shell on ENOEXEC. Invoke execve directly, with exactly the
+        // program, arguments and settings the command was built with (read-only Git has its own).
+        let path = CString::new(cmd.get_program().as_bytes())?;
         let argv: Vec<CString> = std::iter::once(Ok(path.clone()))
-            .chain(plan.args.iter().map(|a| CString::new(a.as_bytes())))
+            .chain(cmd.get_args().map(|a| CString::new(a.as_bytes())))
             .collect::<Result<_, _>>()?;
-        let env: Vec<CString> = plan
-            .env
-            .iter()
+        // The environment was cleared, so these are all of it.
+        let env: Vec<CString> = cmd
+            .get_envs()
+            .filter_map(|(key, val)| Some((key, val?)))
             .map(|(key, val)| {
-                let mut entry = format!("{key}=").into_bytes();
-                entry.extend_from_slice(val.as_os_str().as_bytes());
+                let mut entry = key.as_bytes().to_vec();
+                entry.push(b'=');
+                entry.extend_from_slice(val.as_bytes());
                 CString::new(entry)
             })
             .collect::<Result<_, _>>()?;
@@ -615,21 +656,29 @@ mod platform {
         let args = pointers(&argv);
         let vars = pointers(&env);
         let fd = folder.file.as_raw_fd();
+        let enforced = limits.enforced.try_clone()?;
         unsafe {
-            cmd.process_group(0).pre_exec(move || {
+            cmd.pre_exec(move || {
                 if libc::fchdir(fd) != 0 {
                     return Err(io::Error::last_os_error());
                 }
+                // A session of its own: a process group to stop as one, and no terminal. In
+                // Observatory's session a program could type into the terminal it was started
+                // from.
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
                 // Where permitted, a fresh network namespace has no host interfaces/routes.
-                // Unprivileged desktop systems often refuse this. The ask card states the limit.
+                // Without administrator rights this is refused, so nothing relies on it: the
+                // limits below refuse the sockets themselves.
                 libc::unshare(libc::CLONE_NEWNET);
-                restrict_network();
+                enforced.apply()?;
                 let _keep_alive = (&argv, &env);
                 libc::execve(path.as_ptr(), args.as_ptr().cast(), vars.as_ptr().cast());
                 Err(io::Error::last_os_error())
             });
         }
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.spawn().map_err(sandbox::linux::explain)?;
         let tree = Tree(child.id() as libc::pid_t);
         for fd in [
             child.stdout.as_ref().unwrap().as_raw_fd(),
@@ -644,61 +693,6 @@ mod platform {
         }
         Ok((child, tree))
     }
-
-    // Keep local Unix sockets for toolchains, while denying direct network sockets.
-    // Reject alternate syscall ABIs and io_uring, which can create sockets too.
-    #[cfg(all(
-        target_endian = "little",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    fn restrict_network() {
-        #[cfg(target_arch = "x86_64")]
-        const ARCH: u32 = 0xc000_003e;
-        #[cfg(target_arch = "aarch64")]
-        const ARCH: u32 = 0xc000_00b7;
-        const LOAD_WORD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
-        const EQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
-        const GE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
-        const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
-        const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
-        let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-        let mut filter = [
-            ins(LOAD_WORD, 0, 0, 4), // seccomp_data.arch
-            ins(EQ, 1, 0, ARCH),
-            ins(RETURN, 0, 0, DENY),
-            ins(LOAD_WORD, 0, 0, 0),    // seccomp_data.nr
-            ins(GE, 0, 1, 0x4000_0000), // x32 ABI
-            ins(RETURN, 0, 0, DENY),
-            ins(EQ, 0, 1, libc::SYS_io_uring_setup as u32),
-            ins(RETURN, 0, 0, DENY),
-            ins(EQ, 0, 3, libc::SYS_socket as u32),
-            ins(LOAD_WORD, 0, 0, 16), // low word of seccomp_data.args[0]
-            ins(EQ, 1, 0, libc::AF_UNIX as u32),
-            ins(RETURN, 0, 0, DENY),
-            ins(RETURN, 0, 0, libc::SECCOMP_RET_ALLOW),
-        ];
-        let program = libc::sock_fprog {
-            len: filter.len() as u16,
-            filter: filter.as_mut_ptr(),
-        };
-        // Both operations are non-allocating and valid in pre_exec. Older kernels and
-        // externally constrained environments can refuse them; the UI states that limit.
-        unsafe {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
-                libc::prctl(
-                    libc::PR_SET_SECCOMP,
-                    libc::SECCOMP_MODE_FILTER,
-                    &raw const program,
-                );
-            }
-        }
-    }
-
-    #[cfg(not(all(
-        target_endian = "little",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
-    fn restrict_network() {}
 
     pub fn exited(child: &mut Child) -> io::Result<bool> {
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -721,7 +715,7 @@ mod platform {
         }
     }
 
-    pub fn pump(pipe: &mut impl Read, tail: &mut Tail, cap: usize) -> io::Result<()> {
+    pub(super) fn pump(pipe: &mut impl Read, tail: &mut Tail, cap: usize) -> io::Result<()> {
         for _ in 0..32 {
             if !read_available(pipe, tail, cap, 8192)? {
                 break;

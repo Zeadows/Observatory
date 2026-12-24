@@ -118,7 +118,7 @@ fn defaults_are_locals() {
     assert_eq!(s["trustedTestProjects"], json!([]));
     assert_eq!(
         s["commandLimits"],
-        json!({"seconds": 120, "outputBytes": 8192, "perReply": 20})
+        json!({"seconds": 120, "outputBytes": 8192, "perReply": 20, "blockServices": false})
     );
     assert_eq!(
         s["knowledgeLimits"],

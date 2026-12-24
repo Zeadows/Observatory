@@ -12,7 +12,10 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf, roundDeliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
+import { commandAccess, setCommandAccess } from '../js/platform.js';
+import { bypassText } from '../js/chat/permfmt.js';
+import { sandboxFacts, sandboxLine } from '../js/chat/sandboxfmt.js';
+import { commandStep, commandFacts, commandPath, commandAskText, commandAccessText, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -45,6 +48,136 @@ test('command facts show ordinary Windows paths', () => {
   assert.equal(facts['Executable target'], undefined);
   assert.equal(commandPath('\\\\?\\UNC\\server\\share'), '\\\\server\\share');
   assert.equal(commandPath('/usr/bin/cargo'), '/usr/bin/cargo');
+});
+
+const LIMITED = {
+  writesLimited: true, writable: ['.'], ownFolders: ['temp', 'cache'], sharedFolders: ['/dev/shm'], skipped: [], gaps: ['services'],
+  alsoBlocked: ['localServers'], redirected: ['TMPDIR'], readsLimited: false, network: 'kernel',
+  mechanism: 'Landlock ABI 6 + seccomp', reason: null,
+};
+const OPEN = {
+  writesLimited: false, writable: [], ownFolders: [], skipped: [], gaps: [], alsoBlocked: [], redirected: [], readsLimited: false,
+  network: 'settings', mechanism: null, reason: 'Windows has no safe way yet that also keeps common tools working.',
+};
+
+test('a command says in plain words what the system limited', () => {
+  const whole = { ...LIMITED, gaps: [] };
+  assert.equal(sandboxLine(whole), 'The system kept its changes inside the project folder. The details list the exceptions.');
+  assert.equal(sandboxLine({ ...whole, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders. The details list the exceptions.');
+  assert.equal(sandboxLine({ ...whole, writable: [] }), 'The system stopped it from making changes to files. The details list the exceptions.');
+  // What it can't stop is in the line itself, not only in the details.
+  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder, unless it asked another running program to make them. The details list the exceptions.');
+  for (const writable of [[], ['/a']]) {
+    const line = sandboxLine({ ...LIMITED, writable, gaps: ['emptyFiles', 'services'] });
+    assert.match(line, /most/);
+    assert.match(line, /unless it asked another running program/);
+  }
+  assert.equal(sandboxLine(OPEN), 'Not limited by the system: Windows has no safe way yet that also keeps common tools working.');
+  // The main line never needs the mechanism's name; the details have it.
+  assert.doesNotMatch(sandboxLine(LIMITED), /Landlock|seccomp|ABI/);
+  assert.deepEqual(sandboxFacts(LIMITED).at(-1), ['How', ['Landlock ABI 6 + seccomp'], false]);
+});
+
+test('the details never claim a limit that was not there', () => {
+  const facts = (sandbox) => Object.fromEntries(sandboxFacts(sandbox).map(([label, lines]) => [label, lines.join('; ')]));
+  const open = facts(OPEN);
+  assert.equal(open['Could change files in'], 'Any folder your account can');
+  assert.equal(open['Could read'], 'Any file your account can');
+  assert.match(open.Network, /^Not blocked by the system/);
+  assert.equal(open.How, 'Nothing in the system limited it');
+  assert.equal(open['Could still'], undefined);
+  const limited = facts(LIMITED);
+  assert.equal(limited['Could change files in'], 'The project folder');
+  assert.equal(facts({ ...LIMITED, writable: ['.', 'notes'] })['Could change files in'], 'The project folder; notes');
+  assert.match(limited['Often stopped by this'], /linked Git worktree.*\/tmp.*Gradle.*Adding a folder to the workspace/);
+  // Observatory's own read-only Git, on a Linux version that can't stop files being emptied.
+  const git = facts({ ...LIMITED, writable: [], ownFolders: [], sharedFolders: [], gaps: ['emptyFiles'] });
+  assert.equal(git['Often stopped by this'], undefined);
+  assert.match(git['Could still'], /empty files elsewhere/);
+  assert.equal(limited['Could read'], 'Any file your account can');
+  assert.equal(limited.Network, 'Blocked by the system, unless it asked another running program to connect for it');
+  assert.equal(facts({ ...LIMITED, gaps: [] }).Network, 'Blocked by the system');
+  assert.equal(limited['Its own temporary files and caches'], 'A temporary folder of its own, removed when it ended; A cache folder kept for commands in this workspace');
+  assert.equal(limited['Memory shared with every program'], '/dev/shm');
+  const blocking = facts({ ...LIMITED, gaps: [], alsoBlocked: ['localServers', 'namespaces', 'services'] });
+  assert.match(blocking['Also blocked'], /Operation not permitted/);
+  assert.match(limited['Also blocked'], /Servers on this PC/);
+  assert.match(limited['Could still'], /Docker/);
+  assert.match(limited['Could still'], /permissions and dates/);
+  const skipped = facts({ ...LIMITED, skipped: [{ folder: '/gone', reason: 'It is not a folder.' }, null] });
+  assert.equal(skipped['Folders left out'], '/gone: It is not a folder.');
+});
+
+test('a workspace folder is never shown as one of Observatory’s own', () => {
+  const names = ['.', 'cache', 'temp', 'constructor', '__proto__'];
+  const rows = Object.fromEntries(sandboxFacts({ ...LIMITED, writable: names, ownFolders: ['temp', 'cache', '.', 'constructor'] }));
+  assert.deepEqual(rows['Could change files in'], ['The project folder', ...names.slice(1)]);
+  const own = rows['Its own temporary files and caches'];
+  assert.match(own[1], /^A cache folder/);
+  assert.deepEqual(own.slice(2), ['.', 'constructor']);
+});
+
+test('with only the network blocked, the line says so', () => {
+  const open = { ...OPEN, network: 'kernel', gaps: ['services'], mechanism: 'seccomp', reason: 'This Linux kernel doesn’t have Landlock.' };
+  assert.equal(sandboxLine(open), 'Its file changes weren’t limited by the system: This Linux kernel doesn’t have Landlock.');
+  const facts = Object.fromEntries(sandboxFacts(open));
+  assert.equal(facts['Could change files in'][0], 'Any folder your account can');
+  assert.match(facts.Network[0], /^Blocked by the system, unless/);
+  const git = { ...LIMITED, writable: [], gaps: ['emptyFiles'] };
+  assert.equal(sandboxLine(git), 'The system stopped it from making most changes to files. The details list the exceptions.');
+});
+
+test('warnings before a command follow what the core says about this PC', () => {
+  const before = commandAccessText();
+  assert.match(before, /access files and the network with your account’s permissions/);
+  assert.match(bypassText({ changesLimited: false, networkBlocked: false }), /access outside files and the network\.$/);
+  assert.match(bypassText({ changesLimited: false, networkBlocked: true }), /access outside files\.$/);
+  assert.match(bypassText({ changesLimited: true, networkBlocked: true }), /read files outside your workspace\.$/);
+  assert.match(bypassText({ changesLimited: true, networkBlocked: false }), /read files outside your workspace and use the network\.$/);
+  // The ways round the limits are in the banner too.
+  const linux = { changesLimited: true, networkBlocked: true, services: true };
+  assert.equal(bypassText(linux), 'Bypass permissions is on. Commands can read files outside your workspace and ask a program that is already running to change files or use the network for them.');
+  assert.match(bypassText({ ...linux, canEmpty: true }), /read files outside your workspace, empty files there and ask a program/);
+  assert.match(bypassText({ ...linux, changesLimited: false }), /access outside files and ask a program that is already running to use the network for them\.$/);
+  assert.equal(bypassText(commandAccess()), 'Bypass permissions is on. Commands can access outside files and the network.');
+  try {
+    setCommandAccess({ text: 'The system limits this.', changesLimited: true, networkBlocked: true });
+    assert.match(commandAccessText(), /The system limits this\./);
+  } finally {
+    setCommandAccess(null);
+  }
+  assert.equal(commandAccessText(), before);
+});
+
+test('a record from before, or a damaged one, claims nothing', () => {
+  for (const sandbox of [undefined, null, 'yes', {}, { writesLimited: 'yes' }]) {
+    assert.equal(sandboxLine(sandbox), null);
+    assert.deepEqual(sandboxFacts(sandbox), []);
+  }
+  assert.equal(sandboxFacts({ writesLimited: false }).find(([label]) => label === 'Network')[1][0], 'Not recorded');
+});
+
+test('command details show the line, with the rest folded away', () => {
+  class Node {
+    constructor(tag) { this.tag = tag; this.children = []; }
+    append(...items) { this.children.push(...items); }
+    setAttribute() {}
+    all(tag) { return this.children.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.all(tag)]); }
+  }
+  const before = globalThis.document;
+  globalThis.document = { createElement: (tag) => new Node(tag) };
+  try {
+    const command = { program: 'cargo', args: ['test'], launched: true, exitCode: 0 };
+    const [note] = commandStep({ ...command, sandbox: LIMITED }).all('details');
+    assert.equal(note.children[0].textContent, sandboxLine(LIMITED));
+    assert.ok(!note.open);
+    assert.ok(note.all('dd').some((dd) => dd.textContent === 'The project folder'));
+    assert.equal(commandStep(command).all('details').length, 0);
+    const failed = commandStep({ ...command, exitCode: 1, sandbox: { ...LIMITED, hint: 'That may be why.' } });
+    assert.ok(failed.children.some((c) => c.textContent === 'That may be why.'));
+  } finally {
+    globalThis.document = before;
+  }
 });
 
 test('skill chips say how a skill came and whether it loaded', () => {
@@ -455,7 +588,7 @@ test('the trust-again card after another computer changed a project names host a
   assert.match(CHANGED_APPROVAL_NOTE, /may have changed files/);
   assert.match(CHANGED_TRUST_NOTE, /on this PC with your account’s access/);
   assert.match(CHANGED_TRUST_NOTE, /cannot reverse what a program does/);
-  assert.match(COMMAND_ACCESS, /network/);
+  assert.match(commandAccessText(), /network/);
 });
 
 test('a command ask says what changed since: trusted, a saved approval, or nothing', () => {

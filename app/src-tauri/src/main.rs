@@ -283,6 +283,7 @@ fn main() {
             data::bridge::trash_empty,
             data::bridge::recovery_get,
             data::bridge::recovery_clean_checkpoints,
+            data::bridge::command_caches_clear,
             data::bridge::recovery_clean_vectors,
             // 2d-3/4: skills and Developer mode.
             skills::bridge::skills_list,
@@ -479,6 +480,9 @@ fn main() {
                 app.manage(lock);
             }
             if let Some(services) = started_up.services.take() {
+                if let Some(paths) = &started_up.paths {
+                    dev::commands::sandbox::start(paths.sandbox.clone());
+                }
                 let chat = services.chat.service();
                 let side = services.side.service();
                 let game = Arc::clone(&chat.game);

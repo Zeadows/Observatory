@@ -31,7 +31,7 @@ import { runTour } from './setup/tour.js';
 import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
 import { createUpdates, startUpdateNotice } from './updates.js';
-import { setPlatform } from './platform.js';
+import { setCommandAccess, setPlatform } from './platform.js';
 import { startQuickTray } from './quicktray.js';
 import { isMonitorWindow, startMonitorWindow, SPEED_EVENT } from './popout.js';
 import { createMonitorWindow } from './monitorwindow.js';
@@ -167,6 +167,7 @@ async function start() {
   // window explains why instead (lifecycle/startup.rs).
   const status = tauri?.core ? await startupStatus(tauri) : null;
   setPlatform(status?.platform); // S9: before any page words things for its system
+  setCommandAccess(status?.commandAccess);
   // S12a: the window buttons first, so even a window that failed to start can be closed.
   try { startTitlebar(tauri, status?.platform ?? null); } catch (err) { console.error(err); }
   if (status?.fatal) {

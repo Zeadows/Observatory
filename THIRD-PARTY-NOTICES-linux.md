@@ -24,7 +24,7 @@ change (see `docs/RELEASING.md`).
 
 ## Rust crates compiled into the app
 
-336 crates. Five are MPL-2.0 and used unmodified; their source is available from
+337 crates. Five are MPL-2.0 and used unmodified; their source is available from
 crates.io at the versions listed.
 
 | Crate | Version | Licence | Source |
@@ -187,6 +187,7 @@ crates.io at the versions listed.
 | jsonptr | 0.8.2 | MIT OR Apache-2.0 | https://github.com/chanced/jsonptr |
 | keyboard-types | 0.7.0 | MIT OR Apache-2.0 | https://github.com/pyfisch/keyboard-types |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types |
+| landlock | 0.4.8 | MIT OR Apache-2.0 | https://github.com/landlock-lsm/rust-landlock |
 | libappindicator | 0.10.0 | Apache-2.0 OR MIT | https://crates.io/crates/libappindicator/0.10.0 |
 | libappindicator-sys | 0.10.0 | Apache-2.0 OR MIT | https://crates.io/crates/libappindicator-sys/0.10.0 |
 | libc | 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |

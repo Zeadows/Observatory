@@ -50,6 +50,24 @@ seen in the real window yet.
 
 ### Added
 
+- **Linux: programs that Coding runs are held to the workspace by the system.** With Landlock
+  (Linux 5.13 or newer) a command and everything it starts can change files only in the
+  workspace folders, a temporary folder of its own, a cache folder for the project and shared
+  memory. Before kernel 6.2 it can still empty files elsewhere. It can also ask a program that is
+  already running (Docker, the desktop's service manager) to change files or use the network for
+  it; a new setting, off by default, blocks local connections to stop that. The network is
+  refused by the kernel, as before, but a failure to turn that on now stops the command instead
+  of passing unnoticed. Reading isn't limited. Windows is unchanged: nothing in the system limits
+  a command there. The tests that try every way out pass on Linux 6.8. .NET builds of several
+  projects need `-m:1`.
+- Linux: commands with exactly the same workspace folders share caches for their tools, and no
+  others do. Settings › Usage shows their size and clears them.
+- A command that fails on Linux says that the limits may be why, to you and to the model.
+- The warnings before a command say what this PC's system really limits.
+- **Each command says what limited it.** Its details have one plain line ("The system kept its
+  changes inside the project folder, unless it asked another running program to make them. The
+  details list the exceptions.", or "Not limited by the system" and why) and, folded away,
+  the folders, the network, what could still get through and the mechanism.
 - **Knowledge collections.** Library › Knowledge holds named sets of files and folders on this PC
   (text, Markdown, code, and PDFs with a text layer). Each file shows whether it is indexed,
   changed, missing, without text or failed, and why; what was skipped in a folder is listed.
@@ -136,6 +154,13 @@ Built and tested; not yet checked in the real window. Design:
 - Search finds text in versions that aren't shown and says so. The Markdown export can include
   other versions; by default it has the conversation shown.
 - Existing chats open unchanged, and the file format is the same.
+
+### Fixed
+
+- **Linux: read-only Git runs with Observatory's restricted arguments.** Plan and Auto run a few
+  Git commands without asking, with settings that turn off hooks, helpers and your own Git
+  configuration. On Linux those settings were prepared but not passed on, so plain Git ran.
+- Linux: a command no longer shares the terminal Observatory was started from.
 
 ### Changed
 

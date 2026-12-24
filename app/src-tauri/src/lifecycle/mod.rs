@@ -101,6 +101,7 @@ pub fn window_visibility_changed<R: Runtime>(window: &Window<R>, closing: bool) 
 pub fn startup_status(status: State<'_, StartupStatus>) -> StartupStatus {
     StartupStatus {
         platform: crate::diag::bridge::PLATFORM,
+        command_access: crate::dev::commands::sandbox::access().json(),
         ..status.inner().clone()
     }
 }
