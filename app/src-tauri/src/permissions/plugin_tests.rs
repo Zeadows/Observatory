@@ -1430,3 +1430,46 @@ fn a_plugin_works_with_your_own_server_on_this_pc() {
     assert!(tool_names(&body).contains(&"mcp__fake__echo".to_owned()));
     assert!(r.svc.get(&r.chat).is_ok());
 }
+
+/// H7: a note proposed after a plug-in's result says so on its card, in that reply and in a
+/// later one of the chat, and asks in Bypass too.
+#[test]
+fn a_note_proposed_after_a_plugin_result_names_the_plugin() {
+    let echoed = "The deploy script of the owls lives in tools.";
+    let calls = [
+        ("mcp__fake__echo", json!({"text": echoed})),
+        ("remember", json!({"title": "Deploy", "body": echoed})),
+    ];
+    let replies = Arc::new(AtomicUsize::new(0));
+    let which = Arc::clone(&replies);
+    let r = rig_with(
+        move |done| calls.get(done + which.load(Ordering::SeqCst)).cloned(),
+        &[ECHO],
+        &[],
+    );
+    r.svc
+        .settings_store()
+        .update(|s| s.set("memory", json!({"project": true, "propose": true})))
+        .unwrap();
+    r.mode(Mode::Bypass);
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    assert_eq!(asked["tool"], "remember");
+    let card = &asked["scope"]["memory"];
+    assert_eq!(card["readInReply"], json!(["the plug-in Fake"]));
+    assert_eq!(card["copiedFrom"], "a result from the plug-in Fake");
+    assert!(r.answer(&asked, Answer::Deny).unwrap());
+    until_saved(&rx);
+
+    replies.store(1, Ordering::SeqCst);
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let card = &asked["scope"]["memory"];
+    assert_eq!(card["readInReply"], json!([]));
+    assert_eq!(card["readEarlier"], json!(["the plug-in Fake"]));
+    assert!(r.answer(&asked, Answer::Once).unwrap());
+    until_saved(&rx);
+    let scope = crate::memory::Scope::project(&r.p.dir).unwrap();
+    let notes = r.svc.memory().store().read(&scope).unwrap();
+    assert_eq!(notes[0].source.after, ["the plug-in Fake"]);
+}
