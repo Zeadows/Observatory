@@ -16,12 +16,15 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
-- **S17 Workflows part 1 is built on branch `t3/workflows-graph`, not reviewed and not merged.**
+- **S17 Workflows part 1 is built on branch `t3/workflows-graph`, not merged.**
   Labs › Workflows: a node graph with its own engine. Design and reasons:
   `docs/architecture/2026-12-24-workflows.md`; commands, events and files: the contract doc,
   "Stage S17". Rust: `app/src-tauri/src/workflows/`. Page: `app/ui/js/pages/workflows.js`,
   `app/ui/js/workflows/`, `css/workflows.css`. Canvas: litegraph 0.17.2 (MIT), vendored
   unchanged in `app/ui/vendor/litegraph/`; no later version may be taken, they are GPL.
+  - The first review (the editor) is done and its findings are fixed; a second one, on safety, is still to come.
+    `app/ui/tests/workflows-editor.test.js` runs the real editor on the vendored library with a stub page
+    (`wf-stage.js`): add a case there for anything about undo, groups, pasting or pressing.
   - A new box is an entry in `catalogue.rs`, a function in `boxes/` and, only if it draws something
     of its own, a few lines in `wffield.js`. After that, run the test
     `the_pages_copy_of_the_catalogue_is_right` with `WRITE_FIXTURES=1`, and add a case to `workflow-sockets.json`.

@@ -68,7 +68,8 @@ decides.
   gives the same outputs without running. File and Folder look again in every run, and
   when they find the same, what follows them is reused. Search knowledge also counts when its
   collections last changed, and a model box which model it asks. It is kept in memory, bounded, and gone when the app closes. A
-  box that asks me something is never cached.
+  box that asks me something is never cached. Nor is one that writes: Save to file and Send to chat do
+  so in every run, also when nothing changed, because what they wrote before may be gone.
 - **Run from here** runs that box and what follows it again. What comes before it uses the cache.
 - **Branches.** A box after If, Switch or Classify whose branch was not taken is *skipped*, and so
   is all that needs it. Merge takes the first input that arrived.
@@ -83,6 +84,8 @@ decides.
 
 - The library's graph is the live state, drawn by my own subclasses (`wfgraph.js`). A document is
   read from it after each edit; undo keeps whole documents, so a step back is exactly what was there.
+  While I type a `{{name}}` that has a wire, the wire stays on the canvas but in no document, and the
+  step stays open until I am done. After a step back, that step is what was really loaded.
 - Settings are drawn in the box. A click puts a real control over the drawn one (`wfinline.js`), so
   hundreds of boxes stay smooth. The side panel has the same settings as ordinary controls, the rarer
   ones, and a list for each input to choose what goes in: that is how to wire with the keyboard.
@@ -91,7 +94,11 @@ decides.
 - Zoomed far out, a box is its name and a strip in the colour of how its run went.
 - The Show box draws simple Markdown on the canvas; "Read all of it" shows it formatted.
 - Large type scales the canvas with it; 100% is 100% of the chosen text size.
-- Saving follows an edit by 0.8 s. Looking around is saved too, without changing the date. When
+- A workflow opens whole if that is at least 60% zoom, else at a readable zoom where it begins. The
+  starters stand in two rows and fit a canvas 700 px wide.
+- Pasting into another workflow wires nothing to the boxes there, and a chosen file or folder has to be
+  chosen again: a choice counts for the workflow it was made in.
+- Saving follows an edit by 0.8 s, and never waits longer than 5 s. Looking around is saved too, without changing the date. When
   saving fails, the bar says so with "Try again", and leaving asks first.
 
 ## Safety

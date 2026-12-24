@@ -93,8 +93,10 @@ seen in the real window yet.
 - The editor has an endless canvas with zoom and a small map, coloured wires, a searchable list of boxes
   (double-click, or let go of a wire), settings right in the boxes, groups, notes, folding, bends in
   wires, copy and paste between workflows, undo for every edit, and saving by itself. Everything also
-  works from the keyboard; `?` shows the keys.
-- Each box shows how it is doing and streams what a model writes. Only what changed runs again.
+  works from the keyboard; `?` shows the keys. A box pasted into another workflow needs its file or folder
+  chosen again there.
+- Each box shows how it is doing and streams what a model writes. Only what changed runs again, except
+  that saving to a file and sending to a chat happen in every run.
   Hovering over a wire shows what went through it, and "What was sent" shows every request a box made.
   A run goes on when I leave the page, pauses in Game mode and stops when the app closes.
 - Importing a workflow file runs nothing and brings no paths along. Before the first run of an imported

@@ -90,7 +90,8 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   collections: files and folders on this PC that a chat may search when you turn them on with its
   Knowledge button. The reply lists the passages used.
   Custom instructions are in Settings › General. **Labs** is
-  optional and previews experimental features.
+  optional and previews experimental features. The first is **Workflows**: a job built from boxes
+  joined by wires, such as reading a folder, asking a model and saving a report, run on this PC.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
 - **Ctrl+K** opens a command palette with every page, action and chat.
