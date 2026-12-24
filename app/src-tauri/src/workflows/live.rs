@@ -4,7 +4,8 @@
 //! Every event has a number, and a snapshot has the number of the last one in it, so a page that
 //! asks and listens at once can drop what it already has. Streamed text is sent in small bundles.
 
-use super::value::Val;
+use super::run::Spent;
+use super::value::{Val, size};
 use observatory_chats::{new_chat_id, now_iso};
 use observatory_ollama::CancelToken;
 use serde_json::{Map, Value, json};
@@ -21,8 +22,12 @@ const LOG_LINES: usize = 500;
 const STREAM_KEPT: usize = 20_000;
 /// The longest text a Show box holds.
 pub const SHOWN: usize = 200_000;
+/// What all Show boxes of a run hold together. After that, a text is shown shortened.
+const SHOWN_BYTES: usize = 8 * 1024 * 1024;
 /// All recorded requests together. After that, texts are cut and the record says so.
 const RECORD_BYTES: usize = 12 * 1024 * 1024;
+/// And after this, a request keeps only what it was, not its text.
+const RECORD_FULL: usize = 16 * 1024 * 1024;
 const RECORD_CUT: usize = 2_000;
 
 /// How a box is doing.
@@ -70,6 +75,7 @@ struct Inner {
     log_dropped: usize,
     requests: Vec<Value>,
     record_bytes: usize,
+    shown_bytes: usize,
     paused: bool,
     /// The question that waits, and its answer once given.
     ask: Option<Value>,
@@ -82,6 +88,31 @@ struct Inner {
     error: Option<String>,
 }
 
+impl Inner {
+    /// Forgets what a box shows.
+    fn unshow(&mut self, id: &str) {
+        let old = self.boxes.get_mut(id).and_then(|b| b.remove("shown"));
+        if let Some(Value::String(old)) = old {
+            self.shown_bytes -= old.len();
+        }
+    }
+
+    /// Makes a part of the record fit in the room that is left, and counts it.
+    fn fit(&mut self, part: &mut Value) {
+        if self.record_bytes + size(part) > RECORD_BYTES {
+            cut_texts(part, RECORD_CUT);
+            part["cut"] = json!(true);
+        }
+        if self.record_bytes + size(part) > RECORD_FULL {
+            if let Value::Object(map) = part {
+                map.retain(|_, v| !v.is_array() && !v.is_object());
+            }
+            cut_texts(part, 200);
+        }
+        self.record_bytes += size(part);
+    }
+}
+
 pub struct Live {
     pub run: String,
     pub workflow: String,
@@ -89,6 +120,7 @@ pub struct Live {
     pub started: String,
     began: Instant,
     pub cancel: CancelToken,
+    pub spent: Spent,
     inner: Mutex<Inner>,
     answered: Condvar,
     emit: Emit,
@@ -111,6 +143,7 @@ impl Live {
             started: now_iso(),
             began: Instant::now(),
             cancel: CancelToken::new(),
+            spent: Spent::default(),
             inner: Mutex::new(Inner {
                 boxes,
                 ..Inner::default()
@@ -142,6 +175,7 @@ impl Live {
     pub fn start(&self, id: &str) {
         let mut inner = self.inner();
         self.flush(&mut inner);
+        inner.unshow(id);
         let b = inner.boxes.entry(id.to_owned()).or_default();
         b.retain(|key, _| key == "requests");
         b.insert("state".to_owned(), json!(State::Running.name()));
@@ -152,9 +186,17 @@ impl Live {
     }
 
     /// Changes what is known about a box. `null` takes a field away.
-    pub fn set(&self, id: &str, state: State, more: Value) {
+    pub fn set(&self, id: &str, state: State, mut more: Value) {
         let mut inner = self.inner();
         self.flush(&mut inner);
+        if let Some(bytes) = more["shown"].as_str().map(str::len) {
+            inner.unshow(id);
+            if inner.shown_bytes + bytes > SHOWN_BYTES {
+                cut_texts(&mut more, RECORD_CUT);
+                more["cut"] = json!(true);
+            }
+            inner.shown_bytes += more["shown"].as_str().map_or(0, str::len);
+        }
         let b = inner.boxes.entry(id.to_owned()).or_default();
         b.insert("state".to_owned(), json!(state.name()));
         let mut event = json!({ "type": "box", "box": id, "state": state.name() });
@@ -285,11 +327,7 @@ impl Live {
         let mut inner = self.inner();
         request["box"] = json!(id);
         request["at"] = json!(now_iso());
-        inner.record_bytes += super::value::size(&request);
-        if inner.record_bytes > RECORD_BYTES {
-            cut_texts(&mut request);
-            request["cut"] = json!(true);
-        }
+        inner.fit(&mut request);
         inner.requests.push(request);
         let n = inner.requests.len() - 1;
         let count = inner.requests.iter().filter(|r| r["box"] == *id).count();
@@ -305,11 +343,7 @@ impl Live {
     /// How a recorded request ended.
     pub fn sent(&self, n: usize, mut result: Value) {
         let mut inner = self.inner();
-        inner.record_bytes += super::value::size(&result);
-        if inner.record_bytes > RECORD_BYTES {
-            cut_texts(&mut result);
-            result["cut"] = json!(true);
-        }
+        inner.fit(&mut result);
         if let Some(request) = inner.requests.get_mut(n) {
             for (key, value) in result.as_object().into_iter().flatten() {
                 request[key] = value.clone();
@@ -365,16 +399,16 @@ impl Live {
     }
 }
 
-/// Shortens every long text in a record that has no room left.
-fn cut_texts(v: &mut Value) {
+/// Shortens every text of more than `most` characters.
+pub(super) fn cut_texts(v: &mut Value, most: usize) {
     match v {
-        Value::String(s) if s.chars().count() > RECORD_CUT => {
-            let mut short: String = s.chars().take(RECORD_CUT).collect();
+        Value::String(s) if s.chars().count() > most => {
+            let mut short: String = s.chars().take(most).collect();
             short.push('…');
             *s = short;
         }
-        Value::Array(list) => list.iter_mut().for_each(cut_texts),
-        Value::Object(map) => map.values_mut().for_each(cut_texts),
+        Value::Array(list) => list.iter_mut().for_each(|v| cut_texts(v, most)),
+        Value::Object(map) => map.values_mut().for_each(|v| cut_texts(v, most)),
         _ => {}
     }
 }

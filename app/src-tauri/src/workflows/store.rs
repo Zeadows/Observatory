@@ -5,7 +5,8 @@
 //! reported, and never written over. A file from a newer version is left as it is.
 //!
 //! `<data>/workflow-reviews.json` holds what I agreed a workflow may do. It is about this PC and
-//! is not in backups, so a restored workflow asks again.
+//! is not in backups or exports. On another PC, or once this file is gone, every workflow asks
+//! again; a restore on the same PC leaves the file, and with it my answers, as they are.
 
 use super::model::{MAX_BYTES, Refusal, Workflow, check_name};
 use crate::dev::checkpoints::check_store_dir;
@@ -31,6 +32,9 @@ pub const VERSION: u64 = 1;
 pub const MAX_RUNS: usize = 20;
 const MAX_RUN_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// The biggest record of one run. A backup refuses a file over [`MAX_FILE`], so a record is
+/// shortened long before that.
+const MAX_RECORD: usize = 32 * 1024 * 1024;
 pub const MAX_WORKFLOWS: usize = 500;
 
 pub const GONE: &str = "That workflow doesn’t exist any more.";
@@ -421,7 +425,7 @@ impl WorkflowStore {
         for (key, value) in record.as_object().into_iter().flatten() {
             stored[key] = value.clone();
         }
-        let bytes = serde_json::to_vec(&stored).map_err(|e| e.to_string())?;
+        let bytes = record_bytes(stored, MAX_RECORD)?;
         let _io = self.lock();
         if !self.check_dir()? || !folder.join(WORKFLOW_FILE).is_file() {
             return Ok(());
@@ -615,6 +619,34 @@ impl WorkflowStore {
         self.change_reviews(|all| {
             all.insert(id.to_owned(), review);
         })
+    }
+}
+
+/// A run's record as it is written, in at most `max` bytes. One that is bigger has its long texts
+/// cut, and in the end keeps only when it ran and how it ended. It then says `cut`.
+fn record_bytes(mut record: Value, max: usize) -> Result<Vec<u8>, String> {
+    let write = |record: &Value| serde_json::to_vec(record).map_err(|e| e.to_string());
+    // Never so short that an id or a time is cut.
+    let mut shorter = [2_000, 200, 60].into_iter();
+    loop {
+        let bytes = write(&record)?;
+        if bytes.len() <= max {
+            return Ok(bytes);
+        }
+        drop(bytes);
+        record["cut"] = json!(true);
+        if let Some(most) = shorter.next() {
+            super::live::cut_texts(&mut record, most);
+        } else {
+            for (part, empty) in [
+                ("requests", json!([])),
+                ("log", json!([])),
+                ("boxes", json!({})),
+            ] {
+                record[part] = empty;
+            }
+            return write(&record);
+        }
     }
 }
 

@@ -4,12 +4,20 @@ use super::ai::slot_value;
 use super::{Ctx, Fail, Outcome, Outputs, outputs};
 use crate::workflows::catalogue::{cases, slots};
 use crate::workflows::value::{Val, as_text, part, steps};
+use observatory_ollama::CancelToken;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 /// Things one output list may hold.
 pub const MAX_ITEMS: usize = 100_000;
+/// The longest text a pattern is looked for in.
+const MAX_SEARCHED: usize = 1_000_000;
+/// How long one box may look for its pattern.
+const SEARCH_TIME: Duration = Duration::from_secs(10);
 
 pub fn run(kind: &str, ctx: &Ctx<'_>) -> Outcome {
     match kind {
@@ -40,7 +48,9 @@ fn marks(text: &str) -> String {
     text.replace("\\n", "\n").replace("\\t", "\t")
 }
 
-/// A pattern. This engine takes time in proportion to the text, whatever the pattern.
+/// A pattern. The engine never backtracks, so finding one match takes at most the length of the
+/// text times the size of the pattern. Finding all of them can take that long for each match,
+/// so [`search`] can be stopped and has a time limit.
 pub fn pattern(text: &str, case: bool) -> Result<Regex, String> {
     if text.is_empty() {
         return Err("Write a pattern first.".to_owned());
@@ -48,9 +58,86 @@ pub fn pattern(text: &str, case: bool) -> Result<Regex, String> {
     RegexBuilder::new(text)
         .case_insensitive(!case)
         .multi_line(true)
-        .size_limit(2 * 1024 * 1024)
+        .size_limit(1024 * 1024)
         .build()
         .map_err(|_| "This pattern can’t be used. Check its brackets and signs.".to_owned())
+}
+
+/// Whether a search is going, or one that was given up is still finishing.
+static SEARCHING: AtomicBool = AtomicBool::new(false);
+
+struct Searching;
+
+impl Drop for Searching {
+    fn drop(&mut self) {
+        SEARCHING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The first `most` matches: of each the first group that took part, or all of it.
+///
+/// The engine can't be interrupted within one match, so it works on a thread of its own and the
+/// box waits for it. Stop and the time limit end the box at once; the thread ends after the
+/// match it is at. The next search waits for that, so there is never more than one.
+fn search(
+    re: Regex,
+    text: String,
+    most: usize,
+    cancel: &CancelToken,
+    limit: Duration,
+) -> Result<Vec<String>, Fail> {
+    if text.len() > MAX_SEARCHED {
+        return Err(
+            "This text is too long to look for a pattern in (the limit is 1 MB). Cut it into parts first."
+                .into(),
+        );
+    }
+    const STEP: Duration = Duration::from_millis(20);
+    while SEARCHING.swap(true, Ordering::SeqCst) {
+        if cancel.is_cancelled() {
+            return Err(Fail::Stopped);
+        }
+        std::thread::sleep(STEP);
+    }
+    let working = Searching;
+    let given_up = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&given_up);
+    let (send, found) = channel();
+    std::thread::Builder::new()
+        .name("workflow-pattern".to_owned())
+        .spawn(move || {
+            let mut all = Vec::new();
+            for c in re.captures_iter(&text).take(most) {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let part = c.iter().skip(1).flatten().next().or_else(|| c.get(0));
+                all.extend(part.map(|m| m.as_str().to_owned()));
+            }
+            drop(working);
+            let _ = send.send(all);
+        })
+        .map_err(|e| format!("The search could not start: {e}"))?;
+    let until = Instant::now() + limit;
+    loop {
+        match found.recv_timeout(STEP) {
+            Ok(all) => return Ok(all),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("The search ended unexpectedly.".into());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let stopped = cancel.is_cancelled();
+        if stopped || Instant::now() >= until {
+            given_up.store(true, Ordering::Relaxed);
+            return Err(if stopped {
+                Fail::Stopped
+            } else {
+                "This pattern takes too long on this text. Make it more exact, or use a shorter text."
+                    .into()
+            });
+        }
+    }
 }
 
 /// What goes on: the "Send on" input when it has a wire, otherwise the value itself.
@@ -85,7 +172,10 @@ fn test(ctx: &Ctx<'_>) -> Outcome {
     let yes = match s.text("test") {
         "equals" => same_case(text.trim()) == same_case(than.trim()),
         "contains" => same_case(&text).contains(&same_case(than)),
-        "matches" => pattern(than, s.on("case"))?.is_match(&text),
+        "matches" => {
+            let re = pattern(than, s.on("case"))?;
+            !search(re, text, 1, ctx.cancel(), SEARCH_TIME)?.is_empty()
+        }
         "more" => compare(true)?,
         "less" => compare(false)?,
         _ => match &value.v {
@@ -199,13 +289,9 @@ fn join(ctx: &Ctx<'_>) -> Outcome {
 fn extract(ctx: &Ctx<'_>) -> Outcome {
     let s = &ctx.planned.settings;
     let value = ctx.need("text")?;
-    let text = value.text();
-    let found: Vec<Value> = pattern(s.text("pattern"), s.on("case"))?
-        .captures_iter(&text)
-        .take(MAX_ITEMS)
-        .filter_map(|c| c.iter().skip(1).flatten().next().or_else(|| c.get(0)))
-        .map(|m| json!(m.as_str()))
-        .collect();
+    let re = pattern(s.text("pattern"), s.on("case"))?;
+    let found = search(re, value.text(), MAX_ITEMS, ctx.cancel(), SEARCH_TIME)?;
+    let found: Vec<Value> = found.into_iter().map(Value::String).collect();
     let mut out = outputs([("found", Val::from(!found.is_empty(), [value]))]);
     if let Some(first) = found.first() {
         out.insert(
@@ -271,4 +357,49 @@ fn put(ctx: &Ctx<'_>) -> Outcome {
     }
     let parts = std::iter::once(value).chain(into);
     Ok(outputs([("data", Val::from(data, parts))]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every search here goes through the whole rest of the text and gives one letter.
+    const SLOW: &str = ".*[^A-Z]|[A-Z]";
+
+    #[test]
+    fn a_search_ends_at_its_time_limit_or_when_stopped() {
+        let text = "A".repeat(900_000);
+        let slow = || pattern(SLOW, true).unwrap();
+        let began = Instant::now();
+        let limit = Duration::from_millis(200);
+        let ended = search(slow(), text.clone(), MAX_ITEMS, &CancelToken::new(), limit);
+        assert!(matches!(ended, Err(Fail::Error(why)) if why.contains("too long")));
+        let stopped = CancelToken::new();
+        stopped.cancel();
+        let ended = search(slow(), text, MAX_ITEMS, &stopped, SEARCH_TIME);
+        assert_eq!(ended, Err(Fail::Stopped));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // One that was given up does not stand in the way of the next.
+        let next = search(
+            slow(),
+            "aAb".to_owned(),
+            5,
+            &CancelToken::new(),
+            SEARCH_TIME,
+        );
+        assert_eq!(next, Ok(vec!["aAb".to_owned()]));
+    }
+
+    #[test]
+    fn a_text_over_the_limit_is_refused() {
+        let text = "a".repeat(MAX_SEARCHED + 1);
+        let ended = search(
+            pattern("a", true).unwrap(),
+            text,
+            1,
+            &CancelToken::new(),
+            SEARCH_TIME,
+        );
+        assert!(matches!(ended, Err(Fail::Error(why)) if why.contains("1 MB")));
+    }
 }

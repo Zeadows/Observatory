@@ -446,3 +446,22 @@ fn two_thousand_boxes_are_planned_quickly() {
         began.elapsed()
     );
 }
+
+/// Looking for the end of a slot stops where no slot can be that long.
+#[test]
+fn a_text_full_of_brackets_is_read_at_once() {
+    use super::super::catalogue::slots;
+    let began = Instant::now();
+    for text in ["{{a", "{{", "{{é "].map(|s| s.repeat(200_000 / s.len())) {
+        assert!(slots(&format!("{text}{}}}}}", " ".repeat(200))).is_empty());
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    // The same limit as on the page: 130 characters between the brackets.
+    let padded = |n: usize| format!("{{{{{}a}}}}", "\u{2003}".repeat(n));
+    assert_eq!(slots(&padded(129)).len(), 1);
+    assert_eq!(slots(&padded(130)).len(), 0);
+}

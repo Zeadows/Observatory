@@ -426,3 +426,31 @@ fn opening_listing_and_importing_run_nothing() {
     assert_eq!(case.svc.status(), Value::Null);
     assert!(case.fake.requests.lock().unwrap().is_empty());
 }
+
+/// A model that was pulled again under its old name is another model.
+#[test]
+fn an_answer_is_not_used_again_for_a_changed_model() {
+    let digest = Arc::new(Mutex::new("one"));
+    let now = Arc::clone(&digest);
+    let case = with(FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/chat" => says(s, "Hi."),
+        "/api/tags" => {
+            let digest = *now.lock().unwrap();
+            json_reply(
+                s,
+                200,
+                &json!({"models": [{"name": "small:1b", "digest": digest}]}),
+            );
+        }
+        _ => basics(&req.path, &req.body, s),
+    }));
+    let id = case.add(
+        &[node("m", "ask", json!({ "prompt": "Hello" })), out()],
+        &["m.text>out.value"],
+    );
+    case.run_fine(&id);
+    assert_eq!(state(&case.run_fine(&id), "m"), "reused");
+    *digest.lock().unwrap() = "two";
+    assert_eq!(state(&case.run_fine(&id), "m"), "done");
+    assert_eq!(asked(&case.fake), 2);
+}

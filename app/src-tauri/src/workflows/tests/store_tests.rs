@@ -286,3 +286,83 @@ fn runs_are_kept_up_to_a_limit() {
     store.save_run(&id, &ids[0], &json!({})).unwrap();
     assert!(!case.data.0.join("workflows").join(&id).exists());
 }
+
+/// The record of a run that showed more than a backup takes in one file. Each character here is
+/// six in the file.
+#[test]
+fn a_run_that_shows_very_much_still_goes_into_a_backup() {
+    const BOXES: usize = 60;
+    let case = case();
+    let mut boxes = vec![text("a", &"\u{1}".repeat(200_000))];
+    let mut wires = Vec::new();
+    for i in 0..BOXES {
+        boxes.push(node(&format!("s{i}"), "show", json!({})));
+        wires.push(format!("a.text>s{i}.value"));
+    }
+    let wires: Vec<&str> = wires.iter().map(String::as_str).collect();
+    let id = case.add(&boxes, &wires);
+    let done = case.run_fine(&id);
+    // In memory too: the first are whole, the last are shortened and say so.
+    let held: usize = (0..BOXES)
+        .map(|i| shown(&done, &format!("s{i}")).len())
+        .sum();
+    assert!(held < 9 * 1024 * 1024, "{held}");
+    assert_eq!(shown(&done, "s0").len(), 200_000);
+    assert_eq!(done["boxes"]["s59"]["cut"], true);
+    let run = done["run"].as_str().unwrap();
+    let kept = case
+        .data
+        .0
+        .join("workflows")
+        .join(&id)
+        .join(format!("run-{run}.json"));
+    assert!(fs::metadata(kept).unwrap().len() <= 32 * 1024 * 1024);
+    assert_eq!(case.svc.store().run(&id, run).unwrap()["cut"], true);
+    let out = TempDir::in_workspace();
+    let made = crate::data::backup::write(
+        &case.data.0,
+        &out.0,
+        "Observatory-backup-20261224-120000",
+        "manual",
+        &std::collections::BTreeMap::new(),
+        &crate::data::backup::NoLocks,
+    )
+    .unwrap();
+    assert!(made.verified);
+}
+
+/// Whatever a record holds, what is written keeps when it ran and how it ended.
+#[test]
+fn a_record_that_can_not_be_shortened_keeps_how_it_ended() {
+    let case = case();
+    let id = case.add(&[out()], &[]);
+    let run = observatory_chats::new_chat_id();
+    let many = vec![json!({ "text": "\u{1}".repeat(59) }); 120_000];
+    let record = json!({ "run": run, "outcome": "done", "requests": many });
+    case.svc.store().save_run(&id, &run, &record).unwrap();
+    let kept = case.svc.store().run(&id, &run).unwrap();
+    assert_eq!(
+        (&kept["outcome"], &kept["run"]),
+        (&json!("done"), &json!(run))
+    );
+    assert_eq!(
+        (&kept["cut"], &kept["requests"]),
+        (&json!(true), &json!([]))
+    );
+}
+
+/// What can be saved here can be exported and imported again.
+#[test]
+fn a_file_as_big_as_a_workflow_may_be_is_imported() {
+    let case = case();
+    let boxes: Vec<Value> = (0..22)
+        .map(|i| text(&format!("t{i}"), &"x".repeat(200_000)))
+        .collect();
+    let id = case.add(&boxes, &[]);
+    let path = case.mine.0.join("big.json");
+    case.dialog.next(&path);
+    case.svc.export(&id).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > 4 * 1024 * 1024);
+    case.dialog.next(&path);
+    assert!(case.svc.import().unwrap()["id"].is_string());
+}

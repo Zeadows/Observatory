@@ -12,7 +12,8 @@ use super::catalogue::MODEL_OPTIONS;
 use super::files;
 use super::graph::Planned;
 use super::live::{Live, SHOWN};
-use super::run::Env;
+use super::review::Models;
+use super::run::{Cap, Env};
 use super::store::{Pick, PickKind};
 use super::value::Val;
 use crate::knowledge::search::Room;
@@ -56,6 +57,8 @@ pub struct Ctx<'a> {
     pub picks: &'a BTreeMap<String, Pick>,
     /// What I gave for each Variable box.
     pub variables: &'a HashMap<String, Value>,
+    /// Which model each model setting meant when the run started.
+    pub models: &'a Models,
 }
 
 impl Ctx<'_> {
@@ -121,6 +124,14 @@ pub fn check(planned: &Planned, picks: &BTreeMap<String, Pick>) -> Result<(), St
                 .map_err(|e| format!("It can’t save there. {e}"))
         }
         "ask" if s.text("prompt").trim().is_empty() => Err("Write a prompt first.".to_owned()),
+        "ask"
+            if planned.from.contains_key("data")
+                && super::catalogue::slots(s.text("prompt"))
+                    .iter()
+                    .any(|slot| slot.name == "data") =>
+        {
+            Err("The prompt names {{data}}, and the Data input has a wire too, so the model could not tell them apart. Give the one in the prompt another name.".to_owned())
+        }
         "fields" => super::catalogue::fields(s.text("fields")).map(|_| ()),
         "classify" if super::catalogue::cases(s.text("kinds")).len() < 2 => {
             Err("Write at least two kinds, one on each line.".to_owned())
@@ -164,9 +175,7 @@ pub fn reads_private(kind: &str) -> bool {
 pub fn salt(ctx: &Ctx<'_>) -> Option<String> {
     let s = &ctx.planned.settings;
     match ctx.planned.node.kind.as_str() {
-        kind if is_ai(kind) => (!s.on("fresh"))
-            .then(|| model::salt(ctx.env, s.text("model")).ok())
-            .flatten(),
+        kind if is_ai(kind) => (!s.on("fresh")).then(|| model::salt(ctx).ok()).flatten(),
         "knowledge" => {
             let store = ctx.env.knowledge.store();
             let parts: Vec<Value> = s
@@ -244,8 +253,8 @@ fn variable(ctx: &Ctx<'_>) -> Outcome {
 
 fn file(ctx: &Ctx<'_>) -> Outcome {
     let path = picked(ctx.planned, ctx.picks, "file", PickKind::File)?;
-    let (name, text) =
-        files::read_file(path).map_err(|e| format!("The file could not be read. {e}"))?;
+    let (name, text) = files::read_file(path, files::MAX_READ)
+        .map_err(|e| format!("The file could not be read. {e}"))?;
     Ok(outputs([
         ("text", Val::private(text)),
         ("name", Val::private(name)),
@@ -300,6 +309,7 @@ fn save(ctx: &Ctx<'_>) -> Outcome {
     let path = picked(ctx.planned, ctx.picks, "file", PickKind::Save)?;
     let text = ctx.need("text")?.text();
     let how = files::How::parse(ctx.planned.settings.text("how"));
+    ctx.live.spent.take(Cap::Write)?;
     let name = files::write(path, &text, how).map_err(|e| format!("It was not saved. {e}"))?;
     ctx.log("info", &format!("Saved {name}."));
     ctx.live.set(
@@ -463,6 +473,11 @@ fn chat(ctx: &Ctx<'_>) -> Outcome {
         return Err("There is no text to send.".into());
     }
     let to = ctx.planned.settings.text("chat");
+    ctx.live.spent.take(if to.is_empty() {
+        Cap::NewChat
+    } else {
+        Cap::Write
+    })?;
     let (id, title) = ctx.env.chat.add_from_workflow(
         Some(to).filter(|c| !c.is_empty()),
         &ctx.live.name,

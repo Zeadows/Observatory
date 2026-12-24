@@ -218,3 +218,14 @@ test('states and values are put in words', () => {
   assert.deepEqual(wireCard('any', { kind: 'list', items: 1, text: '["a"]', chars: 5 }), { title: 'List · 1 item', text: '["a"]' });
   assert.deepEqual(wireCard('text', { kind: 'text', text: '', chars: 0 }), { title: 'Text · 0 characters', text: '(empty)' });
 });
+
+test('a text full of brackets is read at once, with the same limit as in the core', () => {
+  const began = Date.now();
+  for (const piece of ['{{a', '{{', '{{é ']) {
+    assert.deepEqual(D.slotsOf(`${piece.repeat(Math.floor(200_000 / piece.length))}${' '.repeat(200)}}}`), []);
+  }
+  assert.ok(Date.now() - began < 1500, `${Date.now() - began} ms`);
+  const padded = (n) => `{{${'\u2003'.repeat(n)}a}}`;
+  assert.equal(D.slotsOf(padded(129)).length, 1);
+  assert.equal(D.slotsOf(padded(130)).length, 0);
+});

@@ -9,27 +9,74 @@
 
 use super::boxes::{is_ai, model, reads_private};
 use super::catalogue::Settings;
-use super::graph::{Plan, Problem, title_of};
+use super::files;
+use super::graph::{LOOP, Plan, Problem, title_of};
 use super::model::Workflow;
-use super::run::Env;
+use super::run::{Env, MAX_ASKED, MAX_NEW_CHATS, MAX_WRITES};
 use super::store::{Pick, Review};
+use crate::remote_ollama::Destination;
+use observatory_ollama::grouped;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Ability {
     pub key: String,
-    /// `model`, `read`, `search`, `write` or `chat`, for its icon.
+    /// `model`, `read`, `search`, `write`, `chat` or `loop`, for its icon.
     pub kind: &'static str,
     pub text: String,
     /// It leaves this PC or changes a file.
     pub care: bool,
 }
 
-/// Everything the workflow's boxes could do, whether or not they are wired up yet.
-pub fn abilities(workflow: &Workflow, picks: &BTreeMap<String, Pick>, env: &Env) -> Vec<Ability> {
+/// Model setting → the model and the computer it means now, or why it can't be told.
+pub type Models = HashMap<String, Result<(String, Destination), String>>;
+
+/// Looks up every model the workflow's boxes name, once: the question, the check for another
+/// computer and the run itself all go by the same answer.
+pub fn models(workflow: &Workflow, env: &Env) -> Models {
+    let mut out = Models::new();
+    for b in workflow.boxes.iter().filter(|b| is_ai(&b.kind)) {
+        let requested = Settings::of(b).text("model").to_owned();
+        out.entry(requested)
+            .or_insert_with_key(|requested| model::resolve(env, requested));
+    }
+    out
+}
+
+const LOOP_KEY: &str = "loop:";
+
+/// The most times a box in a loop that asks a model or writes something may run, by the limits
+/// of the loops around it. 1 when there is none.
+fn most_times(plan: &Plan, order: &[usize], times: u64) -> u64 {
+    order
+        .iter()
+        .map(|&i| {
+            let node = &plan.nodes[i];
+            match node.node.kind.as_str() {
+                LOOP => {
+                    let most = node.settings.count("most").max(1) as u64;
+                    let body = plan.bodies.get(&i).map_or(&[][..], Vec::as_slice);
+                    most_times(plan, body, times.saturating_mul(most))
+                }
+                kind if is_ai(kind) || matches!(kind, "save" | "chat") => times,
+                _ => 1,
+            }
+        })
+        .max()
+        .unwrap_or(1)
+}
+
+/// Everything the workflow's boxes could do, whether or not they are wired up yet. `plan` says
+/// how often, for a workflow that is wired up well enough to have one.
+pub fn abilities(
+    workflow: &Workflow,
+    picks: &BTreeMap<String, Pick>,
+    env: &Env,
+    models: &Models,
+    plan: Option<&Plan>,
+) -> Vec<Ability> {
     let mut found: BTreeMap<String, Ability> = BTreeMap::new();
-    let mut models: HashMap<String, Ability> = HashMap::new();
     let mut add = |a: Ability| {
         found.entry(a.key.clone()).or_insert(a);
     };
@@ -41,10 +88,7 @@ pub fn abilities(workflow: &Workflow, picks: &BTreeMap<String, Pick>, env: &Env)
                 .map(|p| p.path.clone())
         };
         match b.kind.as_str() {
-            kind if is_ai(kind) => add(models
-                .entry(s.text("model").to_owned())
-                .or_insert_with(|| of_model(env, s.text("model")))
-                .clone()),
+            kind if is_ai(kind) => add(of_model(models, s.text("model"))),
             "file" => {
                 if let Some(path) = picked("file") {
                     add(Ability {
@@ -57,10 +101,25 @@ pub fn abilities(workflow: &Workflow, picks: &BTreeMap<String, Pick>, env: &Env)
             }
             "folder" => {
                 if let Some(path) = picked("folder") {
+                    let mut only = files::endings(s.text("endings"));
+                    only.sort_unstable();
+                    only.dedup();
+                    let inside = s.on("inside");
+                    let mut text = format!("Reads the text files in {path}");
+                    if inside {
+                        text.push_str(" and the folders in it");
+                    }
+                    if !only.is_empty() {
+                        text.push_str(&format!(" (only {})", only.join(", ")));
+                    }
                     add(Ability {
-                        key: format!("folder:{path}"),
+                        key: format!(
+                            "folder:{}:{}:{path}",
+                            if inside { "deep" } else { "top" },
+                            only.join(",")
+                        ),
                         kind: "read",
-                        text: format!("Reads the text files in {path}"),
+                        text,
                         care: false,
                     });
                 }
@@ -113,31 +172,43 @@ pub fn abilities(workflow: &Workflow, picks: &BTreeMap<String, Pick>, env: &Env)
             _ => {}
         }
     }
+    let times = plan.map_or(1, |plan| most_times(plan, &plan.order, 1));
+    if times > 1 {
+        add(Ability {
+            key: format!("{LOOP_KEY}{times}"),
+            kind: "loop",
+            text: format!(
+                "Does this in a loop, up to {} times in one run. A run stops after {MAX_ASKED} requests to models, {MAX_WRITES} files or texts written, or {MAX_NEW_CHATS} new chats",
+                grouped(times)
+            ),
+            care: false,
+        });
+    }
     let mut out: Vec<Ability> = found.into_values().collect();
     out.sort_by_key(|a| (!a.care, a.kind, a.text.clone()));
     out
 }
 
-fn of_model(env: &Env, requested: &str) -> Ability {
+fn of_model(models: &Models, requested: &str) -> Ability {
     let default = requested.is_empty();
-    match model::resolve(env, requested) {
-        Ok((name, to)) if to.remote => Ability {
-            key: format!("model:{}@{}", if default { "" } else { &name }, to.origin),
+    match models.get(requested) {
+        Some(Ok((name, to))) if to.remote => Ability {
+            key: format!("model:{}@{}", if default { "" } else { name }, to.origin),
             kind: "model",
             text: format!(
                 "Sends prompts to {} on another computer ({})",
-                model::shown_name(&name),
+                model::shown_name(name),
                 to.origin
             ),
             care: true,
         },
-        Ok((name, to)) => {
+        Some(Ok((name, to))) => {
             let on = if to.is_server() {
                 "your own server on this PC"
             } else {
                 "this PC"
             };
-            let name = model::shown_name(&name);
+            let name = model::shown_name(name);
             Ability {
                 key: format!("model:{requested}"),
                 kind: "model",
@@ -149,13 +220,13 @@ fn of_model(env: &Env, requested: &str) -> Ability {
                 care: false,
             }
         }
-        Err(_) if default => Ability {
+        _ if default => Ability {
             key: "model:".to_owned(),
             kind: "model",
             text: "Asks your default model".to_owned(),
             care: false,
         },
-        Err(_) => Ability {
+        _ => Ability {
             key: format!("model:{requested}"),
             kind: "model",
             text: format!(
@@ -171,27 +242,29 @@ pub fn keys(abilities: &[Ability]) -> BTreeSet<String> {
     abilities.iter().map(|a| a.key.clone()).collect()
 }
 
-/// Whether to ask before running.
+/// Whether to ask before running. A yes to a loop holds for fewer times too.
 pub fn must_ask(review: &Review, keys: &BTreeSet<String>) -> bool {
+    let times = |key: &String| key.strip_prefix(LOOP_KEY)?.parse::<u64>().ok();
     match &review.agreed {
-        Some(agreed) => !keys.is_subset(agreed),
+        Some(agreed) => {
+            let most = agreed.iter().filter_map(times).max();
+            !keys
+                .iter()
+                .all(|key| agreed.contains(key) || times(key).is_some_and(|n| most >= Some(n)))
+        }
         None => review.imported || !keys.is_empty(),
     }
 }
 
 /// Refuses a run in which text from files or knowledge would reach a model on another computer.
-pub fn check_remote(plan: &Plan, env: &Env) -> Result<(), Vec<Problem>> {
-    let mut remote: HashMap<String, bool> = HashMap::new();
+pub fn check_remote(plan: &Plan, models: &Models) -> Result<(), Vec<Problem>> {
     let mut problems = Vec::new();
     for (i, p) in plan.nodes.iter().enumerate() {
         if !is_ai(&p.node.kind) {
             continue;
         }
-        let requested = p.settings.text("model");
-        let away = *remote
-            .entry(requested.to_owned())
-            .or_insert_with(|| model::resolve(env, requested).is_ok_and(|(_, to)| to.remote));
-        if !away {
+        let to = models.get(p.settings.text("model"));
+        if !to.is_some_and(|m| m.as_ref().is_ok_and(|(_, to)| to.remote)) {
             continue;
         }
         let mut feeding: Vec<usize> = plan

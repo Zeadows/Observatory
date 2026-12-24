@@ -12,6 +12,7 @@ use super::boxes::{self, Ctx, Fail, Outputs, is_ai};
 use super::catalogue::Kind;
 use super::graph::{LOOP, Plan, RESULT};
 use super::live::{Live, State};
+use super::review::Models;
 use super::store::Pick;
 use super::value::{Val, coerce, refused, size};
 use crate::chat::service::ChatService;
@@ -22,11 +23,18 @@ use observatory_chats::SettingsStore;
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Boxes one run may start, counting each time round a loop.
 pub const MAX_STEPS: usize = 50_000;
+/// Requests to models one run may make. An answer that is used again is none.
+pub const MAX_ASKED: usize = 500;
+/// Chats one run may start.
+pub const MAX_NEW_CHATS: usize = 50;
+/// Files one run may write and texts it may add to a chat, together. Each time counts.
+pub const MAX_WRITES: usize = 500;
 /// Everything on the wires at once.
 const MAX_HELD: usize = 256 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -40,6 +48,52 @@ pub struct Env {
     pub chat: Arc<ChatService>,
     pub knowledge: Arc<KnowledgeService>,
     pub stream: StreamConfig,
+}
+
+/// What a run may do only so many times, so a loop that got out of hand ends by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cap {
+    Ask,
+    NewChat,
+    Write,
+}
+
+/// How often a run did what is limited.
+#[derive(Default)]
+pub struct Spent {
+    asked: AtomicUsize,
+    chats: AtomicUsize,
+    writes: AtomicUsize,
+}
+
+impl Spent {
+    /// Counts one more, just before it is done, or says that the run may not.
+    pub fn take(&self, cap: Cap) -> Result<(), Fail> {
+        let (count, most, what) = match cap {
+            Cap::Ask => (&self.asked, MAX_ASKED, "asked a model"),
+            Cap::NewChat => (&self.chats, MAX_NEW_CHATS, "started a new chat"),
+            Cap::Write => (
+                &self.writes,
+                MAX_WRITES,
+                "written to a file or added to a chat",
+            ),
+        };
+        if count.fetch_add(1, Ordering::Relaxed) < most {
+            return Ok(());
+        }
+        Err(Fail::Error(format!(
+            "This run has {what} {most} times, which is the most one run may. Loop over fewer things."
+        )))
+    }
+}
+
+/// What a run was started with.
+pub struct Given {
+    pub picks: BTreeMap<String, Pick>,
+    /// Values for Variable boxes.
+    pub variables: HashMap<String, Value>,
+    /// Which model each model setting meant when I agreed to the run.
+    pub models: Models,
 }
 
 /// Results by what they were made from. In memory only; the least used go first.
@@ -104,8 +158,7 @@ pub struct Run<'a> {
     pub env: &'a Env,
     pub plan: &'a Plan,
     pub live: &'a Live,
-    pub picks: &'a BTreeMap<String, Pick>,
-    pub variables: &'a HashMap<String, Value>,
+    pub given: &'a Given,
     pub cache: &'a Mutex<Cache>,
     /// Saves the record so far.
     pub keep: &'a dyn Fn(),
@@ -120,8 +173,7 @@ impl<'a> Run<'a> {
         env: &'a Env,
         plan: &'a Plan,
         live: &'a Live,
-        picks: &'a BTreeMap<String, Pick>,
-        variables: &'a HashMap<String, Value>,
+        given: &'a Given,
         cache: &'a Mutex<Cache>,
         keep: &'a dyn Fn(),
     ) -> Self {
@@ -129,8 +181,7 @@ impl<'a> Run<'a> {
             env,
             plan,
             live,
-            picks,
-            variables,
+            given,
             cache,
             keep,
             out: vec![None; plan.nodes.len()],
@@ -260,8 +311,9 @@ impl<'a> Run<'a> {
             live: self.live,
             planned,
             inputs,
-            picks: self.picks,
-            variables: self.variables,
+            picks: &self.given.picks,
+            variables: &self.given.variables,
+            models: &self.given.models,
         };
         let key = boxes::salt(&ctx).map(|salt| key_of(&ctx, &salt));
         let remembered = key
@@ -433,16 +485,11 @@ fn key_of(ctx: &Ctx<'_>, salt: &str) -> String {
         .iter()
         .map(|(socket, v)| json!([socket, hash(v.v.to_string().as_bytes()), v.typed, v.private]))
         .collect();
-    // The box's place counts only for one that does something outside the run: two boxes that
-    // send the same text to a chat both send it.
-    let place = matches!(ctx.planned.node.kind.as_str(), "chat" | "save")
-        .then(|| json!([ctx.live.workflow, ctx.id()]));
     let all = json!([
         ctx.planned.node.kind,
         ctx.planned.settings.to_json(),
         inputs,
-        salt,
-        place
+        salt
     ]);
     hash(all.to_string().as_bytes())
 }

@@ -50,15 +50,18 @@ fn text_of(bytes: &[u8]) -> Result<String, String> {
 }
 
 /// Opens a checked path and reads its text. `root` is what the handle must be inside.
-fn read_checked(path: &Path, root: &Path) -> Result<String, String> {
+fn read_checked(path: &Path, root: &Path, max: u64) -> Result<String, String> {
     let mut opened = open_exact(path).map_err(opening)?;
     check_handle(&opened, path, root).map_err(|r| r.0)?;
     if opened.dir {
         return Err("It is a folder, not a file.".to_owned());
     }
-    let bytes = read_capped(&mut opened, MAX_READ)
+    if opened.links != 1 {
+        return Err("It has a second name elsewhere (a hard link), so it is not read.".to_owned());
+    }
+    let bytes = read_capped(&mut opened, max)
         .map_err(|e| format!("It could not be read ({e})."))?
-        .ok_or_else(|| format!("It is too big (the limit is {}).", fmt_size(MAX_READ)))?;
+        .ok_or_else(|| format!("It is too big (the limit is {}).", fmt_size(max)))?;
     text_of(&bytes)
 }
 
@@ -67,10 +70,10 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
-/// One chosen file: its name and text.
-pub fn read_file(path: &Path) -> Result<(String, String), String> {
+/// One chosen file of at most `max` bytes: its name and text.
+pub fn read_file(path: &Path, max: u64) -> Result<(String, String), String> {
     let (path, root) = check_file_to_read(path)?;
-    let text = read_checked(&path, &root)?;
+    let text = read_checked(&path, &root, max)?;
     Ok((file_name(&path), text))
 }
 
@@ -85,9 +88,17 @@ pub struct Folder {
     pub partial: Option<String>,
 }
 
+/// The file endings a Folder box takes, in lower case. None: every text file.
+pub fn endings(text: &str) -> Vec<String> {
+    text.split([' ', ',', ';'])
+        .map(|e| e.trim().trim_start_matches('*').to_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
 pub fn read_folder(
     path: &Path,
-    endings: &str,
+    only: &str,
     inside: bool,
     most: usize,
     cancel: &CancelToken,
@@ -95,11 +106,7 @@ pub fn read_folder(
     check_path_text(path)?;
     let root = PathBuf::from(check_folder_to_allow(&path.to_string_lossy())?);
     let walked = folder_files(&root, WALK_ENTRIES, WALK_TIME, cancel);
-    let endings: Vec<String> = endings
-        .split([' ', ',', ';'])
-        .map(|e| e.trim().trim_start_matches('*').to_lowercase())
-        .filter(|e| !e.is_empty())
-        .collect();
+    let endings = endings(only);
     let label = |p: &Path| {
         p.strip_prefix(&root)
             .unwrap_or(p)
@@ -140,7 +147,7 @@ pub fn read_folder(
                 .push((name, format!("It is after the first {most} files.")));
             continue;
         }
-        match read_checked(&path, &root) {
+        match read_checked(&path, &root, MAX_READ) {
             Ok(text) if bytes + text.len() > MAX_FOLDER => out.left_out.push((
                 name,
                 format!(

@@ -8,7 +8,7 @@ use super::graph::{Plan, Problem, title_of};
 use super::live::{Answer, Emit, Live};
 use super::model::{self, Workflow};
 use super::review;
-use super::run::{Cache, Env, Run};
+use super::run::{Cache, Env, Given, Run};
 use super::store::{Entry, PickKind, Review, WorkflowStore};
 use super::templates;
 use crate::data::picker::{FolderPicker, Purpose};
@@ -243,8 +243,8 @@ impl WorkflowService {
         else {
             return Ok(Value::Null);
         };
-        let (_, text) =
-            files::read_file(&path).map_err(|e| format!("The file could not be read. {e}"))?;
+        let (_, text) = files::read_file(&path, model::MAX_BYTES)
+            .map_err(|e| format!("The file could not be read. {e}"))?;
         self.import_text(&text)
     }
 
@@ -292,7 +292,11 @@ impl WorkflowService {
         else {
             return Ok(Value::Null);
         };
-        let text = serde_json::to_string_pretty(&w).map_err(|e| e.to_string())?;
+        let mut text = serde_json::to_string_pretty(&w).map_err(|e| e.to_string())?;
+        // Set out to be read, unless that alone would make it too big to import again.
+        if text.len() as u64 > model::MAX_BYTES {
+            text = serde_json::to_string(&w).map_err(|e| e.to_string())?;
+        }
         let name = files::write(&path, &text, files::How::Replace)
             .map_err(|e| format!("It was not saved. {e}"))?;
         Ok(json!({ "name": name }))
@@ -344,7 +348,10 @@ impl WorkflowService {
     /// What the workflow can do, whether I was asked about it, and which variables it wants.
     pub fn review(&self, id: &str) -> Result<Value, String> {
         let w = self.store.get(id)?;
-        let abilities = review::abilities(&w, &self.store.picks()?, &self.env);
+        let models = review::models(&w, &self.env);
+        let plan = Plan::build(&w, None).ok();
+        let picks = self.store.picks()?;
+        let abilities = review::abilities(&w, &picks, &self.env, &models, plan.as_ref());
         let known = self.store.review(id);
         Ok(json!({
             "abilities": abilities, "imported": known.imported && known.agreed.is_none(),
@@ -373,7 +380,8 @@ impl WorkflowService {
         if !wrong.is_empty() {
             return refuse(wrong);
         }
-        if let Err(problems) = review::check_remote(&plan, &self.env) {
+        let models = review::models(&w, &self.env);
+        if let Err(problems) = review::check_remote(&plan, &models) {
             return refuse(problems);
         }
         for value in start.variables.values() {
@@ -386,7 +394,15 @@ impl WorkflowService {
             }
         }
         // The question comes last, so I am only asked about a run that can start.
-        let abilities = review::abilities(&w, &picks, &self.env);
+        // About the whole workflow, also when only a part of it runs now.
+        let whole = Plan::build(&w, None).ok();
+        let abilities = review::abilities(
+            &w,
+            &picks,
+            &self.env,
+            &models,
+            Some(whole.as_ref().unwrap_or(&plan)),
+        );
         let keys = review::keys(&abilities);
         let known = self.store.review(&w.id);
         if review::must_ask(&known, &keys) {
@@ -417,13 +433,18 @@ impl WorkflowService {
         *lock(&self.live) = Some(Arc::clone(&live));
         live.begin();
         let run = live.run.clone();
+        let given = Given {
+            picks,
+            variables: start.variables,
+            models,
+        };
         let service = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("workflow-run".to_owned())
             .spawn(move || {
                 let _working = Working(&service);
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    service.work(&plan, &live, &picks, &start.variables);
+                    service.work(&plan, &live, &given);
                 }));
                 if done.is_err() {
                     live.finish(
@@ -450,17 +471,11 @@ impl WorkflowService {
         }
     }
 
-    fn work(
-        &self,
-        plan: &Plan,
-        live: &Live,
-        picks: &std::collections::BTreeMap<String, super::store::Pick>,
-        variables: &HashMap<String, Value>,
-    ) {
+    fn work(&self, plan: &Plan, live: &Live, given: &Given) {
         let began = Instant::now();
         crate::applog::info("workflow: run started");
         let keep = || self.keep(live);
-        let result = Run::new(&self.env, plan, live, picks, variables, &self.cache, &keep).whole();
+        let result = Run::new(&self.env, plan, live, given, &self.cache, &keep).whole();
         let outcome = match &result {
             Ok(()) => "done",
             Err(broke) if broke.fail == boxes::Fail::Stopped => "stopped",

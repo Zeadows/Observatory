@@ -1072,14 +1072,27 @@ fn plain_name(s: &str, max: usize) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
 }
 
+/// The longest inside of a slot, in characters: a name, a dot, a path and some spaces.
+const MAX_SLOT: usize = 130;
+
+/// Where the slot that starts before `text` closes. Looks no further than a slot can be long, so
+/// a text full of `{{` takes time in proportion to its length.
+fn slot_end(text: &str) -> Option<usize> {
+    // A character is at most four bytes.
+    let near = &text[..text.floor_char_boundary(4 * MAX_SLOT + 2)];
+    near.find("}}")
+        .filter(|end| near[..*end].chars().count() <= MAX_SLOT)
+}
+
 /// Every slot of a text, in order. What is not a proper name stays plain text.
 pub fn slots(text: &str) -> Vec<Slot> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(open) = text[at..].find("{{").map(|i| i + at) {
         let from = open + 2;
-        let Some(close) = text[from..].find("}}").map(|i| i + from) else {
-            break;
+        let Some(close) = slot_end(&text[from..]).map(|i| i + from) else {
+            at = open + 1;
+            continue;
         };
         let inside = text[from..close].trim();
         let (name, path) = inside.split_once('.').unwrap_or((inside, ""));

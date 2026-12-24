@@ -11,8 +11,9 @@
 use super::{Ctx, Fail};
 use crate::remote_ollama::{self, Destination};
 use crate::settings::service::{embedding_only, model_options, resolve_setup};
-use crate::workflows::run::Env;
+use crate::workflows::run::{Cap, Env};
 use crate::workflows::value::Val;
+use observatory_chats::Settings;
 use observatory_ollama::{
     ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage, OllamaError,
     filter_options, grouped,
@@ -21,6 +22,7 @@ use serde_json::{Map, Value, json};
 use std::sync::RwLockReadGuard;
 
 pub const REMOTE_FILES: &str = "This box’s model runs on another computer, and text from your files or knowledge would go to it. A workflow never sends that to another computer. Choose a model on this PC for this box. Nothing was sent.";
+const OTHER_MODEL: &str = "The model for this box is not the one it was when the run started, so nothing was sent to it. Run again to use it as it is now.";
 const CHANGED: &str = "The connection to this model’s server changed, so nothing more was sent. Run again to use it as it is now.";
 
 /// One request.
@@ -44,19 +46,58 @@ pub fn data_message(data: &Map<String, Value>) -> String {
     )
 }
 
-/// What the answers of a model depend on besides the prompt.
-pub fn salt(env: &Env, requested: &str) -> Result<String, String> {
-    let settings = env.settings.get().map_err(|e| e.to_string())?;
-    let (model, destination) = remote_ollama::resolve_model_cancellable(
-        &env.settings,
-        &settings,
-        &env.client,
+/// The model this box asks: what its setting means now, which has to be what it meant when the
+/// run started. Settings can change while a run is going, and what I agreed to was the model and
+/// the computer named then.
+fn pinned(ctx: &Ctx<'_>, settings: &Settings) -> Result<(String, Destination), Fail> {
+    let requested = ctx.planned.settings.text("model");
+    let (model, to) = remote_ollama::resolve_model_cancellable(
+        &ctx.env.settings,
+        settings,
+        &ctx.env.client,
         requested,
-        &observatory_ollama::CancelToken::new(),
-    )?;
+        ctx.cancel(),
+    )
+    .map_err(|e| stopped_or(ctx, e))?;
+    let same = match ctx.models.get(requested) {
+        Some(Ok((agreed, on))) => {
+            *agreed == model
+                && on.origin == to.origin
+                && on.remote == to.remote
+                && on.address_id == to.address_id
+        }
+        // It was not available then. The question said so and named no other computer.
+        _ => !to.remote,
+    };
+    if same {
+        Ok((model, to))
+    } else {
+        Err(OTHER_MODEL.into())
+    }
+}
+
+/// What the answers of a model depend on besides the prompt. An error: they can't be told apart,
+/// so none is used again.
+pub fn salt(ctx: &Ctx<'_>) -> Result<String, Fail> {
+    let settings = ctx.env.settings.get().map_err(|e| e.to_string())?;
+    let (model, to) = pinned(ctx, &settings)?;
+    // A model that was pulled or made again under its old name is another model. A server of my
+    // own has no such mark.
+    let digest = if to.is_server() {
+        None
+    } else {
+        let name = remote_ollama::model_name(&model);
+        to.provider()
+            .list_models_cancellable(ctx.cancel())
+            .map_err(|e| Fail::Error(e.message))?
+            .into_iter()
+            .find(|m| m.name == name || m.name.strip_suffix(":latest") == Some(name))
+            .ok_or("The model is not in the list.")?
+            .digest
+    };
     let options = model_options(&settings, &model);
     let think = settings.model_prefs(&model).think;
-    Ok(json!([model, destination.origin, options, think]).to_string())
+    Ok(json!([model, to.origin, digest, options, think]).to_string())
 }
 
 /// Waits while a game is running, then holds the claim that keeps the model loaded.
@@ -88,14 +129,7 @@ pub fn resolve(env: &Env, requested: &str) -> Result<(String, Destination), Stri
 pub fn ask(ctx: &Ctx<'_>, ask: Ask<'_>) -> Result<String, Fail> {
     let s = &ctx.planned.settings;
     let settings = ctx.env.settings.get().map_err(|e| e.to_string())?;
-    let (model, destination) = remote_ollama::resolve_model_cancellable(
-        &ctx.env.settings,
-        &settings,
-        &ctx.env.client,
-        s.text("model"),
-        ctx.cancel(),
-    )
-    .map_err(|e| stopped_or(ctx, e))?;
+    let (model, destination) = pinned(ctx, &settings)?;
     if destination.remote && ask.parts.iter().any(|p| p.private) {
         return Err(REMOTE_FILES.into());
     }
@@ -149,6 +183,7 @@ pub fn ask(ctx: &Ctx<'_>, ask: Ask<'_>) -> Result<String, Fail> {
         request["format"] = format;
     }
     let _claim = wait_for_turn(ctx)?;
+    ctx.live.spent.take(Cap::Ask)?;
     // Game mode then knows my server on this PC is busy, as it does for a chat.
     let _serving = setup
         .destination()

@@ -65,6 +65,8 @@ export function isDefault(setting, value) {
 
 const NAME_CHAR = /^[\p{Alphabetic}\p{N}_\- ]*$/u;
 const STARTS_WITH_LETTER = /^\p{Alphabetic}/u;
+/** The longest inside of a slot, in characters: a name, a dot, a path and some spaces. */
+const MAX_SLOT = 130;
 const lengthOf = (s) => [...s].length;
 const plainName = (s, max) => lengthOf(s) <= max && NAME_CHAR.test(s);
 
@@ -75,9 +77,16 @@ export function slotsOf(text) {
   for (;;) {
     const open = text.indexOf('{{', at);
     if (open < 0) break;
-    const close = text.indexOf('}}', open + 2);
-    if (close < 0) break;
-    const inside = text.slice(open + 2, close).trim();
+    // Looks no further than a slot can be long (a character is one or two units), so a text full
+    // of `{{` takes time in proportion to its length.
+    const near = text.slice(open + 2, open + 4 + 2 * MAX_SLOT);
+    const length = near.indexOf('}}');
+    if (length < 0 || lengthOf(near.slice(0, length)) > MAX_SLOT) {
+      at = open + 1;
+      continue;
+    }
+    const close = open + 2 + length;
+    const inside = near.slice(0, length).trim();
     const dot = inside.indexOf('.');
     const name = dot < 0 ? inside : inside.slice(0, dot);
     const path = dot < 0 ? '' : inside.slice(dot + 1);

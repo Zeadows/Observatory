@@ -2,6 +2,7 @@
 
 use super::super::boxes::model::REMOTE_FILES;
 use super::super::files::{How, check_target, write};
+use super::super::run::{Cap, MAX_ASKED, MAX_NEW_CHATS, MAX_WRITES, Spent};
 use super::*;
 use crate::test_support::both_kinds;
 use std::collections::BTreeSet;
@@ -181,7 +182,7 @@ fn a_link_is_never_written_through_or_read() {
     }
     assert!(check_target(&link.join("x.md")).is_err());
     assert!(write(&link.join("x.md"), "mine", How::Replace).is_err());
-    assert!(super::super::files::read_file(&link.join("x.md")).is_err());
+    assert!(super::super::files::read_file(&link.join("x.md"), 1_000).is_err());
     assert_eq!(
         fs::read_to_string(elsewhere.0.join("x.md")).unwrap(),
         "theirs"
@@ -219,6 +220,159 @@ fn a_hard_link_is_not_changed() {
             .contains("hard link")
     );
     assert_eq!(fs::read_to_string(one).unwrap(), "kept");
+}
+
+/// Nor is it read: it may be a file the rules would refuse under its own name.
+#[test]
+fn a_hard_link_is_not_read() {
+    let case = case();
+    let elsewhere = TempDir::in_workspace();
+    fs::write(elsewhere.0.join("theirs.txt"), "secret").unwrap();
+    case.write("own.txt", "mine");
+    let linked = case.mine.0.join("linked.txt");
+    fs::hard_link(elsewhere.0.join("theirs.txt"), &linked).unwrap();
+    let file = case.pick(PickKind::File, &linked);
+    let why = case.fails(
+        &[node("f", "file", json!({ "file": file })), out()],
+        &["f.text>out.value"],
+    );
+    assert!(why.contains("hard link"), "{why}");
+    let folder = case.pick(PickKind::Folder, &case.mine.0);
+    let id = case.add(
+        &[node("f", "folder", json!({ "folder": folder })), out()],
+        &["f.files>out.value"],
+    );
+    let done = case.run_fine(&id);
+    let read = shown(&done, "out");
+    assert!(read.contains("mine") && !read.contains("secret"), "{read}");
+    assert!(log(&done).contains("Left out linked.txt: It has a second name"));
+}
+
+/// What I agreed to was one model on one computer. Settings may change while a run is going.
+#[test]
+fn a_run_keeps_to_the_model_it_started_with() {
+    both_kinds(|kind| {
+        let case = case();
+        let remote = ollama();
+        let id = case.add(
+            &[
+                node("q", "ask-me", json!({ "question": "Go on?" })),
+                node("m", "ask", json!({ "prompt": "{{x}}" })),
+                out(),
+            ],
+            &["q.text>m.slot.x", "m.text>out.value"],
+        );
+        case.start(&id);
+        let ask = case.question();
+        let (_, model) = case.use_remote(kind, &remote);
+        case.settings
+            .update(|s| s.set("model", json!(model)))
+            .unwrap();
+        case.svc
+            .answer(ask["id"].as_str().unwrap(), true, "hello")
+            .unwrap();
+        let done = case.finish();
+        assert_eq!(done["outcome"], "failed", "{done:#}");
+        let why = done["error"].as_str().unwrap();
+        assert!(
+            why.contains("not the one it was when the run started"),
+            "{why}"
+        );
+        assert_eq!(asked(&remote) + asked(&case.fake), 0);
+    });
+}
+
+#[test]
+fn a_run_does_only_so_much() {
+    for (cap, most) in [
+        (Cap::Ask, MAX_ASKED),
+        (Cap::NewChat, MAX_NEW_CHATS),
+        (Cap::Write, MAX_WRITES),
+    ] {
+        let spent = Spent::default();
+        assert!((0..most).all(|_| spent.take(cap).is_ok()));
+        assert!(spent.take(cap).is_err());
+    }
+    // In a run: the chats before the limit are there, and no more.
+    let case = case();
+    let things = vec!["x"; MAX_NEW_CHATS + 5].join("\n");
+    let why = case.fails(
+        &[
+            text("a", &things),
+            node("s", "split", json!({})),
+            node("l", "loop", json!({ "most": 100 })),
+            node("c", "chat", json!({})),
+        ],
+        &["a.text>s.text", "s.list>l.list", "l.item>c.text"],
+    );
+    assert!(why.contains("the most one run may"), "{why}");
+    assert_eq!(case.chat.store().list().unwrap().len(), MAX_NEW_CHATS);
+}
+
+#[test]
+fn the_question_says_how_often_a_loop_may_go_round() {
+    let case = case();
+    let boxes = |outer: u32, inner: u32| {
+        [
+            text("a", "x"),
+            node("s", "split", json!({})),
+            node("l", "loop", json!({ "most": outer })),
+            node("t", "split", json!({})),
+            node("k", "loop", json!({ "most": inner })),
+            node("m", "ask", json!({ "prompt": "{{x}}" })),
+            out(),
+        ]
+    };
+    let wires = [
+        "a.text>s.text",
+        "s.list>l.list",
+        "l.item>t.text",
+        "t.list>k.list",
+        "k.item>m.slot.x",
+        "m.text>k.result",
+        "k.results>l.result",
+        "l.results>out.value",
+    ];
+    let id = case.add(&boxes(20, 100), &wires);
+    let first = try_start(&case, &id, None);
+    assert!(keys(&first).contains("loop:2000"), "{first:#}");
+    assert!(first.to_string().contains("up to 2,000 times"));
+    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+    case.finish();
+    // Fewer times asks nothing, more does.
+    case.change(&id, &boxes(20, 50), &wires);
+    assert!(try_start(&case, &id, None)["run"].is_string());
+    case.finish();
+    case.change(&id, &boxes(21, 100), &wires);
+    assert!(try_start(&case, &id, None)["review"].is_object());
+}
+
+#[test]
+fn reading_more_of_the_same_folder_asks_again() {
+    let case = case();
+    case.write("a.md", "one");
+    let folder = case.pick(PickKind::Folder, &case.mine.0);
+    let boxes = |endings: &str, inside: bool| {
+        let s = json!({ "folder": folder, "endings": endings, "inside": inside });
+        [node("f", "folder", s), out()]
+    };
+    let wires = ["f.files>out.value"];
+    let id = case.add(&boxes(".md", false), &wires);
+    let first = try_start(&case, &id, None);
+    let says = first["review"]["abilities"][0]["text"].as_str().unwrap();
+    assert!(says.ends_with("(only .md)"), "{says}");
+    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+    case.finish();
+    for (endings, inside) in [("", false), (".md .txt", false), (".md", true)] {
+        case.change(&id, &boxes(endings, inside), &wires);
+        assert!(try_start(&case, &id, None)["review"].is_object());
+    }
+    let deep = try_start(&case, &id, None).to_string();
+    assert!(deep.contains("and the folders in it (only .md)"), "{deep}");
+    // The same endings written another way are the same.
+    case.change(&id, &boxes("*.MD, .md", false), &wires);
+    assert!(try_start(&case, &id, None)["run"].is_string());
+    case.finish();
 }
 
 #[test]
