@@ -11,6 +11,24 @@ export function setPlatform(value) {
   if (KNOWN.has(value)) current = value;
 }
 
+// What commands can reach on this PC (`startup_status.commandAccess`, from the core's own check).
+// Until the core has answered, that nothing is limited.
+const OPEN = {
+  text: 'Programs can access files and the network with your account’s permissions.',
+  changesLimited: false,
+  networkBlocked: false,
+};
+let access = OPEN;
+
+/** Sets it from the core's answer; anything incomplete is ignored. */
+export function setCommandAccess(value) {
+  access = typeof value?.text === 'string' && value.text ? value : OPEN;
+}
+
+export function commandAccess() {
+  return access;
+}
+
 /** 'windows', 'linux' or 'macos'. */
 export function platform() {
   return current;

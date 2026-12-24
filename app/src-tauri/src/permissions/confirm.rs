@@ -15,6 +15,7 @@
 //! never needs a dialog.
 
 use super::model::{Capability, EditApproval, ProfileId, Scope};
+use crate::dev::commands::sandbox::{Access, access};
 
 /// One change that widens what the model may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,7 +476,8 @@ impl RaiseAction {
             Self::CommandRule(rule, changed) => (
                 "Save command approval?".into(),
                 format!(
-                    "Matching commands can start without asking. Extra arguments after the prefix are allowed. Programs can access files and the network with your account's permissions.{}\n\nExecutable: {}\nArguments must start with: {}\nProject: {}\n\n{ONLY_IF_YOU}",
+                    "Matching commands can start without asking. Extra arguments after the prefix are allowed. {}{}\n\nExecutable: {}\nArguments must start with: {}\nProject: {}\n\n{ONLY_IF_YOU}",
+                    access().text(),
                     if *changed {
                         " A model on another computer may have changed files in this project since it was last checked here."
                     } else {
@@ -492,6 +494,10 @@ impl RaiseAction {
                 capability,
                 folders,
             } => {
+                let execute = format!(
+                    "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. {} Undo cannot reverse command effects. A command may change files, so after each one (except read-only Git), project trust and saved command approvals end for every project, in your workspace or not, and the next run here asks again.",
+                    access().text()
+                );
                 let (label, details) = match capability {
                     Capability::Read => (
                         "Read files",
@@ -501,10 +507,7 @@ impl RaiseAction {
                         "Change files",
                         "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, and one project can load another's files. So after any change it makes, project trust and saved command approvals end for every project, in your workspace or not, and the next run here asks again.",
                     ),
-                    Capability::Execute => (
-                        "Run commands",
-                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects. A command may change files, so after each one (except read-only Git), project trust and saved command approvals end for every project, in your workspace or not, and the next run here asks again.",
-                    ),
+                    Capability::Execute => ("Run commands", execute.as_str()),
                     Capability::Network => unreachable!("network access is unavailable"),
                 };
                 let folders = folders
@@ -544,12 +547,19 @@ impl RaiseAction {
             Self::PermissionMode { chat, to } => (
                 format!("Use {}?", to.label()),
                 if *to == super::mode::Mode::Bypass {
+                    let limits = access();
                     format!(
-                        "Enable Bypass permissions for {}. Commands run without asking and can reach files outside your workspace and access the network. Bypass ends when Observatory restarts.",
+                        "Enable Bypass permissions for {}. Commands run without asking{} Bypass ends when Observatory restarts.",
                         if chat.is_some() {
                             "this chat"
                         } else {
                             "the next chat"
+                        },
+                        if limits == Access::default() {
+                            " and can reach files outside your workspace and access the network."
+                                .to_owned()
+                        } else {
+                            format!(". {}", limits.text())
                         }
                     )
                 } else {

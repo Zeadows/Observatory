@@ -1,6 +1,6 @@
 import { el, setHidden } from '../dom.js';
 import { errorText } from '../chat/chatfmt.js';
-import { COMMAND_ACCESS, commandPath } from '../chat/commandsteps.js';
+import { commandAccessText, commandPath } from '../chat/commandsteps.js';
 import { isLinux } from '../platform.js';
 import { button, card, row, note, showNote, resetButton, toggle } from './ui.js';
 
@@ -41,7 +41,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
   const limitsReset = resetButton('Reset command limits', () => saveLimits({ commandLimits: null }));
   limits.append(limitsReset.el);
 
-  const approvals = card(panel, 'Command allow-list', COMMAND_ACCESS
+  const approvals = card(panel, 'Command allow-list', commandAccessText()
     + ' A rule applies to its project and matches the first arguments. An empty prefix matches any arguments eligible for approval. Shells, inline code, package launchers, and arguments that can change the project or toolchain still ask.');
   const list = el('ul', 'folder-list');
   const empty = el('p', 'set-help', 'No command approvals. Commands ask each time.');

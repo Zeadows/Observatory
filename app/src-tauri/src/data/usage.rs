@@ -707,6 +707,9 @@ impl UsageService {
                 // M3: kept beside the chats and not in backups (Settings › Data lists them per folder).
                 "checkpoints": measure(&self.paths.checkpoints),
                 "vectors": measure(&self.paths.workspace_embeddings),
+                // Only Linux keeps any (`dev/commands/sandbox/linux.rs`).
+                "commandCaches": cfg!(target_os = "linux")
+                    .then(|| measure(&self.paths.sandbox.join("c"))),
                 "models": measure(models_dir),
             },
             "models_dir_source": if chosen { "chosen" } else { "default" },

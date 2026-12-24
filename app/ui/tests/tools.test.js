@@ -12,8 +12,10 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf, roundDeliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
+import { setCommandAccess } from '../js/platform.js';
+import { bypassText } from '../js/chat/permfmt.js';
 import { sandboxFacts, sandboxLine } from '../js/chat/sandboxfmt.js';
-import { commandStep, commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
+import { commandStep, commandFacts, commandPath, commandAskText, commandAccessText, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -49,7 +51,7 @@ test('command facts show ordinary Windows paths', () => {
 });
 
 const LIMITED = {
-  writesLimited: true, writable: ['/home/me/app'], ownFolders: ['/data/sandbox/t/1'], sharedFolders: ['/dev/shm'], skipped: [], gaps: ['services'],
+  writesLimited: true, writable: ['.'], ownFolders: ['temp', 'cache'], sharedFolders: ['/dev/shm'], skipped: [], gaps: ['services'],
   alsoBlocked: ['localServers'], redirected: ['TMPDIR'], readsLimited: false, network: 'kernel',
   mechanism: 'Landlock ABI 6 + seccomp', reason: null,
 };
@@ -60,17 +62,15 @@ const OPEN = {
 
 test('a command says in plain words what the system limited', () => {
   const whole = { ...LIMITED, gaps: [] };
-  assert.equal(sandboxLine(whole), 'The system kept its changes inside the project folder.');
-  assert.equal(sandboxLine({ ...whole, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders.');
-  assert.equal(sandboxLine({ ...whole, writable: [] }), 'The system stopped it from making any changes to files.');
+  assert.equal(sandboxLine(whole), 'The system kept its changes inside the project folder. The details list the exceptions.');
+  assert.equal(sandboxLine({ ...whole, writable: ['/a', '/b'] }), 'The system kept its changes inside your workspace folders. The details list the exceptions.');
+  assert.equal(sandboxLine({ ...whole, writable: [] }), 'The system stopped it from making changes to files. The details list the exceptions.');
   // What it can't stop is in the line itself, not only in the details.
-  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder, unless it asked another running program to make them.');
+  assert.equal(sandboxLine(LIMITED), 'The system kept its changes inside the project folder, unless it asked another running program to make them. The details list the exceptions.');
   for (const writable of [[], ['/a']]) {
     const line = sandboxLine({ ...LIMITED, writable, gaps: ['emptyFiles', 'services'] });
     assert.match(line, /most/);
     assert.match(line, /unless it asked another running program/);
-    assert.match(line, /See the details/);
-    assert.doesNotMatch(line, /any changes/);
   }
   assert.equal(sandboxLine(OPEN), 'Not limited by the system: Windows has no safe way yet that also keeps common tools working.');
   // The main line never needs the mechanism's name; the details have it.
@@ -87,11 +87,17 @@ test('the details never claim a limit that was not there', () => {
   assert.equal(open.How, 'Nothing in the system limited it');
   assert.equal(open['Could still'], undefined);
   const limited = facts(LIMITED);
-  assert.equal(limited['Could change files in'], '/home/me/app');
+  assert.equal(limited['Could change files in'], 'The project folder');
+  assert.equal(facts({ ...LIMITED, writable: ['.', 'notes'] })['Could change files in'], 'The project folder; notes');
+  assert.match(limited['Often stopped by this'], /linked Git worktree.*\/tmp.*Gradle.*Adding a folder to the workspace/);
+  // Observatory's own read-only Git, on a Linux version that can't stop files being emptied.
+  const git = facts({ ...LIMITED, writable: [], ownFolders: [], sharedFolders: [], gaps: ['emptyFiles'] });
+  assert.equal(git['Often stopped by this'], undefined);
+  assert.match(git['Could still'], /empty files elsewhere/);
   assert.equal(limited['Could read'], 'Any file your account can');
   assert.equal(limited.Network, 'Blocked by the system, unless it asked another running program to connect for it');
   assert.equal(facts({ ...LIMITED, gaps: [] }).Network, 'Blocked by the system');
-  assert.equal(limited['Its own temporary files and caches'], '/data/sandbox/t/1');
+  assert.equal(limited['Its own temporary files and caches'], 'A temporary folder of its own, removed when it ended; A cache folder kept for commands in this workspace');
   assert.equal(limited['Memory shared with every program'], '/dev/shm');
   const blocking = facts({ ...LIMITED, gaps: [], alsoBlocked: ['localServers', 'namespaces', 'services'] });
   assert.match(blocking['Also blocked'], /Operation not permitted/);
@@ -100,6 +106,32 @@ test('the details never claim a limit that was not there', () => {
   assert.match(limited['Could still'], /permissions and dates/);
   const skipped = facts({ ...LIMITED, skipped: [{ folder: '/gone', reason: 'It is not a folder.' }, null] });
   assert.equal(skipped['Folders left out'], '/gone: It is not a folder.');
+});
+
+test('with only the network blocked, the line says so', () => {
+  const open = { ...OPEN, network: 'kernel', gaps: ['services'], mechanism: 'seccomp', reason: 'This Linux kernel doesn’t have Landlock.' };
+  assert.equal(sandboxLine(open), 'Its file changes weren’t limited by the system: This Linux kernel doesn’t have Landlock.');
+  const facts = Object.fromEntries(sandboxFacts(open));
+  assert.equal(facts['Could change files in'][0], 'Any folder your account can');
+  assert.match(facts.Network[0], /^Blocked by the system, unless/);
+  const git = { ...LIMITED, writable: [], gaps: ['emptyFiles'] };
+  assert.equal(sandboxLine(git), 'The system stopped it from making most changes to files. The details list the exceptions.');
+});
+
+test('warnings before a command follow what the core says about this PC', () => {
+  const before = commandAccessText();
+  assert.match(before, /access files and the network with your account’s permissions/);
+  assert.match(bypassText({ changesLimited: false, networkBlocked: false }), /access outside files and the network\.$/);
+  assert.match(bypassText({ changesLimited: false, networkBlocked: true }), /access outside files\.$/);
+  assert.match(bypassText({ changesLimited: true, networkBlocked: true }), /read files outside your workspace\.$/);
+  assert.match(bypassText({ changesLimited: true, networkBlocked: false }), /read files outside your workspace and use the network\.$/);
+  try {
+    setCommandAccess({ text: 'The system limits this.', changesLimited: true, networkBlocked: true });
+    assert.match(commandAccessText(), /The system limits this\./);
+  } finally {
+    setCommandAccess(null);
+  }
+  assert.equal(commandAccessText(), before);
 });
 
 test('a record from before, or a damaged one, claims nothing', () => {
@@ -124,8 +156,10 @@ test('command details show the line, with the rest folded away', () => {
     const [note] = commandStep({ ...command, sandbox: LIMITED }).all('details');
     assert.equal(note.children[0].textContent, sandboxLine(LIMITED));
     assert.ok(!note.open);
-    assert.ok(note.all('dd').some((dd) => dd.textContent === '/home/me/app' && dd.className === 'mono'));
+    assert.ok(note.all('dd').some((dd) => dd.textContent === 'The project folder'));
     assert.equal(commandStep(command).all('details').length, 0);
+    const failed = commandStep({ ...command, exitCode: 1, sandbox: { ...LIMITED, hint: 'That may be why.' } });
+    assert.ok(failed.children.some((c) => c.textContent === 'That may be why.'));
   } finally {
     globalThis.document = before;
   }
@@ -539,7 +573,7 @@ test('the trust-again card after another computer changed a project names host a
   assert.match(CHANGED_APPROVAL_NOTE, /may have changed files/);
   assert.match(CHANGED_TRUST_NOTE, /on this PC with your account’s access/);
   assert.match(CHANGED_TRUST_NOTE, /cannot reverse what a program does/);
-  assert.match(COMMAND_ACCESS, /network/);
+  assert.match(commandAccessText(), /network/);
 });
 
 test('a command ask says what changed since: trusted, a saved approval, or nothing', () => {

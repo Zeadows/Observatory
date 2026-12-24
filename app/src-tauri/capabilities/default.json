@@ -80,6 +80,7 @@
     "allow-trash-empty",
     "allow-recovery-get",
     "allow-recovery-clean-checkpoints",
+    "allow-command-caches-clear",
     "allow-recovery-clean-vectors",
     "allow-skills-list",
     "allow-skills-audit",

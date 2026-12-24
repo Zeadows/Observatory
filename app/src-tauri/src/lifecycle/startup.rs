@@ -119,6 +119,10 @@ pub struct StartupStatus {
     pub first_run: bool,
     /// S9: `windows`, `linux` or `macos` (`diag::bridge::PLATFORM`), filled in when the page asks.
     pub platform: &'static str,
+    /// What commands can reach on this PC (`dev::commands::sandbox::Access`), for the warnings
+    /// before one runs. Filled in when the page asks.
+    #[serde(rename = "commandAccess")]
+    pub command_access: serde_json::Value,
     /// S12b: Shift was held while Observatory started (or it was started with `--safe-mode`):
     /// the page leaves custom CSS and the custom theme off for this session.
     pub safe_mode: bool,

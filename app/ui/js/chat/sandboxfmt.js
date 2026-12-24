@@ -17,6 +17,21 @@ const BLOCKED = {
   services: 'Local connections between programs, its own helpers included. Programs report this as “Operation not permitted”. It is always so for Observatory’s own Git checks; for other commands it is a setting under Settings › Developer › Command limits',
   moves: 'Moving files from one folder to another (this Linux version refuses every such move)',
 };
+/** What the file limits break most often, for the details of a command that had folders. */
+const BREAKS = [
+  'Build folders outside the workspace, such as a shared Cargo target folder',
+  'Commits in a linked Git worktree whose main repository is outside the workspace',
+  'Programs that use the graphics card, make a terminal of their own or always write to /tmp',
+  'Gradle, which writes to its folder in your home folder',
+  'Adding a folder to the workspace lets commands change files there',
+];
+/** The record has names for Observatory's own folders and the project, not their paths. */
+const FOLDERS = {
+  '.': 'The project folder',
+  temp: 'A temporary folder of its own, removed when it ended',
+  cache: 'A cache folder kept for commands in this workspace',
+};
+const named = (value) => list(value).map((name) => FOLDERS[name] ?? name);
 const NETWORK = {
   kernel: 'Blocked by the system',
   settings: 'Not blocked by the system. Settings point programs away from it, but a program can ignore them',
@@ -26,16 +41,18 @@ const NETWORK = {
 export function sandboxLine(sandbox) {
   if (typeof sandbox?.writesLimited !== 'boolean') return null;
   if (!sandbox.writesLimited) {
-    return `Not limited by the system: ${sandbox.reason || 'the reason was not recorded.'}`;
+    const what = sandbox.network === 'kernel' ? 'Its file changes weren’t limited by the system' : 'Not limited by the system';
+    return `${what}: ${sandbox.reason || 'the reason was not recorded.'}`;
   }
   const folders = list(sandbox.writable);
   const gaps = list(sandbox.gaps);
   const all = !gaps.includes('emptyFiles');
   const except = gaps.includes('services')
     ? ', unless it asked another running program to make them' : '';
-  const more = all ? '' : ' See the details for what this Linux version can’t stop.';
+  // There always are some: permissions and dates, and the memory every program shares.
+  const more = ' The details list the exceptions.';
   if (!folders.length) {
-    return `The system stopped it from making ${all ? 'any' : 'most'} changes to files${except}.${more}`;
+    return `The system stopped it from making ${all ? '' : 'most '}changes to files${except}.${more}`;
   }
   const where = folders.length === 1 ? 'the project folder' : 'your workspace folders';
   return `The system kept ${all ? 'its' : 'most of its'} changes inside ${where}${except}.${more}`;
@@ -48,8 +65,8 @@ export function sandboxFacts(sandbox) {
   const add = (label, lines, path = false) => { if (lines.length) rows.push([label, lines, path]); };
   const limited = sandbox.writesLimited;
   if (limited) {
-    add('Could change files in', list(sandbox.writable), true);
-    add('Its own temporary files and caches', list(sandbox.ownFolders), true);
+    add('Could change files in', named(sandbox.writable));
+    add('Its own temporary files and caches', named(sandbox.ownFolders));
     add('Memory shared with every program', list(sandbox.sharedFolders), true);
     add('Folders left out', (Array.isArray(sandbox.skipped) ? sandbox.skipped : [])
       .filter((s) => typeof s?.folder === 'string')
@@ -68,6 +85,7 @@ export function sandboxFacts(sandbox) {
       'change the permissions and dates of your other files',
     ]);
   }
+  if (limited && list(sandbox.writable).length) add('Often stopped by this', BREAKS);
   add('Settings changed', list(sandbox.redirected), true);
   add('How', [sandbox.mechanism || 'Nothing in the system limited it']);
   return rows;

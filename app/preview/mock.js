@@ -1853,6 +1853,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
       case 'usage_get': return usageData();
       case 'recovery_get': return recoveryData();
+      case 'command_caches_clear': return { cleared: true };
       case 'recovery_clean_checkpoints': {
         const w = recovery.checkpoints.find((x) => x.folder === (a.folder ?? ''));
         if (!w) throw 'There are no Undo records for that folder now.';

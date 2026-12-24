@@ -97,6 +97,8 @@ export function settingsApi(tauri) {
     // ---- M3: Undo records and workspace search vectors (data/recovery.rs) ----
     /** Sizes per workspace folder: { checkpoints, vectors, inBackups, confirmUnavailable }. */
     recovery: () => invoke('recovery_get'),
+    /** Deletes the caches of commands (Linux): { cleared: false } when a running one delays it. */
+    commandCachesClear: () => invoke('command_caches_clear'),
     /** Rust shows a native confirmation first; rejects with "Nothing was deleted." on Cancel. */
     recoveryCleanCheckpoints: (folder) => invoke('recovery_clean_checkpoints', { folder }),
     recoveryCleanVectors: (id) => invoke('recovery_clean_vectors', { id }),

@@ -15,6 +15,7 @@ import { durationText, folderText, measuredText, modelRows, repliesSourceText, s
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
+import { toast } from '../chat/dialog.js';
 import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
 
@@ -53,9 +54,24 @@ export function startUsageTab(panel, api, settings) {
     settings: folderRow('Settings'),
     checkpoints: folderRow('Undo records'),
     vectors: folderRow('Search vectors'),
+    caches: folderRow('Command caches'),
     logs: folderRow('Log files'),
     models: folderRow('Models (Ollama)'),
   };
+  const clearCaches = button('Clear', 'btn btn-small');
+  clearCaches.setAttribute('aria-label', 'Clear command caches');
+  rows.caches.r.control.append(clearCaches);
+  clearCaches.addEventListener('click', async () => {
+    clearCaches.disabled = true;
+    try {
+      const { cleared } = await api.commandCachesClear();
+      toast(cleared ? 'Command caches cleared.' : 'A command is running. Its caches will be cleared when it ends.');
+      await refresh(true);
+    } catch (err) {
+      showNote(diskNote, errorText(err), 'error');
+    }
+    clearCaches.disabled = false;
+  });
   const diskBar = el('div', 'set-bar');
   const measured = el('span', 'set-help usage-measured');
   const again = button('', 'btn btn-small');
@@ -193,6 +209,9 @@ export function startUsageTab(panel, api, settings) {
     if (f.vectors) line(rows.vectors, folderText(f.vectors), f.vectors.path, 'workspace search data, rebuilt when needed; not in backups', opens(f.vectors));
     setHidden(rows.checkpoints.r.row, !f.checkpoints);
     setHidden(rows.vectors.r.row, !f.vectors);
+    // Only Linux keeps any.
+    if (f.commandCaches) line(rows.caches, folderText(f.commandCaches), f.commandCaches.path, 'what programs that Coding ran keep to be faster next time; not in backups', null);
+    setHidden(rows.caches.r.row, !f.commandCaches);
     line(rows.logs, folderText(f.logs), f.logs.path, null, opens(f.logs));
     line(rows.models, f.models.path ? folderText(f.models) : 'unknown', f.models.path || '(no folder)',
       u.models_dir_source === 'chosen' ? 'the folder you chose' : 'Ollama’s default folder', f.models.path ? opens(f.models) : null);

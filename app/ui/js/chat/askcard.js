@@ -11,7 +11,7 @@ import { askScopeText, askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
-import { commandFacts, commandAskText, COMMAND_ACCESS } from './commandsteps.js';
+import { commandFacts, commandAskText, commandAccessText } from './commandsteps.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
@@ -49,7 +49,7 @@ export function askCard(lookup) {
   if (lookup.scope?.remoteOrigin) dl.append(el('dt', null, 'Recipient'), el('dd', 'mono', lookup.scope.remoteOrigin));
   const extra = [];
   if (commandText?.note) extra.push(el('p', 'ask-note-static', commandText.note));
-  if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
+  if (command) extra.push(el('p', 'ask-note-static', commandAccessText()));
   if (lookup.scope?.rule === 'remoteProjectCheck') {
     extra.push(el('p', 'ask-note-static', 'Approve this run. Project code and its dependencies can change between runs.'));
   }

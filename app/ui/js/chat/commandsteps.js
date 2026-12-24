@@ -1,11 +1,13 @@
 import { el } from '../dom.js';
+import { commandAccess } from '../platform.js';
 import { sandboxFacts, sandboxLine } from './sandboxfmt.js';
 
-export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can read any file your account can. On Windows they can also change other files and use the network. On Linux the system keeps their changes inside your workspace folders and blocks the network where it can, but on most systems they can still ask a program that is already running to do something for them. Each command’s details say what was limited.';
+/** What a command can reach on this PC, as the core found it (nothing limited until it answers). */
+export const commandAccessText = () => `Observatory checks the starting folder. ${commandAccess().text} Each command’s details say what was limited.`;
 
 /**
  * Review step 4: the ask for a trusted project that a model on another computer changed
- * since. Shown with COMMAND_ACCESS (what a run can reach on this PC).
+ * since. Shown with commandAccessText (what a run can reach on this PC).
  */
 export const CHANGED_TRUST_TITLE = 'Trust this project again?';
 export const CHANGED_TRUST_NOTE = 'A model on another computer may have changed files in this project since you trusted it. Its tests, builds and code checks run on this PC with your account’s access, so they would run any changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
@@ -104,6 +106,7 @@ export function commandStep(command, summary, stepRecord = {}) {
   step.append(facts);
   const limits = sandboxNote(command?.sandbox);
   if (limits) step.append(limits);
+  if (typeof command?.sandbox?.hint === 'string') step.append(el('p', 'set-help', command.sandbox.hint));
   if (command?.error) step.append(el('p', 'set-help', command.error));
   if (command?.truncated) step.append(el('p', 'set-help', 'Output reached the capture limit. The end is shown.'));
   if (command?.stdout || command?.stderr) {

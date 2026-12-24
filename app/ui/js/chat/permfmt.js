@@ -18,6 +18,13 @@ export const FALLBACK_PROFILES = [
 
 const PROFILE_ICON = { chatOnly: 'chat', chatWeb: 'chat', coding: 'code', codingWeb: 'code' };
 
+/** The Bypass banner, from what the core says commands can reach on this PC (platform.js). */
+export function bypassText({ changesLimited, networkBlocked }) {
+  const can = changesLimited ? 'read files outside your workspace' : 'access outside files';
+  const net = !networkBlocked ? (changesLimited ? ' and use the network' : ' and the network') : '';
+  return `Bypass permissions is on. Commands can ${can}${net}.`;
+}
+
 /** The profiles from a `permissions_get` answer (only well-formed entries), else the fallback. */
 export function profileList(perm) {
   const list = Array.isArray(perm?.profiles)
