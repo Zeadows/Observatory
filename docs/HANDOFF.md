@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-24 (quick ask, the tray and project memory merged; Workflows part 1 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (quick ask, the tray, project memory and Workflows part 1 merged; nothing from 2026-12-24 seen in the real window yet; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -16,7 +16,7 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
-- **S17 Workflows part 1 is built on branch `t3/workflows-graph`, not merged.**
+- **S17 Workflows part 1 is merged to main (2026-12-24, two reviews and a re-check of the safety fixes, CI green on Windows and Linux; built on `t3/workflows-graph`).**
   Labs › Workflows: a node graph with its own engine. Design and reasons:
   `docs/architecture/2026-12-24-workflows.md`; commands, events and files: the contract doc,
   "Stage S17". Rust: `app/src-tauri/src/workflows/`. Page: `app/ui/js/pages/workflows.js`,
