@@ -1,0 +1,180 @@
+{
+ "format": "observatory-workflow",
+ "version": 1,
+ "name": "Draft, critique, revise",
+ "description": "Writes a draft, looks for its weak points, then writes it again better.",
+ "boxes": [
+  {
+   "id": "note",
+   "type": "note",
+   "x": 0,
+   "y": -190,
+   "w": 300,
+   "h": 0,
+   "settings": {
+    "text": "Press Run and say what to write.\n\nEach step can use its own model."
+   }
+  },
+  {
+   "id": "task",
+   "type": "variable",
+   "x": 0,
+   "y": 0,
+   "w": 300,
+   "h": 0,
+   "settings": {
+    "name": "What to write"
+   }
+  },
+  {
+   "id": "draft",
+   "type": "ask",
+   "x": 360,
+   "y": 0,
+   "w": 340,
+   "h": 0,
+   "title": "Draft",
+   "settings": {
+    "system": "You write clearly and to the point.",
+    "prompt": "{{task}}"
+   }
+  },
+  {
+   "id": "critique",
+   "type": "ask",
+   "x": 760,
+   "y": 0,
+   "w": 340,
+   "h": 0,
+   "title": "Critique",
+   "settings": {
+    "system": "You are a careful editor. You are kind and exact.",
+    "prompt": "This was asked for: {{task}}\n\nRead {{draft}} and list its five most important weak points. Say how to fix each one."
+   }
+  },
+  {
+   "id": "revise",
+   "type": "ask",
+   "x": 1160,
+   "y": 0,
+   "w": 340,
+   "h": 0,
+   "title": "Revise",
+   "settings": {
+    "system": "You write clearly and to the point.",
+    "prompt": "This was asked for: {{task}}\n\nWrite {{draft}} again and fix the points in {{critique}}. Reply with the new text only."
+   }
+  },
+  {
+   "id": "show",
+   "type": "show",
+   "x": 1560,
+   "y": 0,
+   "w": 440,
+   "h": 0,
+   "title": "Final text",
+   "settings": {}
+  },
+  {
+   "id": "points",
+   "type": "show",
+   "x": 1160,
+   "y": 500,
+   "w": 340,
+   "h": 0,
+   "title": "What was weak",
+   "settings": {}
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": [
+    "task",
+    "value"
+   ],
+   "to": [
+    "draft",
+    "slot.task"
+   ]
+  },
+  {
+   "id": "w2",
+   "from": [
+    "task",
+    "value"
+   ],
+   "to": [
+    "critique",
+    "slot.task"
+   ]
+  },
+  {
+   "id": "w3",
+   "from": [
+    "draft",
+    "text"
+   ],
+   "to": [
+    "critique",
+    "slot.draft"
+   ]
+  },
+  {
+   "id": "w4",
+   "from": [
+    "task",
+    "value"
+   ],
+   "to": [
+    "revise",
+    "slot.task"
+   ]
+  },
+  {
+   "id": "w5",
+   "from": [
+    "draft",
+    "text"
+   ],
+   "to": [
+    "revise",
+    "slot.draft"
+   ]
+  },
+  {
+   "id": "w6",
+   "from": [
+    "critique",
+    "text"
+   ],
+   "to": [
+    "revise",
+    "slot.critique"
+   ]
+  },
+  {
+   "id": "w7",
+   "from": [
+    "revise",
+    "text"
+   ],
+   "to": [
+    "show",
+    "value"
+   ]
+  },
+  {
+   "id": "w8",
+   "from": [
+    "critique",
+    "text"
+   ],
+   "to": [
+    "points",
+    "value"
+   ]
+  }
+ ],
+ "groups": []
+}

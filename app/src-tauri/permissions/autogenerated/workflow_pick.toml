@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workflow-pick"
+description = "Enables the workflow_pick command without any pre-configured scope."
+commands.allow = ["workflow_pick"]
+
+[[permission]]
+identifier = "deny-workflow-pick"
+description = "Denies the workflow_pick command without any pre-configured scope."
+commands.deny = ["workflow_pick"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workflow-stop"
+description = "Enables the workflow_stop command without any pre-configured scope."
+commands.allow = ["workflow_stop"]
+
+[[permission]]
+identifier = "deny-workflow-stop"
+description = "Denies the workflow_stop command without any pre-configured scope."
+commands.deny = ["workflow_stop"]

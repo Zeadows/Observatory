@@ -1,0 +1,342 @@
+//! What a workflow may not do, and what it has to ask.
+
+use super::super::boxes::model::REMOTE_FILES;
+use super::super::files::{How, check_target, write};
+use super::*;
+use std::collections::BTreeSet;
+
+fn keys(answer: &Value) -> BTreeSet<String> {
+    answer["review"]["abilities"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer:#}"))
+        .iter()
+        .map(|a| a["key"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn try_start(case: &Case, id: &str, agreed: Option<BTreeSet<String>>) -> Value {
+    case.svc
+        .start(Start {
+            id: id.to_owned(),
+            agreed,
+            ..Start::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_first_run_and_every_new_ability_asks() {
+    let case = case();
+    let file = case.pick(PickKind::Save, case.mine.0.join("out.md"));
+    let boxes = |prompt: &str, file: &Value| {
+        [
+            node("m", "ask", json!({ "prompt": prompt })),
+            node("s", "save", json!({ "file": file })),
+        ]
+    };
+    let id = case.add(&boxes("Go", &file), &["m.text>s.text"]);
+    let first = try_start(&case, &id, None);
+    let abilities = &first["review"]["abilities"];
+    // What changes a file comes first, and it names the exact file.
+    assert_eq!(abilities[0]["care"], true);
+    assert!(abilities[0]["text"].as_str().unwrap().contains("out.md"));
+    assert!(abilities[1]["text"].as_str().unwrap().contains("small:1b"));
+    // A yes to something else is no yes.
+    let half = BTreeSet::from([abilities[1]["key"].as_str().unwrap().to_owned()]);
+    assert!(try_start(&case, &id, Some(half))["review"].is_object());
+    assert_eq!(asked(&case.fake), 0);
+    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+    case.finish();
+    // Agreed once: another prompt asks nothing, another file does.
+    case.change(&id, &boxes("Go on", &file), &["m.text>s.text"]);
+    assert!(try_start(&case, &id, None)["run"].is_string());
+    case.finish();
+    let other = case.pick(PickKind::Save, case.mine.0.join("other.md"));
+    case.change(&id, &boxes("Go on", &other), &["m.text>s.text"]);
+    assert!(try_start(&case, &id, None)["review"].is_object());
+    // So does a file that is replaced where it was added to before.
+    let mut how = boxes("Go on", &file);
+    how[1]["settings"]["how"] = json!("add");
+    case.change(&id, &how, &["m.text>s.text"]);
+    assert!(try_start(&case, &id, None)["review"].is_object());
+}
+
+#[test]
+fn an_imported_workflow_asks_even_when_it_can_do_nothing() {
+    let case = case();
+    let plain = doc(&[text("a", "x"), out()], &["a.text>out.value"]);
+    let mine = case.add(&[text("a", "x"), out()], &["a.text>out.value"]);
+    assert!(try_start(&case, &mine, None)["run"].is_string());
+    case.finish();
+    let got = case.svc.import_text(&plain.to_string()).unwrap();
+    let id = got["id"].as_str().unwrap();
+    let first = try_start(&case, id, None);
+    assert_eq!(first["review"]["imported"], true);
+    assert_eq!(keys(&first), BTreeSet::new());
+    // A copy made before anyone agreed is just as unknown.
+    let copy = case.svc.duplicate(id).unwrap();
+    let copy = copy["id"].as_str().unwrap();
+    assert!(try_start(&case, copy, None)["review"].is_object());
+    assert!(try_start(&case, id, Some(BTreeSet::new()))["run"].is_string());
+    case.finish();
+    assert!(try_start(&case, id, None)["run"].is_string());
+    case.finish();
+}
+
+/// A choice is only ever an id that this PC gave out. A file from somewhere else can't bring one.
+#[test]
+fn an_imported_workflow_brings_no_file_with_it() {
+    let case = case();
+    let own = case.write("private.txt", "mine");
+    let pick = case.pick(PickKind::File, &own);
+    let theirs = doc(
+        &[
+            node("f", "file", json!({ "file": pick })),
+            node("s", "save", json!({ "file": { "pick": "C:\\Windows\\x" } })),
+            node(
+                "k",
+                "knowledge",
+                json!({ "collections": ["0123456789abcdef01234567"] }),
+            ),
+            node("u", "unknown", json!({ "x": pick })),
+        ],
+        &["f.text>s.text"],
+    );
+    let got = case.svc.import_text(&theirs.to_string()).unwrap();
+    assert_eq!(got["choices"], 3);
+    let id = got["id"].as_str().unwrap();
+    let w = case.svc.get(id).unwrap()["workflow"].to_string();
+    assert!(!w.contains("pick"), "{w}");
+    let problems = case.problems(id);
+    assert_eq!(
+        problems,
+        [
+            "f: Choose a file for this box.",
+            "s: Choose where this box saves."
+        ]
+    );
+    // An id of the wrong kind counts as none: a file to read never becomes one to write.
+    let id = case.add(
+        &[text("a", "x"), node("s", "save", json!({ "file": pick }))],
+        &["a.text>s.text"],
+    );
+    assert_eq!(case.problems(&id), ["s: Choose where this box saves."]);
+    assert_eq!(fs::read_to_string(own).unwrap(), "mine");
+}
+
+#[test]
+fn files_are_written_only_where_the_workspace_rules_allow() {
+    let case = case();
+    let dir = &case.mine.0;
+    let why = |p: &Path| check_target(p).unwrap_err();
+    for secret in [".env", "id_rsa", "server.pem", "credentials.json"] {
+        why(&dir.join(secret));
+        case.dialog.next(dir.join(secret));
+        assert!(
+            case.svc.pick(PickKind::Save, "").is_err(),
+            "{secret} can't be chosen"
+        );
+    }
+    why(&dir.join("not there").join("x.md"));
+    why(Path::new("relative.md"));
+    #[cfg(windows)]
+    for system in [
+        "C:\\Windows\\x.txt",
+        "C:\\x.txt",
+        "C:\\Program Files\\x.txt",
+        "\\\\server\\share\\x.txt",
+        "\\\\.\\pipe\\x",
+        "C:\\Users\\Public\\x.txt:stream",
+    ] {
+        why(Path::new(system));
+    }
+    #[cfg(not(windows))]
+    for system in ["/etc/x.txt", "/x.txt"] {
+        why(Path::new(system));
+    }
+    // A choice that was fine is checked again when it is used.
+    fs::create_dir(dir.join("sub")).unwrap();
+    let file = case.pick(PickKind::Save, dir.join("sub").join("x.md"));
+    let id = case.add(
+        &[text("a", "x"), node("s", "save", json!({ "file": file }))],
+        &["a.text>s.text"],
+    );
+    case.run_fine(&id);
+    fs::remove_dir_all(dir.join("sub")).unwrap();
+    assert!(case.problems(&id)[0].contains("can’t save there"));
+    // A folder with the file's name is not written to.
+    fs::create_dir(dir.join("dir.md")).unwrap();
+    assert!(write(&dir.join("dir.md"), "x", How::Replace).is_err());
+}
+
+#[test]
+fn a_link_is_never_written_through_or_read() {
+    let case = case();
+    let elsewhere = TempDir::in_workspace();
+    fs::write(elsewhere.0.join("x.md"), "theirs").unwrap();
+    let link = case.mine.0.join("link");
+    if !crate::test_support::junction_or_skip(&link, &elsewhere.0, "workflow files") {
+        return;
+    }
+    assert!(check_target(&link.join("x.md")).is_err());
+    assert!(write(&link.join("x.md"), "mine", How::Replace).is_err());
+    assert!(super::super::files::read_file(&link.join("x.md")).is_err());
+    assert_eq!(
+        fs::read_to_string(elsewhere.0.join("x.md")).unwrap(),
+        "theirs"
+    );
+    // A folder that is swapped for a link after it was chosen.
+    let sub = case.mine.0.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let file = case.pick(PickKind::Save, sub.join("x.md"));
+    let id = case.add(
+        &[
+            text("a", "mine"),
+            node("s", "save", json!({ "file": file })),
+        ],
+        &["a.text>s.text"],
+    );
+    fs::remove_dir(&sub).unwrap();
+    assert!(crate::test_support::junction(&sub, &elsewhere.0));
+    assert!(case.problems(&id)[0].contains("can’t save there"));
+    assert_eq!(
+        fs::read_to_string(elsewhere.0.join("x.md")).unwrap(),
+        "theirs"
+    );
+}
+
+/// Another name for a file somewhere else is left alone.
+#[test]
+fn a_hard_link_is_not_changed() {
+    let case = case();
+    let one = case.write("one.md", "kept");
+    let two = case.mine.0.join("two.md");
+    fs::hard_link(&one, &two).unwrap();
+    assert!(
+        write(&two, "x", How::Replace)
+            .unwrap_err()
+            .contains("hard link")
+    );
+    assert_eq!(fs::read_to_string(one).unwrap(), "kept");
+}
+
+#[test]
+fn text_from_files_never_goes_to_another_computer() {
+    let case = case();
+    let remote = ollama();
+    let model = case.use_remote(&remote);
+    let file = case.pick(PickKind::File, case.write("a.txt", "private"));
+    let far = |settings: Value| {
+        let mut s = settings;
+        s["model"] = json!(model);
+        s
+    };
+    // Straight, through other boxes, and only as a condition.
+    let ways: [(&[Value], &[&str]); 3] = [
+        (
+            &[
+                node("f", "file", json!({ "file": file })),
+                node("m", "summarise", far(json!({}))),
+                out(),
+            ],
+            &["f.text>m.text", "m.text>out.value"],
+        ),
+        (
+            &[
+                node("f", "file", json!({ "file": file })),
+                node("near", "ask", json!({ "prompt": "{{x}}" })),
+                node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
+                out(),
+            ],
+            &[
+                "f.text>near.slot.x",
+                "near.text>m.slot.x",
+                "m.text>out.value",
+            ],
+        ),
+        (
+            &[
+                node("f", "file", json!({ "file": file })),
+                text("t", "hello"),
+                node("i", "if", json!({ "test": "contains", "than": "priv" })),
+                node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
+                out(),
+            ],
+            &[
+                "f.text>i.value",
+                "t.text>i.pass",
+                "i.yes>m.slot.x",
+                "m.text>out.value",
+            ],
+        ),
+    ];
+    for (boxes, wires) in ways {
+        let id = case.add(boxes, wires);
+        let problems = case.problems(&id);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("m: "));
+        assert!(problems[0].contains(REMOTE_FILES), "{problems:?}");
+    }
+    assert_eq!(asked(&remote) + asked(&case.fake), 0);
+}
+
+#[test]
+fn typed_text_goes_to_another_computer_only_after_i_agreed() {
+    let case = case();
+    let remote = ollama();
+    let model = case.use_remote(&remote);
+    let boxes = [
+        node("m", "ask", json!({ "model": model, "prompt": "Hello" })),
+        out(),
+    ];
+    let id = case.add(&boxes, &["m.text>out.value"]);
+    let first = try_start(&case, &id, None);
+    let ability = &first["review"]["abilities"][0];
+    assert_eq!(ability["care"], true);
+    let says = ability["text"].as_str().unwrap();
+    assert!(
+        says.contains("another computer") && says.contains(&remote.addr.to_string()),
+        "{says}"
+    );
+    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+    let done = case.finish();
+    assert_eq!(done["outcome"], "done", "{done:#}");
+    assert_eq!((asked(&remote), asked(&case.fake)), (1, 0));
+    let record = case.svc.record(&id, done["run"].as_str().unwrap()).unwrap();
+    assert_eq!(record["requests"][0]["remote"], true);
+    // The same model on a third computer is something new.
+    let third = ollama();
+    let model = case.use_remote(&third);
+    let mut boxes = boxes;
+    boxes[0]["settings"]["model"] = json!(model);
+    case.change(&id, &boxes, &["m.text>out.value"]);
+    assert!(try_start(&case, &id, None)["review"].is_object());
+    assert_eq!(asked(&third), 0);
+    // An export does not carry the address.
+    case.dialog.next(case.mine.0.join("out.json"));
+    case.svc.export(&id).unwrap();
+    let file = fs::read_to_string(case.mine.0.join("out.json")).unwrap();
+    assert!(!file.contains(&third.addr.to_string()));
+}
+
+/// The default model may be on another computer, so an empty model setting is no way round it.
+#[test]
+fn a_remote_default_model_is_checked_the_same() {
+    let case = case();
+    let remote = ollama();
+    let model = case.use_remote(&remote);
+    case.settings
+        .update(|s| s.set("model", json!(model)))
+        .unwrap();
+    let file = case.pick(PickKind::File, case.write("a.txt", "private"));
+    let id = case.add(
+        &[
+            node("f", "file", json!({ "file": file })),
+            node("m", "summarise", json!({})),
+            out(),
+        ],
+        &["f.text>m.text", "m.text>out.value"],
+    );
+    assert!(case.problems(&id)[0].contains("another computer"));
+    assert_eq!(asked(&remote), 0);
+}

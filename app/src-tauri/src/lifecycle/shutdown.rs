@@ -8,6 +8,7 @@
 //!    `stopped: true` (bounded wait, [`REPLY_SAVE_WAIT`]);
 //!    S6a: the chat index is then saved, so the next start lists chats without reading them;
 //! 2. the side chat is stopped (it is never saved, by design);
+//!    S17: a running workflow is stopped, and what it had done is saved;
 //! 3. the telemetry sampler is stopped and joined, and nvidia-smi is ended and its reader
 //!    joined (the kill-on-close Job Object in `observatory-core/src/child.rs` stays as the
 //!    backstop for a crash);
@@ -38,12 +39,14 @@ pub struct Report {
     pub replies_unsaved: usize,
     pub side_chat_stopped: bool,
     pub telemetry_stopped: bool,
+    /// S17: a workflow was running.
+    pub workflow_stopped: bool,
 }
 
 impl Report {
     pub fn log_line(&self, took: Duration) -> String {
         format!(
-            "shutdown: stopped {} {} ({} not saved in time), side chat {}, telemetry {}, took {} ms",
+            "shutdown: stopped {} {} ({} not saved in time), side chat {}, workflow {}, telemetry {}, took {} ms",
             self.replies_stopped,
             if self.replies_stopped == 1 {
                 "reply"
@@ -52,6 +55,11 @@ impl Report {
             },
             self.replies_unsaved,
             if self.side_chat_stopped {
+                "stopped"
+            } else {
+                "idle"
+            },
+            if self.workflow_stopped {
                 "stopped"
             } else {
                 "idle"
@@ -70,6 +78,7 @@ impl Report {
 pub fn run(
     chat: Option<&ChatService>,
     side: Option<&crate::side_chat::service::SideChatService>,
+    workflows: Option<&crate::workflows::service::WorkflowService>,
     telemetry: Option<&crate::telemetry::bridge::TelemetryBridge>,
 ) -> Report {
     let started = Instant::now();
@@ -84,6 +93,9 @@ pub fn run(
     }
     if let Some(side) = side {
         report.side_chat_stopped = side.stop();
+    }
+    if let Some(workflows) = workflows {
+        report.workflow_stopped = workflows.stop_and_wait(REPLY_SAVE_WAIT).0;
     }
     if let Some(telemetry) = telemetry {
         report.telemetry_stopped = telemetry.shutdown();
@@ -169,7 +181,7 @@ mod tests {
         assert!(svc.is_busy(&chat_id));
 
         let began = Instant::now();
-        let report = run(Some(&svc), None, None);
+        let report = run(Some(&svc), None, None, None);
         assert!(began.elapsed() < REPLY_SAVE_WAIT, "{:?}", began.elapsed());
         assert_eq!(report.replies_stopped, 1);
         assert_eq!(report.replies_unsaved, 0);
@@ -192,7 +204,7 @@ mod tests {
         let dir = TempDir::new();
         let svc = service(&fake, &dir);
         let began = Instant::now();
-        let report = run(Some(&svc), None, None);
+        let report = run(Some(&svc), None, None, None);
         assert!(began.elapsed() < Duration::from_millis(500));
         assert_eq!(report, Report::default());
         let _ = std::fs::remove_dir_all(&dir.0);
@@ -205,10 +217,11 @@ mod tests {
             replies_unsaved: 0,
             side_chat_stopped: false,
             telemetry_stopped: true,
+            workflow_stopped: false,
         };
         assert_eq!(
             r.log_line(Duration::from_millis(12)),
-            "shutdown: stopped 1 reply (0 not saved in time), side chat idle, telemetry stopped, took 12 ms"
+            "shutdown: stopped 1 reply (0 not saved in time), side chat idle, workflow idle, telemetry stopped, took 12 ms"
         );
     }
 }

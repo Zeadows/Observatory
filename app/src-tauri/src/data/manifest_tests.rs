@@ -87,7 +87,7 @@ fn a_missing_manifest_is_written_with_the_known_versions() {
     assert_eq!(v["format"], FORMAT);
     assert_eq!(
         v["stores"],
-        json!({ "chats": 1, "settings": 1, "uploads": 1, "skills": 1, "trash": 1, "knowledge": 1 })
+        json!({ "chats": 1, "settings": 1, "uploads": 1, "skills": 1, "trash": 1, "knowledge": 1, "workflows": 1 })
     );
     assert_eq!(v["writtenBy"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["migrations"], json!([]));

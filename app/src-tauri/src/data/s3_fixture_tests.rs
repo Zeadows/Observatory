@@ -14,6 +14,7 @@ pub const TRASHED: &str = "f6f6f6f6f6f6f6f6f6f6f6f6";
 pub const TRASH_ENTRY: &str = "0a0a0a0a0a0a0a0a0a0a0a0a";
 /// A knowledge collection (its passage file has the same id, which the store allows).
 pub const COLLECTION: &str = "0b0b0b0b0b0b0b0b0b0b0b0b";
+pub const WORKFLOW: &str = "0c0c0c0c0c0c0c0c0c0c0c0c";
 
 /// A chat file as LOCAL writes it. `messages` are (id, text) user messages.
 pub fn chat_text(id: &str, title: &str, messages: &[(&str, &str)]) -> String {
@@ -109,6 +110,17 @@ pub fn data_folder(root: &Path) -> AppPaths {
         &d.join(format!("knowledge/{COLLECTION}/{COLLECTION}.json")),
         "{\"format\":\"observatory-knowledge-passages\",\"version\":1,\"model\":null,\"dims\":0,\"passages\":[],\"vectors\":null}",
     );
+    write(
+        &d.join(format!("workflows/{WORKFLOW}/workflow.json")),
+        format!(
+            "{{\"format\":\"observatory-workflow\",\"version\":1,\"id\":\"{WORKFLOW}\",\"name\":\"Mine\",\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"updatedAt\":\"2026-12-01T00:00:00.000Z\",\"boxes\":[],\"wires\":[]}}"
+        ),
+    );
+    write(
+        &d.join("workflows/picks.json"),
+        "{\"format\":\"observatory-workflow-picks\",\"version\":1,\"picks\":{}}",
+    );
+    write(&d.join("workflow-reviews.json"), "{}");
     write(
         &d.join("observatory-data.json"),
         "{\"format\":\"observatory-data\",\"stores\":{\"chats\":1,\"settings\":1,\"uploads\":1,\"skills\":1,\"trash\":1}}",

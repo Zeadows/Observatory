@@ -70,6 +70,9 @@ pub struct Counts {
     /// S16: knowledge collections (older backups don't have the number).
     #[serde(default)]
     pub knowledge: u64,
+    /// S17: workflows (older backups don't have the number).
+    #[serde(default)]
+    pub workflows: u64,
     pub files: u64,
     pub bytes: u64,
 }
@@ -392,6 +395,9 @@ fn fill(
                     Store::Knowledge if f.rel.ends_with("/collection.json") => {
                         counts.knowledge += 1;
                     }
+                    Store::Workflows if f.rel.ends_with("/workflow.json") => {
+                        counts.workflows += 1;
+                    }
                     _ => {}
                 }
                 entries.push(entry);
@@ -468,6 +474,7 @@ fn size_cap(store: Store, rel: &str) -> u64 {
         Store::Settings | Store::Manifest => 16 * 1024 * 1024,
         Store::Skills => 64 * 1024 * 1024,
         Store::Knowledge => crate::knowledge::store::MAX_FILE_BYTES,
+        Store::Workflows => crate::workflows::store::MAX_FILE,
         Store::Chats => observatory_chats::MAX_CHAT_FILE_BYTES,
     }
 }

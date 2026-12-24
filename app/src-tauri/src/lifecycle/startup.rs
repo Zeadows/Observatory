@@ -247,6 +247,11 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
             "Knowledge collections won’t work until it is a folder.",
         ),
         (
+            &paths.workflows,
+            "workflows",
+            "Workflows won’t work until it is a folder.",
+        ),
+        (
             &paths.exports,
             "exports",
             "Exporting chats won’t work until it is a folder.",
@@ -368,6 +373,8 @@ pub struct Services {
     pub settings_state: SettingsState,
     pub side: SideChatState,
     pub data: DataState,
+    /// S17: workflows (Labs). It holds no thread and reads nothing until the page asks.
+    pub workflows: Arc<crate::workflows::service::WorkflowService>,
     /// S8a: the settings store, for the Local AI service built in `main.rs`.
     pub settings: Arc<SettingsStore>,
 }
@@ -415,6 +422,19 @@ impl Services {
             confirmer,
             service.running_turns(),
         );
+        let workflows = Arc::new(crate::workflows::service::WorkflowService::new(
+            paths.workflows.clone(),
+            paths.workflow_reviews.clone(),
+            crate::workflows::run::Env {
+                settings: Arc::clone(&settings),
+                client: client.clone(),
+                game: Arc::clone(&service.game),
+                knowledge: service.knowledge(),
+                chat: Arc::clone(&service),
+                stream: observatory_ollama::StreamConfig::default(),
+            },
+        ));
+        workflows.set_picker(Arc::clone(&picker));
         let safety = Arc::new(
             Safety::new(
                 paths,
@@ -426,6 +446,7 @@ impl Services {
                     audit,
                     trash,
                     knowledge: service.knowledge(),
+                    workflows: workflows.store(),
                 },
                 Arc::clone(&picker),
                 Arc::clone(&chosen),
@@ -461,6 +482,7 @@ impl Services {
             settings_state,
             side,
             data: DataState::new(usage, safety).with_recovery(recovery),
+            workflows,
             settings,
         })
     }

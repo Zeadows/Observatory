@@ -708,6 +708,7 @@ impl UsageService {
                 "checkpoints": measure(&self.paths.checkpoints),
                 "vectors": measure(&self.paths.workspace_embeddings),
                 "knowledge": measure(&self.paths.knowledge),
+                "workflows": measure(&self.paths.workflows),
                 "models": measure(models_dir),
             },
             "models_dir_source": if chosen { "chosen" } else { "default" },

@@ -28,6 +28,9 @@ rfd = { version = "=0.18.0", default-features = false, features = ["common-contr
 # D2 (owner-approved 2026-12-09): SHA-256 for backup manifests, at the version already locked
 # (it was in Cargo.lock through Tauri's build tooling).
 sha2 = "=0.11.3"
+# S17: patterns in the Workflows box "Find a pattern" (MIT OR Apache-2.0), at the version already in
+# Cargo.lock through tauri-utils, so no new package. It never backtracks, so no pattern can hang.
+regex = "=1.13.2"
 # S8b (owner-approved 2026-12-09, Apache-2.0 OR MIT): Tauri's official updater, called from Rust
 # only (the webview gets no `updater:*` permission). Default features off: no `zip` (Windows
 # updates are the NSIS installer itself) and Windows' own TLS (schannel, through native-tls)
