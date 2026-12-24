@@ -8,8 +8,8 @@
    "id": "note",
    "type": "note",
    "x": 0,
-   "y": -190,
-   "w": 300,
+   "y": 0,
+   "w": 240,
    "h": 0,
    "settings": {
     "text": "Press Run and say what to write.\n\nEach step can use its own model."
@@ -19,8 +19,8 @@
    "id": "task",
    "type": "variable",
    "x": 0,
-   "y": 0,
-   "w": 300,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "settings": {
     "name": "What to write"
@@ -29,9 +29,9 @@
   {
    "id": "draft",
    "type": "ask",
-   "x": 360,
+   "x": 280,
    "y": 0,
-   "w": 340,
+   "w": 380,
    "h": 0,
    "title": "Draft",
    "settings": {
@@ -42,9 +42,9 @@
   {
    "id": "critique",
    "type": "ask",
-   "x": 760,
+   "x": 700,
    "y": 0,
-   "w": 340,
+   "w": 380,
    "h": 0,
    "title": "Critique",
    "settings": {
@@ -55,9 +55,9 @@
   {
    "id": "revise",
    "type": "ask",
-   "x": 1160,
-   "y": 0,
-   "w": 340,
+   "x": 0,
+   "y": 560,
+   "w": 380,
    "h": 0,
    "title": "Revise",
    "settings": {
@@ -68,9 +68,9 @@
   {
    "id": "show",
    "type": "show",
-   "x": 1560,
-   "y": 0,
-   "w": 440,
+   "x": 420,
+   "y": 560,
+   "w": 340,
    "h": 0,
    "title": "Final text",
    "settings": {}
@@ -78,9 +78,9 @@
   {
    "id": "points",
    "type": "show",
-   "x": 1160,
-   "y": 500,
-   "w": 340,
+   "x": 800,
+   "y": 560,
+   "w": 280,
    "h": 0,
    "title": "What was weak",
    "settings": {}

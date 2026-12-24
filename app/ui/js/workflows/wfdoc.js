@@ -247,12 +247,13 @@ export function bendsOf(doc, wire) {
 
 /**
  * A copy of some boxes and groups, with the wires between them. `into`: the wires that came into
- * them from other boxes, for "paste with wires".
+ * them from other boxes, for "paste with wires"; `of` is the workflow those boxes are in.
  */
 export function copyPart(doc, boxIds, groupIds = new Set()) {
   const wires = doc.wires.filter((w) => boxIds.has(w.from[0]) && boxIds.has(w.to[0]));
   const used = new Set(wires.flatMap((w) => bendsOf(doc, w).map((p) => p.id)));
   return structuredClone({
+    of: doc.id,
     boxes: doc.boxes.filter((b) => boxIds.has(b.id)),
     wires,
     points: doc.points.filter((p) => used.has(p.id)),
@@ -276,7 +277,8 @@ export function boundsOf({ boxes = [], groups = [] }, title = 30) {
 
 /**
  * `doc` with a copied part added, moved by dx, dy. Everything gets a new id. `keepInto` also
- * wires it to the boxes its originals got their inputs from, where those are still there.
+ * wires it to the boxes its originals got their inputs from, where those are still there. In
+ * another workflow a box with the same id is a different box, so there it never does.
  * Returns { doc, boxes, groups }: the new document and the new ids.
  */
 export function pastePart(doc, part, dx, dy, keepInto = false) {
@@ -299,13 +301,78 @@ export function pastePart(doc, part, dx, dy, keepInto = false) {
     if (points.has(w.point)) next.point = points.get(w.point);
     out.wires.push(next);
   }
-  if (keepInto) {
+  if (keepInto && part.of === doc.id) {
     for (const w of part.into) {
       if (there.has(w.from[0])) out.wires.push({ id: freshId('w', taken.w), from: [...w.from], to: [boxes.get(w.to[0]), w.to[1]] });
     }
   }
   return { doc: out, boxes: [...boxes.values()], groups: groups.map((g) => g.id) };
 }
+
+const PICKED = new Set(['file', 'folder', 'save']);
+
+/**
+ * A copied part for the workflow `id`. A file or folder is chosen for one workflow, so in another
+ * one it has to be chosen again: { part, again }, where `again` are the places in `part.boxes` of
+ * the boxes that lost their choice.
+ */
+export function partFor(catalogue, part, id) {
+  if (part.of === id) return { part, again: [] };
+  const again = [];
+  const boxes = part.boxes.map((b, i) => {
+    const picks = (catalogue.byId.get(b.type)?.settings ?? []).filter((s) => PICKED.has(s.field) && b.settings?.[s.id]);
+    if (!picks.length) return b;
+    again.push(i);
+    const settings = { ...b.settings };
+    for (const s of picks) delete settings[s.id];
+    return { ...b, settings };
+  });
+  return { part: { ...part, boxes }, again };
+}
+
+/** The boxes an edit touched: another setting or another wire, not only another place. */
+export function touchedBoxes(before, after) {
+  const facts = (doc) => {
+    const out = new Map(doc.boxes.map((b) => [b.id, [b.type, b.settings, []]]));
+    for (const w of doc.wires) {
+      out.get(w.from[0])?.[2].push(`${w.from.join('\n')}\n${w.to.join('\n')}`);
+      out.get(w.to[0])?.[2].push(`${w.from.join('\n')}\n${w.to.join('\n')}`);
+    }
+    return new Map([...out].map(([id, fact]) => [id, JSON.stringify([fact[0], fact[1], fact[2].sort()])]));
+  };
+  const now = facts(after);
+  return new Set([...facts(before)].filter(([id, fact]) => now.get(id) !== fact).map(([id]) => id));
+}
+
+/** Below this the words in the boxes are hard to read. */
+export const READABLE_ZOOM = 0.6;
+
+/**
+ * How a workflow that was never looked at opens: { x, y, zoom }, the corner of the view and its
+ * zoom. All of it (`all`) when that is still readable; else as much as is readable around where
+ * one starts (`start`), and no empty room beyond the edges of the workflow. `w`, `h`: the size
+ * of the canvas at 100%.
+ */
+export function firstView(all, start, w, h, edge = 24) {
+  const fit = (b) => Math.min(w / (b.w + 2 * edge), h / (b.h + 2 * edge));
+  const whole = fit(all);
+  if (whole >= READABLE_ZOOM) {
+    const zoom = Math.min(1, whole);
+    return { x: all.x + all.w / 2 - w / zoom / 2, y: all.y + all.h / 2 - h / zoom / 2, zoom };
+  }
+  const zoom = Math.min(1, Math.max(READABLE_ZOOM, fit(start)));
+  const place = (from, size, at, of, room) => {
+    const middle = at + of / 2 - room / 2;
+    return Math.max(from - edge, Math.min(from + size + edge - room, middle));
+  };
+  return { x: place(all.x, all.w, start.x, start.w, w / zoom), y: place(all.y, all.h, start.y, start.h, h / zoom), zoom };
+}
+
+const SAVE_AFTER_MS = 800;
+const SAVE_WITHIN_MS = 5000;
+/** How long a save waits: until nothing changed for a moment, but not longer than a few seconds
+ *  after the first change that is not saved (`since`). */
+export const saveDelay = (since, now) => Math.max(0, Math.min(SAVE_AFTER_MS, since + SAVE_WITHIN_MS - now));
 
 /** Boxes in reading order: by column from the left, and from the top in each. */
 export function readingOrder(boxes) {

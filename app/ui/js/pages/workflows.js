@@ -10,7 +10,7 @@ import { button } from '../settings/ui.js';
 import { confirmDialog, promptDialog, toast, unsavedDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { setLeaveGuard, unsavedChanged } from '../leaveguard.js';
-import { indexCatalogue } from '../workflows/wfdoc.js';
+import { indexCatalogue, saveDelay } from '../workflows/wfdoc.js';
 import { wfCommand, wfKeyOf } from '../workflows/wfkeys.js';
 import { applyRunEvent, isRunning, runFrom, runProgress, tookText } from '../workflows/wfrun.js';
 import { createSources } from '../workflows/wfsources.js';
@@ -20,7 +20,6 @@ import { createHome } from '../workflows/wfhome.js';
 import { reviewDialog, sentDialog, variablesDialog, wfShortcutsDialog, wfTextDialog } from '../workflows/wfdialogs.js';
 
 const LITEGRAPH_SRC = '/vendor/litegraph/litegraph.es.js';
-const SAVE_AFTER_MS = 800;
 const WIDE = 900;
 
 const ICONS = {
@@ -174,7 +173,6 @@ export function startWorkflows(tauri, settings) {
   name.title = 'Rename';
   name.addEventListener('click', rename);
   const saved = el('span', 'wf-saved');
-  saved.setAttribute('role', 'status');
   const again = button('Try again', 'btn btn-small wf-saved-again');
   again.hidden = true;
   again.addEventListener('click', () => save());
@@ -319,6 +317,7 @@ export function startWorkflows(tauri, settings) {
         problemOf: (id) => problems.get(id) ?? null,
         on: {
           changed: contentChanged,
+          chooseAgain,
           looked: () => {
             viewDirty = true;
             later();
@@ -435,18 +434,18 @@ export function startWorkflows(tauri, settings) {
   let saving = null;
   let saveError = '';
   let timer = 0;
+  let waitsSince = null; // the first change the next save is for
 
   function later() {
     clearTimeout(timer);
-    timer = setTimeout(save, SAVE_AFTER_MS);
+    waitsSince ??= Date.now();
+    timer = setTimeout(save, saveDelay(waitsSince, Date.now()));
   }
 
-  function contentChanged() {
+  /** An edit takes the red words off the boxes it touched. The others are still wrong. */
+  function contentChanged(touched) {
     dirty = true;
-    if (problems.size) {
-      problems = new Map();
-      editor.redraw();
-    }
+    if ([...touched].filter((id) => problems.delete(id)).length) editor.redraw();
     showSaved('unsaved');
     unsavedChanged();
     showButtons();
@@ -454,9 +453,20 @@ export function startWorkflows(tauri, settings) {
     later();
   }
 
+  /** Pasted from another workflow: what was chosen there does not count here. */
+  function chooseAgain(ids) {
+    // After the edit itself is told, which is at the end of this event.
+    setTimeout(() => {
+      for (const id of ids) problems.set(id, 'Choose its file or folder again for this workflow.');
+      editor.redraw();
+    });
+    toast(`${ids.length === 1 ? 'A pasted box needs its file or folder' : `${ids.length} pasted boxes need their files or folders`} chosen again. A choice counts only in the workflow it was made for.`, { timeout: 9000 });
+  }
+
   /** Writes the workflow now if anything is not written. Resolves whether all of it is. */
   function save() {
     clearTimeout(timer);
+    waitsSince = null;
     if (saving) return saving.then((ok) => (ok && (dirty || viewDirty) ? save() : ok));
     if (!doc || !(dirty || viewDirty)) return Promise.resolve(true);
     const about = doc;

@@ -9,7 +9,7 @@ import { announce } from '../announce.js';
 import { promptDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import {
-  DEFAULT_VIEW, acceptSetting, boundsOf, contentKey, copyPart, freshId, isDefault, partIsEmpty, pastePart, readingOrder, socketsOf,
+  DEFAULT_VIEW, acceptSetting, boundsOf, contentKey, copyPart, firstView, freshId, isDefault, partFor, partIsEmpty, pastePart, readingOrder, socketsOf, touchedBoxes,
 } from './wfdoc.js';
 import { createUndo } from './wfhistory.js';
 import { boxChoices, boxScore, socketFor } from './wfsearch.js';
@@ -26,6 +26,7 @@ const EDGE = 60;
 // One clipboard for every workflow, in memory: what was copied can be pasted into another one.
 let clipboard = null;
 let pastes = 0;
+let pastedAt = null; // where the pointer was then
 
 export const WF_ICONS = {
   plus: ['M12 5v14M5 12h14'],
@@ -37,7 +38,9 @@ export const WF_ICONS = {
 
 /**
  * `lg` is the vendored library, `host` an empty element that fills its place. `on`:
- *   changed(doc)        something is different and should be saved
+ *   changed(touched)    something is different and should be saved; `touched`: the boxes (a Set of
+ *                       ids) with another setting or wire
+ *   chooseAgain(ids)    boxes pasted from another workflow, without the file or folder they had
  *   looked()            only the view moved
  *   selection()         another selection
  *   command(id)         a command that is the page's: run, stop, save, help, panel, edit, runFrom, sent
@@ -79,6 +82,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       if (typeof run?.shown !== 'string') return null;
       return { text: run.shown, as: run.as ?? 'plain' };
     },
+    textScale: () => textScale,
     shownHint: () => 'The result shows here',
     changed: () => changed(),
     circle: (from, to, socket) => circleIn(graph, from, to, socket),
@@ -159,9 +163,30 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     if (loading || !history || linkConnector.isConnecting || graphCanvas.isDragging) return;
     kit.prune(graph);
     const now = doc();
-    if (!history.push({ doc: now, selected: selectedIds() }, joinKey)) return;
-    on.changed(now);
+    // While a name with a wire is being typed the step stays open: it is one step when that is done.
+    if (!kit.loose(graph).length) {
+      if (!history.push({ doc: now, selected: selectedIds() }, joinKey)) return;
+    } else if (contentKey(now) === contentKey(before)) return;
+    tellChanged(now);
   }
+
+  let before = null; // the document as the page last heard of it
+  function tellChanged(now) {
+    const touched = touchedBoxes(before, now);
+    before = now;
+    on.changed(touched);
+  }
+
+  /** Typing is over wherever it was: sockets that were only kept for it go, with their wires. */
+  function finishTyping() {
+    inline.finish();
+    let lost = 0;
+    for (const node of kit.loose(graph)) lost += node.setSockets(socketsOf(catalogue, node.box) ?? { inputs: [], outputs: [] });
+    if (lost) sayLost(lost);
+    settle();
+  }
+
+  const sayLost = (lost, of = 'the box') => toast(`${lost === 1 ? 'A wire' : `${lost} wires`} came off ${of}: that socket is gone or takes something else. Ctrl+Z brings it back.`);
 
   /** Puts a document on the canvas. The view stays. */
   function show(next, selected) {
@@ -185,8 +210,11 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
 
   function step(state, word) {
     if (!state) return;
+    head.description = state.doc.description;
     show(state.doc, state.selected);
-    on.changed(doc());
+    const now = doc();
+    history.settle({ doc: now, selected: state.selected }); // or the next step would be this one again
+    tellChanged(now);
     announce(word);
   }
 
@@ -197,7 +225,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     else settings[setting.id] = clean;
     if (node.kind?.dynamic.setting === setting.id) {
       const lost = node.setSockets(socketsOf(catalogue, { type: node.box.type, settings }), live);
-      if (lost) toast(`${lost === 1 ? 'A wire' : `${lost} wires`} came off “${node.title}”: that socket is gone or takes something else. Ctrl+Z brings it back.`);
+      if (lost) sayLost(lost, `“${node.title}”`);
     }
     node.layout();
     graphCanvas.setDirty(true, true);
@@ -302,6 +330,18 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     else ds.fitToBounds(area, { zoom: 0.88 });
     ds.max_scale = most;
     graphCanvas.setDirty(true, true);
+  }
+
+  /** The first look at a workflow: all of it if that can be read, else where it begins. */
+  function firstLook() {
+    const size = (n) => ({ x: n.pos[0], y: n.pos[1], w: n.size[0], h: n.size[1] });
+    const all = boundsOf({ boxes: graph._nodes.map(size), groups: graph._groups.map(size) }, TITLE_H);
+    if (!all || !element.clientWidth) return;
+    const order = readingOrder(graph._nodes.map((n) => ({ ...size(n), type: n.box.type })));
+    const start = [...order.filter((b) => b.type === 'note').slice(0, 1), ...order.filter((b) => b.type !== 'note').slice(0, 2)];
+    const to = firstView(all, boundsOf({ boxes: start }, TITLE_H), element.clientWidth / textScale, element.clientHeight / textScale);
+    ds.scale = to.zoom * textScale;
+    ds.offset = [-to.x, -to.y];
   }
 
   const fitAll = (options) => fitTo([...graph._nodes, ...graph._groups], options);
@@ -669,7 +709,11 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     cursor();
   });
   element.addEventListener('litegraph:canvas', (e) => {
-    if (e.detail?.subType === 'group-double-click') rename(e.detail.group);
+    if (e.detail?.subType !== 'group-double-click') return;
+    // Its title is renamed; the rest of a group is canvas like any other.
+    const { canvasX, canvasY, clientX, clientY } = e.detail.originalEvent;
+    if (e.detail.group.isPointInTitlebar(canvasX, canvasY)) rename(e.detail.group);
+    else openAdd({ at: { x: clientX, y: clientY } });
   });
 
   // ---- number fields are dragged --------------------------------------------------------------------------------
@@ -863,7 +907,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
   }
 
   function wrapGroup(group, items = null) {
-    group.recomputeInsideNodes();
+    lookInside(group);
     const nodes = items ?? [...group.children].filter((x) => x instanceof kit.WfNode);
     const b = boundsOf({ boxes: nodes.map((n) => ({ x: n.pos[0], y: n.pos[1], w: n.flags.collapsed ? n._collapsed_width : n.size[0], h: n.flags.collapsed ? 1 : n.size[1] })) }, TITLE_H);
     if (!b) return;
@@ -875,24 +919,41 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
 
   // ---- commands ------------------------------------------------------------------------------------------------------
 
-  function copy() {
-    const ids = new Set(selectedNodes().map((n) => n.id));
-    const groups = new Set(selectedGroups().map((g) => g.wid));
-    // A group that is copied takes its boxes along, as moving it does.
-    for (const g of selectedGroups()) {
-      g.recomputeInsideNodes();
-      for (const x of g.children) if (x instanceof kit.WfNode) ids.add(x.id);
+  /** Finds what lies in a group. The library measures a box only when it draws it, which may be
+   *  after the last move, so they are measured here first. */
+  function lookInside(group) {
+    for (const node of graph._nodes) node.updateArea(graphCanvas.ctx);
+    group.recomputeInsideNodes();
+  }
+
+  /** What is selected with all that lies in its groups, each once. */
+  function wholeSelection() {
+    const all = new Set(graphCanvas.selectedItems);
+    for (const item of all) { // a Set goes on to what is added on the way
+      if (!(item instanceof kit.WfGroup)) continue;
+      lookInside(item);
+      for (const x of item.children) all.add(x);
     }
+    return all;
+  }
+
+  /** A group that is copied takes its boxes along, as moving it does. */
+  function copy(all = [...wholeSelection()]) {
+    const ids = new Set(all.filter((x) => x instanceof kit.WfNode).map((n) => n.id));
+    const groups = new Set(all.filter((x) => x instanceof kit.WfGroup).map((g) => g.wid));
     const part = copyPart(doc(), ids, groups);
     return partIsEmpty(part) ? null : part;
   }
 
-  function paste(part, dx, dy, wired) {
-    if (!room(part.boxes.length)) return;
+  function paste(copied, dx, dy, wired) {
+    if (!room(copied.boxes.length)) return;
+    finishTyping();
+    const { part, again } = partFor(catalogue, copied, head.id);
     const [sx, sy] = snapped([dx, dy]);
     const next = pastePart(doc(), part, sx, sy, wired);
     replace(next.doc, [...next.boxes, ...next.groups]);
     announce(`${part.boxes.length} box${part.boxes.length === 1 ? '' : 'es'} pasted`);
+    if (again.length) on.chooseAgain(again.map((i) => next.boxes[i]));
   }
 
   function pasteAt(wired, at) {
@@ -900,7 +961,10 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     const b = boundsOf(clipboard, TITLE_H);
     const target = at ?? pointer;
     const [x, y] = toGraph(target ?? { x: middle()[0], y: middle()[1] });
-    const shift = target ? 0 : (pastes % 10) * 30;
+    // Again at the same place: a little further, so it does not lie on the one before.
+    if (target && !(pastedAt?.x === target.x && pastedAt.y === target.y)) pastes = 0;
+    pastedAt = target && { x: target.x, y: target.y };
+    const shift = (pastes % 10) * 30;
     pastes += 1;
     paste(clipboard, x - (target ? 0 : b.w / 2) - b.x + shift, y - (target ? 0 : b.h / 2) - b.y + shift, wired);
   }
@@ -913,10 +977,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       ds.offset[1] -= dy * by;
     } else {
       const by = (view.snap ? GRID : 10) * (far ? 5 : 1);
-      for (const item of items) {
-        if (item instanceof kit.WfGroup) item.recomputeInsideNodes();
-        item.move(dx * by, dy * by);
-      }
+      for (const item of wholeSelection()) item.move(dx * by, dy * by, true);
       changed('move');
     }
     graphCanvas.setDirty(true, true);
@@ -934,11 +995,14 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       if (!part) return;
       clipboard = part;
       pastes = 1;
+      pastedAt = null;
       announce(`${part.boxes.length} box${part.boxes.length === 1 ? '' : 'es'} copied`);
     },
     cut() {
+      const all = [...wholeSelection()].filter((x) => x instanceof kit.WfNode || x instanceof kit.WfGroup);
       commands.copy();
-      if (graphCanvas.selectedItems.size) commands.delete();
+      graphCanvas.selectItems(all); // what is in a group was copied with it, so it goes too
+      commands.delete();
     },
     paste: (e, at) => pasteAt(false, at),
     pasteWired: (e, at) => pasteAt(true, at),
@@ -995,13 +1059,11 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       on.looked();
     },
     undo() {
-      inline.finish();
-      settle();
+      finishTyping();
       step(history.undo(), 'Undone');
     },
     redo() {
-      inline.finish();
-      settle();
+      finishTyping();
       step(history.redo(), 'Redone');
     },
   };
@@ -1030,9 +1092,10 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
     ds.scale = view.zoom * textScale;
     ds.offset = [-view.x, -view.y];
     const lost = show(next, []);
-    history = createUndo({ doc: doc(), selected: [] }, { key: contentKey });
+    before = doc();
+    history = createUndo({ doc: before, selected: [] }, { key: contentKey });
     // Never looked at: all of it at once.
-    if (view.x === 0 && view.y === 0 && view.zoom === 1) fitAll({ animate: false });
+    if (view.x === 0 && view.y === 0 && view.zoom === 1) firstLook();
     if (lost) toast(`${lost === 1 ? 'A wire' : `${lost} wires`} of this workflow had nowhere to go and ${lost === 1 ? 'was' : 'were'} left out.`);
   }
 
@@ -1073,10 +1136,7 @@ export function createEditor({ lg, host, catalogue, sources, runOf, problemOf, o
       changed('description');
     },
     setHead: (more) => { head = { ...head, ...more }; },
-    finish: () => {
-      inline.finish();
-      settle();
-    },
+    finish: finishTyping,
     /** The document as it is now, the view included. */
     doc() {
       readView();

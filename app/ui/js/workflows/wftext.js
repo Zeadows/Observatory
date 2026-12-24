@@ -54,6 +54,16 @@ export function clipLine(text, width, measure) {
   return `${part.slice(0, fitCount(part, room, measure)).trimEnd()}…`;
 }
 
+/**
+ * The end of a text that is still being written: at least `least` characters. It starts at a line
+ * or at a fixed place that moves on rarely, so its lines don't break anew with every word.
+ */
+export function steadyTail(text, least) {
+  const at = text.length - least;
+  if (at <= 0) return text;
+  return text.slice(Math.max(text.lastIndexOf('\n', at - 1) + 1, Math.floor(at / 1000) * 1000));
+}
+
 const plainWords = (s) => s
   .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/(\*\*|__)(?=\S)(.*?\S)\1/g, '$2')

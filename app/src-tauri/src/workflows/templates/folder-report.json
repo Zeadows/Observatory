@@ -8,8 +8,8 @@
    "id": "note",
    "type": "note",
    "x": 0,
-   "y": -190,
-   "w": 300,
+   "y": 0,
+   "w": 240,
    "h": 0,
    "settings": {
     "text": "Choose a folder in the first box, then press Run.\n\nThe loop takes up to 20 files. Change that in the Folder and Loop boxes."
@@ -19,8 +19,8 @@
    "id": "folder",
    "type": "folder",
    "x": 0,
-   "y": 0,
-   "w": 300,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "settings": {
     "endings": ".md .txt",
@@ -30,8 +30,8 @@
   {
    "id": "each",
    "type": "loop",
-   "x": 360,
-   "y": 0,
+   "x": 280,
+   "y": 230,
    "w": 240,
    "h": 0,
    "title": "For each file",
@@ -43,8 +43,8 @@
   {
    "id": "text",
    "type": "json-get",
-   "x": 660,
-   "y": 0,
+   "x": 560,
+   "y": 40,
    "w": 240,
    "h": 0,
    "title": "Its text",
@@ -55,9 +55,9 @@
   {
    "id": "sum",
    "type": "summarise",
-   "x": 960,
-   "y": 0,
-   "w": 280,
+   "x": 840,
+   "y": 40,
+   "w": 240,
    "h": 0,
    "settings": {
     "length": "short"
@@ -66,9 +66,9 @@
   {
    "id": "part",
    "type": "template",
-   "x": 1300,
-   "y": 0,
-   "w": 280,
+   "x": 560,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "title": "One part",
    "settings": {
@@ -78,8 +78,8 @@
   {
    "id": "join",
    "type": "join",
-   "x": 660,
-   "y": 420,
+   "x": 0,
+   "y": 560,
    "w": 240,
    "h": 0,
    "title": "All parts",
@@ -90,9 +90,9 @@
   {
    "id": "report",
    "type": "ask",
-   "x": 960,
-   "y": 420,
-   "w": 340,
+   "x": 280,
+   "y": 560,
+   "w": 240,
    "h": 0,
    "title": "Write the report",
    "settings": {
@@ -103,9 +103,9 @@
   {
    "id": "show",
    "type": "show",
-   "x": 1360,
-   "y": 420,
-   "w": 420,
+   "x": 560,
+   "y": 560,
+   "w": 520,
    "h": 0,
    "title": "Report",
    "settings": {}
@@ -217,10 +217,10 @@
    "id": "g1",
    "title": "For each file",
    "color": "blue",
-   "x": 640,
-   "y": -84,
-   "w": 960,
-   "h": 434
+   "x": 540,
+   "y": -44,
+   "w": 560,
+   "h": 510
   }
  ]
 }

@@ -8,8 +8,8 @@
    "id": "note",
    "type": "note",
    "x": 0,
-   "y": -190,
-   "w": 300,
+   "y": 0,
+   "w": 240,
    "h": 0,
    "settings": {
     "text": "Choose a folder, and write your own kinds in “Sort into kinds”, one on each line.\n\nThis makes a list. It never moves or changes a file."
@@ -19,8 +19,8 @@
    "id": "folder",
    "type": "folder",
    "x": 0,
-   "y": 0,
-   "w": 300,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "settings": {
     "most": 20
@@ -29,8 +29,8 @@
   {
    "id": "each",
    "type": "loop",
-   "x": 360,
-   "y": 0,
+   "x": 280,
+   "y": 230,
    "w": 240,
    "h": 0,
    "title": "For each file",
@@ -42,8 +42,8 @@
   {
    "id": "text",
    "type": "json-get",
-   "x": 660,
-   "y": 0,
+   "x": 560,
+   "y": 40,
    "w": 240,
    "h": 0,
    "title": "Its text",
@@ -54,9 +54,9 @@
   {
    "id": "kind",
    "type": "classify",
-   "x": 960,
-   "y": 0,
-   "w": 300,
+   "x": 840,
+   "y": 40,
+   "w": 240,
    "h": 0,
    "settings": {
     "kinds": "Work\nHome\nMoney\nIdeas"
@@ -65,9 +65,9 @@
   {
    "id": "row",
    "type": "template",
-   "x": 1320,
-   "y": 0,
-   "w": 300,
+   "x": 560,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "title": "One row",
    "settings": {
@@ -77,8 +77,8 @@
   {
    "id": "join",
    "type": "join",
-   "x": 660,
-   "y": 460,
+   "x": 0,
+   "y": 560,
    "w": 240,
    "h": 0,
    "title": "All rows",
@@ -87,9 +87,9 @@
   {
    "id": "table",
    "type": "template",
-   "x": 960,
-   "y": 460,
-   "w": 300,
+   "x": 280,
+   "y": 560,
+   "w": 240,
    "h": 0,
    "title": "Table",
    "settings": {
@@ -99,9 +99,9 @@
   {
    "id": "show",
    "type": "show",
-   "x": 1320,
-   "y": 460,
-   "w": 420,
+   "x": 560,
+   "y": 560,
+   "w": 520,
    "h": 0,
    "title": "Sorted files",
    "settings": {}
@@ -213,10 +213,10 @@
    "id": "g1",
    "title": "For each file",
    "color": "green",
-   "x": 640,
-   "y": -84,
-   "w": 1000,
-   "h": 474
+   "x": 540,
+   "y": -44,
+   "w": 560,
+   "h": 510
   }
  ]
 }

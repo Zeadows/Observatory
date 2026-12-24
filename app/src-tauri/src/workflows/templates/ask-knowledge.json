@@ -8,8 +8,8 @@
    "id": "note",
    "type": "note",
    "x": 0,
-   "y": -190,
-   "w": 300,
+   "y": 0,
+   "w": 240,
    "h": 0,
    "settings": {
     "text": "Choose a collection in “Search knowledge”. Make one in Library › Knowledge first if you have none."
@@ -19,8 +19,8 @@
    "id": "question",
    "type": "variable",
    "x": 0,
-   "y": 0,
-   "w": 300,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "settings": {
     "name": "Question"
@@ -29,18 +29,18 @@
   {
    "id": "search",
    "type": "knowledge",
-   "x": 360,
-   "y": 0,
-   "w": 300,
+   "x": 280,
+   "y": 230,
+   "w": 240,
    "h": 0,
    "settings": {}
   },
   {
    "id": "answer",
    "type": "ask",
-   "x": 720,
+   "x": 560,
    "y": 0,
-   "w": 360,
+   "w": 520,
    "h": 0,
    "title": "Answer",
    "settings": {
@@ -51,8 +51,8 @@
   {
    "id": "list",
    "type": "join",
-   "x": 720,
-   "y": 440,
+   "x": 0,
+   "y": 560,
    "w": 240,
    "h": 0,
    "title": "Sources",
@@ -63,9 +63,9 @@
   {
    "id": "page",
    "type": "template",
-   "x": 1140,
-   "y": 0,
-   "w": 300,
+   "x": 280,
+   "y": 560,
+   "w": 240,
    "h": 0,
    "title": "Put together",
    "settings": {
@@ -75,9 +75,9 @@
   {
    "id": "show",
    "type": "show",
-   "x": 1500,
-   "y": 0,
-   "w": 420,
+   "x": 560,
+   "y": 560,
+   "w": 520,
    "h": 0,
    "title": "Answer",
    "settings": {}

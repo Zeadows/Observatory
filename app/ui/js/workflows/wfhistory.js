@@ -10,6 +10,7 @@ const JOIN_MS = 1500;
  * A history that starts at `state` ({ doc, selected }). `key(doc)` tells a change from none.
  *   push(state, joinKey)  a new step; the same joinKey soon after the last one joins it
  *   undo() / redo()       the state to go to, or null
+ *   settle(state)         the step I am at is really this: what came out of loading it
  */
 export function createUndo(state, { key, now = () => Date.now() } = {}) {
   const pack = (s) => ({ key: key(s.doc), text: JSON.stringify(s.doc), selected: s.selected ?? [] });
@@ -42,6 +43,10 @@ export function createUndo(state, { key, now = () => Date.now() } = {}) {
       joinedAt = now();
       trim();
       return true;
+    },
+    settle(state) {
+      const entry = pack(state);
+      if (entry.key !== steps[at].key) steps[at] = entry;
     },
     undo() {
       if (at === 0) return null;

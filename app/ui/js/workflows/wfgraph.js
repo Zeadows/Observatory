@@ -12,7 +12,7 @@
 import { DEFAULT_VIEW, WF_FORMAT, WF_VERSION, followSockets, kindFits, makesCircle, socketsOf } from './wfdoc.js';
 import { wfCommand } from './wfkeys.js';
 import { stateLine } from './wfrun.js';
-import { clipLine, wrapLines } from './wftext.js';
+import { clipLine, steadyTail, wrapLines } from './wftext.js';
 import { fadeColour, mixColour } from './wftheme.js';
 import { WfField } from './wffield.js';
 
@@ -22,6 +22,7 @@ const RADIUS = 9;
 export const GRID = 20;
 const LEAST_W = 180;
 const STREAM_LINES = 4;
+const MOST_ZOOM = 0.2; // of one turn of the wheel, as a power of e: about a fifth
 
 // The library asks "do these types fit" without saying which side is which, so an input's type
 // says that it is one.
@@ -102,13 +103,14 @@ export function createGraphKit(lg, env) {
             else this.disconnectOutput(i);
           }
         }
+        // Kept only while I type: its name is gone from the box, so no document has its wire.
         const made = wanted.map((s) => {
           const slot = held.get(s.id) ?? (input ? this.addInput(s.id, IN + s.kind) : this.addOutput(s.id, s.kind));
           held.delete(s.id);
-          Object.assign(slot, { name: s.id, label: s.label, type: input ? IN + s.kind : s.kind, need: s.required === true });
+          Object.assign(slot, { name: s.id, label: s.label, type: input ? IN + s.kind : s.kind, need: s.required === true, stale: false });
           return slot;
         });
-        made.push(...held.values());
+        for (const slot of held.values()) made.push(Object.assign(slot, { stale: true }));
         list.length = 0;
         list.push(...made);
         list.forEach((slot, i) => {
@@ -196,8 +198,9 @@ export function createGraphKit(lg, env) {
       });
     }
 
+    /** The field there. Folded or from afar none is drawn, so there is none to press. */
     fieldAt(pos) {
-      if (this.flags.collapsed) return null;
+      if (this.flags.collapsed || env.canvas?.low_quality) return null;
       return this.widgets.find((f) => {
         const r = f.rect();
         return pos[0] >= r.x && pos[0] <= r.x + r.w && pos[1] >= r.y && pos[1] <= r.y + r.h;
@@ -417,7 +420,7 @@ export function createGraphKit(lg, env) {
       let y = this.pos[1] + (this.flags.collapsed ? 0 : this.size[1]) + 5;
       if (run?.state === 'running' && run.text) {
         const font = `12px ${P.font}`;
-        const all = wrapLines(run.text.slice(-600), w - 16, env.measure(font)).lines.filter((l, i, a) => l || i < a.length - 1);
+        const all = wrapLines(steadyTail(run.text, 600), w - 16, env.measure(font)).lines.filter((l, i, a) => l || i < a.length - 1);
         const lines = all.slice(-STREAM_LINES);
         const h = lines.length * 16 + 12;
         ctx.beginPath();
@@ -625,7 +628,9 @@ export function createGraphKit(lg, env) {
         this.ds.offset[0] -= ((e.deltaY || e.deltaX) * unit) / this.ds.scale;
       } else {
         const by = Math.max(-300, Math.min(300, e.deltaY * unit));
-        this.ds.changeScale(this.ds.scale * Math.exp(-by * (e.ctrlKey ? 0.008 : 0.0013)), [e.clientX, e.clientY], false);
+        // A pinch sends many small steps with Ctrl; a wheel's notch with Ctrl is one large one.
+        const step = Math.max(-MOST_ZOOM, Math.min(MOST_ZOOM, by * (e.ctrlKey ? 0.008 : 0.0013)));
+        this.ds.changeScale(this.ds.scale * Math.exp(-step), [e.clientX, e.clientY], false);
       }
       this.setDirty(true, true);
     }
@@ -680,6 +685,7 @@ export function createGraphKit(lg, env) {
     paintForeground(ctx) {
       if (!this.ready) return;
       for (const node of this.visible_nodes) node.paintUnder(ctx, this);
+      if (!this.graph._nodes.length) this.paintHint(ctx);
       const [from] = this.linkConnector.renderLinks;
       const spot = this.linkConnector.state.snapLinksPos ?? this._highlight_pos;
       if (from && spot) { // where the wire would go, in the wire's own colour
@@ -701,6 +707,20 @@ export function createGraphKit(lg, env) {
         ctx.strokeStyle = P.accent;
         ctx.strokeRect(x, y, w, h);
       }
+    }
+
+    /** On an empty canvas: what to do, in the middle and as large at every zoom. */
+    paintHint(ctx) {
+      const dpr = window.devicePixelRatio || 1;
+      const { width, height } = this.canvas;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = `${15 * env.textScale()}px ${env.palette.font}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = env.palette.muted;
+      const { lines } = wrapLines(EMPTY_HINT, width / dpr - 48, env.measure(ctx.font), 4);
+      lines.forEach((line, i) => ctx.fillText(line, width / dpr / 2, height / dpr / 2 + i * 22 * env.textScale()));
+      ctx.restore();
     }
 
     renderLink(ctx, a, b, link, skipBorder, flow, colour, startDir, endDir, more) {
@@ -797,6 +817,20 @@ export function createGraphKit(lg, env) {
     return lost;
   }
 
+  /** A wire that only stays while I type: its socket's name is gone, or takes something else now. */
+  const isLoose = (out, into) => Boolean(out.stale || into.stale) || !LiteGraph.isValidConnection(out.type, into.type);
+
+  /** The boxes with such wires. */
+  function loose(graph) {
+    const found = new Set();
+    for (const link of graph._links.values()) {
+      const ends = [graph.getNodeById(link.origin_id), graph.getNodeById(link.target_id)];
+      const [out, into] = [ends[0]?.outputs[link.origin_slot], ends[1]?.inputs[link.target_slot]];
+      if (out && into && isLoose(out, into)) for (const n of ends) found.add(n);
+    }
+    return [...found];
+  }
+
   /** The document of what is on the canvas. `head`: its id, name and dates. */
   function toDoc(graph, head, view = DEFAULT_VIEW) {
     const boxes = graph._nodes.map((n) => {
@@ -813,14 +847,18 @@ export function createGraphKit(lg, env) {
       const to = graph.getNodeById(link.target_id);
       const out = from?.outputs[link.origin_slot];
       const into = to?.inputs[link.target_slot];
-      if (!out || !into) continue;
+      if (!out || !into || isLoose(out, into)) continue;
       const wire = { id: '', from: [from.id, out.name], to: [to.id, into.name] };
       if (graph.reroutes.has(link.parentId)) wire.point = `p${link.parentId}`;
       wires.push(wire);
     }
     wires.sort((a, b) => (`${a.to[0]}\n${a.to[1]}` < `${b.to[0]}\n${b.to[1]}` ? -1 : 1));
     wires.forEach((w, i) => { w.id = `w${i + 1}`; });
-    const points = [...graph.reroutes.values()].map((r) => {
+    const bends = new Set();
+    for (const w of wires) {
+      for (let r = graph.reroutes.get(Number(w.point?.slice(1))); r && !bends.has(r); r = graph.reroutes.get(r.parentId)) bends.add(r);
+    }
+    const points = [...bends].map((r) => {
       const p = { id: `p${r.id}`, x: Math.round(r.pos[0]), y: Math.round(r.pos[1]) };
       if (r.parentId !== undefined) p.parent = `p${r.parentId}`;
       return p;
@@ -839,9 +877,10 @@ export function createGraphKit(lg, env) {
     }
   }
 
-  return { WfNode, WfGroup, WfCanvas, load, toDoc, prune, LiteGraph };
+  return { WfNode, WfGroup, WfCanvas, load, toDoc, loose, prune, LiteGraph };
 }
 
+const EMPTY_HINT = 'Double-click to add a box, or pick a starter.';
 const STATE_COLOUR = { running: 'info', asking: 'warn', done: 'ok', failed: 'bad' };
 const STATE_MARK = { running: '●', asking: '?', done: '✓', failed: '!', reused: '=', skipped: '–', stopped: '■' };
 
