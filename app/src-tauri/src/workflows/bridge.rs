@@ -3,7 +3,7 @@
 
 use super::service::{Start, WorkflowService};
 use super::store::PickKind;
-use super::{catalogue, model};
+use super::catalogue;
 use crate::bridge_util::off_main;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -23,12 +23,7 @@ fn service(state: &S<'_>) -> Arc<WorkflowService> {
 /// Every kind of box, and the document's limits.
 #[tauri::command]
 pub fn workflow_catalogue() -> Value {
-    let mut all = catalogue::to_json();
-    all["limits"] = serde_json::json!({
-        "boxes": model::MAX_BOXES, "wires": model::MAX_WIRES, "groups": model::MAX_GROUPS,
-        "text": model::MAX_TEXT, "name": model::MAX_NAME,
-    });
-    all
+    catalogue::to_json()
 }
 
 #[tauri::command]

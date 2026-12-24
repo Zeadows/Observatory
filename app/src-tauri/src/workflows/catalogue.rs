@@ -4,7 +4,7 @@
 //! Adding a box is an entry here and a function in `boxes/`. Sockets are known by id, so a new
 //! one moves no wire in a saved workflow.
 
-use super::model::Node;
+use super::model::{self, Node};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -939,9 +939,12 @@ pub fn find(id: &str) -> Option<&'static BoxType> {
     BOXES.iter().find(|b| b.id == id)
 }
 
-/// The whole catalogue, for the page.
+/// The whole catalogue and a document's limits, for the page.
 pub fn to_json() -> Value {
-    json!({ "categories": CATEGORIES, "boxes": BOXES })
+    json!({ "categories": CATEGORIES, "boxes": BOXES, "limits": {
+        "boxes": model::MAX_BOXES, "wires": model::MAX_WIRES, "groups": model::MAX_GROUPS,
+        "text": model::MAX_TEXT, "name": model::MAX_NAME,
+    } })
 }
 
 // ---- settings ----------------------------------------------------------------------------
@@ -1199,7 +1202,7 @@ fn socket(id: String, label: &str, kind: Kind, required: bool) -> Socket {
 }
 
 /// `None` for a box type that is not known here. The page has the same rule in
-/// `app/ui/js/workflows/doc.js`; `app/ui/tests/fixtures/workflow-sockets.json` tests both.
+/// `app/ui/js/workflows/wfdoc.js`; `app/ui/tests/fixtures/workflow-sockets.json` tests both.
 pub fn sockets(node: &Node) -> Option<Sockets> {
     let kind = find(&node.kind)?;
     let settings = Settings::of(node);

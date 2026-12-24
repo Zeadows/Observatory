@@ -108,6 +108,21 @@ fn sockets_match_the_page() {
     }
 }
 
+/// The page's tests and its preview work with this copy of the catalogue. After changing a box,
+/// run this test with `WRITE_FIXTURES=1` to write it again.
+#[test]
+fn the_pages_copy_of_the_catalogue_is_right() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ui/tests/fixtures/workflow-catalogue.json");
+    let now = catalogue::to_json();
+    if std::env::var_os("WRITE_FIXTURES").is_some() {
+        let text = serde_json::to_string_pretty(&now).unwrap() + "\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(kept, now);
+}
+
 #[test]
 fn slots_are_only_proper_names() {
     let names = |t: &str| -> Vec<String> {

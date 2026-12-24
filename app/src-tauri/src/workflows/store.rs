@@ -333,10 +333,15 @@ impl WorkflowStore {
     /// store's, so a late save can't undo a rename.
     pub fn save(&self, mut w: Workflow) -> Result<Workflow, String> {
         let _io = self.lock();
-        let before = self.open(&w.id)?;
-        w.name = before.name;
-        w.created_at = before.created_at;
-        w.updated_at = now_iso();
+        let mut before = self.open(&w.id)?;
+        w.name.clone_from(&before.name);
+        w.created_at.clone_from(&before.created_at);
+        w.updated_at.clone_from(&before.updated_at);
+        before.view = w.view.clone();
+        // Looking around is not a change, so the list keeps its order.
+        if w != before {
+            w.updated_at = now_iso();
+        }
         self.write(&w)?;
         Ok(w)
     }

@@ -48,6 +48,21 @@ fn a_workflow_is_saved_renamed_copied_and_deleted() {
 }
 
 #[test]
+fn looking_around_is_kept_but_is_not_a_change() {
+    let case = case();
+    let id = case.add(&[text("a", "x")], &[]);
+    let mut w = case.svc.get(&id).unwrap()["workflow"].clone();
+    w["view"] = json!({ "x": 40.0, "y": -12.0, "zoom": 0.5, "snap": true, "minimap": false });
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let saved = case.svc.save(w.clone()).unwrap();
+    assert_eq!(saved["updatedAt"], w["updatedAt"]);
+    assert_eq!(case.svc.get(&id).unwrap()["workflow"]["view"], w["view"]);
+    w["boxes"][0]["x"] = json!(500.0);
+    let saved = case.svc.save(w.clone()).unwrap();
+    assert_ne!(saved["updatedAt"], w["updatedAt"]);
+}
+
+#[test]
 fn a_damaged_file_is_kept_aside_and_a_newer_one_is_left_alone() {
     let case = case();
     let broken = case.add(&[text("a", "x")], &[]);
