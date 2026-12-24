@@ -16,7 +16,7 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
-- **Stage 7 is built on branch `t3/compatible-server-connection`, not merged:** a connection to a
+- **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
   server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
   the full list of what works and doesn't:
   `docs/architecture/2026-12-24-compatible-server-connection.md`.
