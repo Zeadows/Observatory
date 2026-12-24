@@ -158,6 +158,31 @@ impl JsonObject {
     }
 }
 
+/// The deepest nesting read. Low enough that reading can't run out of stack.
+const MAX_DEPTH: usize = 256;
+
+/// How deep the brackets in `text` go, those inside strings left out.
+fn depth(text: &str) -> usize {
+    let (mut now, mut most) = (0usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for b in text.bytes() {
+        if in_string {
+            (in_string, escaped) = (escaped || b != b'"', !escaped && b == b'\\');
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                now += 1;
+                most = most.max(now);
+            }
+            b']' | b'}' => now = now.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
+}
+
 /// JavaScript's "array index" keys: canonical decimal integers from 0 to 2^32 - 2.
 fn array_index(key: &str) -> Option<u32> {
     let canonical = !key.is_empty()
@@ -172,9 +197,17 @@ fn array_index(key: &str) -> Option<u32> {
 }
 
 impl JsonValue {
-    /// Parses JSON text. Fails on anything `JSON.parse` would also refuse.
+    /// Parses JSON text. Fails on anything `JSON.parse` would also refuse, and on more than
+    /// [`MAX_DEPTH`] levels. serde_json stops at 127, but earlier versions saved a model's
+    /// deeper tool arguments, and those chats must open.
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        let mut reader = serde_json::Deserializer::from_str(text);
+        if depth(text) <= MAX_DEPTH {
+            reader.disable_recursion_limit();
+        }
+        let value = Self::deserialize(&mut reader)?;
+        reader.end()?;
+        Ok(value)
     }
 
     /// The text `JSON.stringify(value, null, 2)` would produce (no trailing newline).

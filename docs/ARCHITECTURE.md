@@ -108,6 +108,8 @@ names beside `settings.json`.
 | `checkpoints/` | Undo records: a copy of each file before the model changed it (H2); at most 256 MB or 300 replies, not in backups |
 | `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
 | `sandbox/` | Linux: temporary files (`t/`, one folder per command) and caches (`c/`) of the commands the model runs; the only folder here they may write in. Not in backups |
+| `plugins.key` | the random key that seals confirmed plug-ins (D20), so a copied or edited `settings.json` enables nothing; not in backups, exports or diagnostics |
+| `plugins/<id>/` | each plug-in's own working and temporary folder (D20), deleted when it is removed; not in backups |
 | `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
 | `compatible-server-approval.json` | the same for my own server when it is on another computer |
 | `downloads/` | the one-click Ollama installer while it runs (S8b) |
@@ -162,8 +164,15 @@ call, in Rust, right before it runs:
   ([`remote_ollama.rs`](../app/src-tauri/src/remote_ollama.rs))
 
 [`engine.rs`](../app/src-tauri/src/permissions/engine.rs) documents the evaluation order.
-Web search and MCP are designed, not built:
-[D18](architecture/2026-12-09-d18-search-design.md), [D20](architecture/2026-12-09-d20-mcp-design.md).
+Web search is designed, not built: [D18](architecture/2026-12-09-d18-search-design.md).
+
+Plug-ins (local MCP servers) are in `app/src-tauri/src/mcp/`:
+[D20](architecture/2026-12-09-d20-mcp-design.md). Only `mcp/launch.rs` starts one, after checking
+its files' hashes, and the permission engine decides each call. A plug-in is not confined: it
+runs with my access. After a plug-in's result, every later command and change in the reply asks; in
+Bypass they ask as soon as a plug-in's tools are offered. A stored confirmation counts only with a
+seal made with this PC's `plugins.key`. On Linux a checked file isn't locked, so it could be
+swapped before the start.
 
 ## The provider layer
 

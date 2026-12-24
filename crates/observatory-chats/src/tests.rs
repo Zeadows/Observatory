@@ -640,6 +640,31 @@ fn object_keys_keep_javascript_order() {
     );
 }
 
+/// Earlier versions saved a model's deeply nested tool arguments; those chats open and are
+/// listed. Far deeper text is refused, not a crash.
+#[test]
+fn a_chat_with_very_deep_arguments_opens_again() {
+    let tmp = TempDir::new("deep");
+    let store = ChatStore::open(tmp.path()).unwrap();
+    let id = "dddddddddddddddddddddddd";
+    let with = |levels: usize| {
+        let deep = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        chat_text(id, "2026-01-01T00:00:00.000Z", "Deep").replace(
+            "\"messages\": []",
+            &format!("\"x\": \"[\\\"{{\", \"deep\": {deep}, \"messages\": []"),
+        )
+    };
+    put(store.dir(), id, &with(200));
+    assert_eq!(store.list().unwrap().len(), 1);
+    let chat = store.get(id).unwrap().unwrap();
+    // It is written and read back the same.
+    assert_eq!(Chat::parse(&chat.to_json_string()).unwrap(), chat);
+    for levels in [256, 100_000] {
+        put(store.dir(), id, &with(levels));
+        assert!(matches!(store.get(id), Err(ChatError::Damaged { .. })));
+    }
+}
+
 #[test]
 fn search_finds_text_that_only_a_version_not_shown_has() {
     let tmp = TempDir::new("search-versions");

@@ -58,6 +58,12 @@ pub trait FolderPicker: Send + Sync {
         None
     }
 
+    /// D20: asks for a plug-in's program (`exe_only`: Windows programs) or its script (any
+    /// file). The caller checks the file (`mcp::launch::check_file`).
+    fn pick_program(&self, title: &str, _exe_only: bool) -> Option<PathBuf> {
+        self.pick_file(title, &[], None)
+    }
+
     /// S16: asks for one or more files of any kind. Empty when cancelled.
     fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
         Vec::new()
@@ -102,6 +108,19 @@ impl<R: tauri::Runtime> FolderPicker for NativePicker<R> {
             .add_filter("Observatory files", extensions);
         if let Some(dir) = start.filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
+        }
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_pick_file()?.into_path().ok()
+    }
+
+    fn pick_program(&self, title: &str, exe_only: bool) -> Option<PathBuf> {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = self.app.dialog().file().set_title(title);
+        if exe_only {
+            dialog = dialog.add_filter("Programs", &["exe"]);
         }
         if let Some(window) = self.app.get_webview_window("main") {
             dialog = dialog.set_parent(&window);

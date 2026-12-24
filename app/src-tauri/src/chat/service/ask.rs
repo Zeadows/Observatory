@@ -46,14 +46,18 @@ fn scope_json(scope: &AskScope) -> Value {
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.folders.len() == 1,
-        "canChat": scope.remote_origin.is_none() && !change && !command,
+        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none() && scope.folders.len() == 1,
+        "canChat": scope.remote_origin.is_none() && !change && !command && scope.plugin.is_none(),
         // H2: "Allow changes for this reply" only under "Ask once per task".
         "canTrustProject": command && scope.rule == "trustProject",
         "canTask": change && scope.rule == "askOnce",
-        "kind": if change { "change" } else if command { "command" } else { "lookup" },
+        "kind": if scope.plugin.is_some() { "plugin" } else if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
         "remoteOrigin": scope.remote_origin,
+        // D20: which plug-in would run it, and the plug-in whose result came before this step.
+        "plugin": scope.plugin,
+        "outside": scope.outside.as_ref().map(|o| &o.name),
+        "outsideHow": scope.outside.as_ref().map(|o| o.how.id()),
         "changedSince": scope.changed_since.map(crate::permissions::mode::RemoteChange::id),
     })
 }
@@ -138,6 +142,10 @@ pub struct AskScope {
     /// Review step 4: another computer changed this project since you trusted it or saved an
     /// approval for it (the card says which, what a run can reach and what Undo cannot reverse).
     pub changed_since: Option<crate::permissions::mode::RemoteChange>,
+    /// D20: the plug-in's tool this card is about (server, program, tool, kind).
+    pub plugin: Option<Value>,
+    /// D20: the plug-in whose result this reply has already read, when that is why it asks.
+    pub outside: Option<crate::permissions::engine::Outside>,
 }
 
 /// One lookup waiting for an answer.
@@ -312,6 +320,12 @@ impl ChatService {
         // H2: a change is allowed once (or for this reply), never for the chat or always.
         let change = scope.capability == "write";
         match answer {
+            // D20: a plug-in call is allowed once. Not asking is a setting, confirmed natively.
+            Answer::Chat | Answer::Always | Answer::Task | Answer::TrustProject
+                if scope.plugin.is_some() =>
+            {
+                return Err("Choose Allow once or Deny for this request.".to_owned());
+            }
             Answer::Chat | Answer::Always
                 if change || scope.capability == "execute" || scope.remote_origin.is_some() =>
             {

@@ -9,6 +9,8 @@
 //! - `load_skill` is not a file tool: it returns the text of one turned-on skill by name, and is
 //!   allowed in either mode only when the reply was built with skills on. A skill can never add
 //!   a tool to this list.
+//! - D20: a plug-in's tools are offered only in a chat where you switched the plug-in on, and
+//!   only the ones chosen when the reply started.
 //!
 //! [`assert_tools_allowed`] checks the offered tools and conversation before a request goes to Ollama.
 

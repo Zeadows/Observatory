@@ -7,6 +7,8 @@
 //! 1. every running chat reply is stopped as Stop does, and its partial text is saved with
 //!    `stopped: true` (bounded wait, [`REPLY_SAVE_WAIT`]);
 //!    S6a: the chat index is then saved, so the next start lists chats without reading them;
+//!    D20: then every plug-in is stopped: its input is closed, it gets two seconds, and its
+//!    whole process tree is ended (its Job Object is the backstop for a crash);
 //! 2. the side chat is stopped (it is never saved, by design);
 //! 3. the telemetry sampler is stopped and joined, and nvidia-smi is ended and its reader
 //!    joined (the kill-on-close Job Object in `observatory-core/src/child.rs` stays as the
@@ -36,6 +38,7 @@ pub fn stop_replies(chat: &ChatService, wait: Duration) -> (usize, usize) {
 pub struct Report {
     pub replies_stopped: usize,
     pub replies_unsaved: usize,
+    pub plugins_stopped: usize,
     pub side_chat_stopped: bool,
     pub telemetry_stopped: bool,
 }
@@ -43,7 +46,7 @@ pub struct Report {
 impl Report {
     pub fn log_line(&self, took: Duration) -> String {
         format!(
-            "shutdown: stopped {} {} ({} not saved in time), side chat {}, telemetry {}, took {} ms",
+            "shutdown: stopped {} {} ({} not saved in time), {} plug-ins, side chat {}, telemetry {}, took {} ms",
             self.replies_stopped,
             if self.replies_stopped == 1 {
                 "reply"
@@ -51,6 +54,7 @@ impl Report {
                 "replies"
             },
             self.replies_unsaved,
+            self.plugins_stopped,
             if self.side_chat_stopped {
                 "stopped"
             } else {
@@ -81,6 +85,7 @@ pub fn run(
         report.replies_unsaved = unsaved;
         // S6a: a cache only; a failure costs the next start some time, never data.
         chat.flush_index();
+        report.plugins_stopped = chat.plugins.stop_all();
     }
     if let Some(side) = side {
         report.side_chat_stopped = side.stop();
@@ -186,6 +191,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
+    /// D20: the plug-in and the process it started are gone when exit has finished.
+    #[test]
+    fn exit_ends_a_running_plugin_and_its_child() {
+        use crate::mcp::{config, manager::Target, tests as plugin};
+        use observatory_ollama::CancelToken;
+        let fake = stalling_ollama();
+        let dir = TempDir::in_workspace();
+        let svc = service(&fake, &dir);
+        let entry = plugin::fake_entry("fake", &plugin::fake_program(&dir.0), &[]);
+        svc.settings_store()
+            .update(|s| config::store(s, svc.plugins.key(), std::slice::from_ref(&entry)))
+            .unwrap();
+        let cancel = CancelToken::new();
+        let live = svc.plugins.ensure("fake", &cancel).unwrap();
+        let spawn = live.tools().into_iter().find(|t| t.name == "spawn");
+        let child: u32 = svc
+            .plugins
+            .call(
+                &Target {
+                    server: "fake",
+                    tool: "spawn",
+                    fingerprint: &spawn.unwrap().fingerprint,
+                },
+                &json!({}),
+                &cancel,
+            )
+            .text
+            .parse()
+            .unwrap();
+        let pid = live.pid();
+        assert!(plugin::alive(pid) && plugin::alive(child));
+        let report = run(Some(&svc), None, None);
+        assert_eq!(report.plugins_stopped, 1);
+        plugin::wait_until("both ended", || {
+            !plugin::alive(pid) && !plugin::alive(child)
+        });
+    }
+
     #[test]
     fn exit_with_nothing_running_is_immediate() {
         let fake = stalling_ollama();
@@ -203,12 +246,13 @@ mod tests {
         let r = Report {
             replies_stopped: 1,
             replies_unsaved: 0,
+            plugins_stopped: 2,
             side_chat_stopped: false,
             telemetry_stopped: true,
         };
         assert_eq!(
             r.log_line(Duration::from_millis(12)),
-            "shutdown: stopped 1 reply (0 not saved in time), side chat idle, telemetry stopped, took 12 ms"
+            "shutdown: stopped 1 reply (0 not saved in time), 2 plug-ins, side chat idle, telemetry stopped, took 12 ms"
         );
     }
 }

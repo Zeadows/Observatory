@@ -14,6 +14,7 @@ import { extractPdfText } from './pdftext.js';
 import { promptDialog, toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
 import { startPermissions } from './permpicker.js';
+import { startPluginPicker } from './pluginpicker.js';
 import { el, setText, setHidden } from '../dom.js';
 
 const PDF_NOT_READ = 'This PDF could not be read.'; // the core's answer when a PDF comes without its text
@@ -173,7 +174,7 @@ export function browseDialog(settings, tray) {
  *
  * S2b: the old Chat / Developer switch is now the chat's profile (permpicker.js). The strip shows
  * when the chat on screen may read files; showing it grants nothing (Rust decides each call).
- * It then holds the Coding controls (permission chip, compact button, context meter), which sit
+ * It then holds the Coding controls (permission and Plug-ins chips, compact button, context meter), which sit
  * in the message box's chip row in Chat Only.
  */
 export function startDevBar({ settings, formEl, headTools, tray, details, busy, remote, onChange }) {
@@ -184,9 +185,11 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
     remote,
     onChange: () => {
       render();
+      plugins.refresh(); // its menu says when the chat's permissions leave plug-ins out
       onChange?.();
     },
   });
+  const plugins = startPluginPicker({ api: settings.api, parent: headTools, busy, remote });
 
   // ---- the Coding tools strip, on top of the message box ------------------------------------
   const bar = el('div', 'dev-bar');
@@ -216,9 +219,9 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
     badge.replaceChildren(toolIcon(next ? 'code' : 'chat'), el('span', null, next ? 'Coding' : 'Chat Only'));
     badge.title = next ? 'Coding chat: the model has the Coding tools above the message box.'
       : 'Chat Only: the model sees this chat, your attachments, custom instructions and skills. No workspace tools.';
-    if (next) tools.append(perms.chip, compactSlot, meter);
+    if (next) tools.append(perms.chip, plugins.chip, compactSlot, meter);
     else {
-      headTools.append(perms.chip);
+      headTools.append(perms.chip, plugins.chip);
       toolsEnd.prepend(meter, compactSlot);
     }
   }
@@ -262,6 +265,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   }
 
   function render() {
+    plugins.render();
     perms.render(); // the chip follows the picked model (Bypass is Manual for another computer)
     const s = perms.chatSettings();
     const st = devState(s, details());
@@ -286,7 +290,10 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   render();
   return {
     render,
-    setChat: perms.setChat,
+    setChat(id) {
+      perms.setChat(id);
+      plugins.setChat(id);
+    },
     setMode: perms.setMode,
     /** The permission state for the chat on screen. */
     state: perms.state,

@@ -86,8 +86,9 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills, and knowledge collections: files and folders on this PC that a chat
-  may search when you turn them on with its Knowledge button. The reply lists the passages used.
+- **Library** manages skills, plug-ins (local MCP servers, off by default), and knowledge
+  collections: files and folders on this PC that a chat may search when you turn them on with its
+  Knowledge button. The reply lists the passages used.
   Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
@@ -187,6 +188,7 @@ see main chat" choice for each computer.
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json`, `compatible-server-approval.json` | Turn the connection off in Settings › Model |
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
+| Plug-ins you added, the key that seals your confirmations, and each one's own folder | `settings.json`, `plugins.key`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
 | Knowledge collections: the text of the files you added, cut into passages, with search data | `knowledge/` | Library › Knowledge: remove a file or folder, delete a collection, or delete all. Your own files are not touched |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |

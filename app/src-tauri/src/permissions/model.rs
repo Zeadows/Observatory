@@ -60,13 +60,15 @@ impl Capability {
     }
 }
 
-/// Where a capability applies: a workspace folder (files) or a host (network).
+/// Where a capability applies: a workspace folder (files), a host (network) or a plug-in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scope {
     /// A folder, as its full path. Covers everything inside it.
     Folder(String),
     /// A host name, lower case. Covers only itself.
     Host(String),
+    /// A plug-in, by its id (D20). Covers only itself.
+    Server(String),
 }
 
 impl Scope {
@@ -81,16 +83,18 @@ impl Scope {
     /// The text shown and stored (`D:\proj` or `example.org`).
     pub fn text(&self) -> &str {
         match self {
-            Self::Folder(p) | Self::Host(p) => p,
+            Self::Folder(p) | Self::Host(p) | Self::Server(p) => p,
         }
     }
 
     /// Whether `other` lies inside this scope: a folder inside this folder (Windows rules: no
-    /// case, `\` or `/`), or the same host. A folder never covers a host or the reverse.
+    /// case, `\` or `/`), the same host or the same plug-in. Different kinds never cover each
+    /// other.
     pub fn covers(&self, other: &Scope) -> bool {
         match (self, other) {
             (Self::Folder(a), Self::Folder(b)) => is_within(Path::new(b), Path::new(a)),
             (Self::Host(a), Self::Host(b)) => a.eq_ignore_ascii_case(b),
+            (Self::Server(a), Self::Server(b)) => a == b,
             _ => false,
         }
     }
@@ -215,12 +219,18 @@ pub enum ToolClass {
     Skill,
     /// A tool that needs a capability.
     Needs(Capability),
+    /// D20: a plug-in's tool. What it does is what you said it does ([`crate::mcp::config::Kind`]),
+    /// and it is decided apart from the workspace tools.
+    Mcp,
 }
 
 /// The class of a tool by name; `None` for every name Observatory does not have (denied).
 pub fn classify(tool: &str) -> Option<ToolClass> {
     if tool == crate::chat::tool_permissions::SKILL_TOOL {
         return Some(ToolClass::Skill);
+    }
+    if tool.starts_with(crate::mcp::config::PREFIX) {
+        return Some(ToolClass::Mcp);
     }
     if crate::dev::tools::TOOL_NAMES.contains(&tool) {
         return Some(ToolClass::Needs(Capability::Read));

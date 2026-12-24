@@ -15,6 +15,7 @@
 pub mod child;
 pub mod gpu;
 pub mod history;
+pub mod random;
 pub mod readings;
 pub mod signature;
 pub mod sysdirs;

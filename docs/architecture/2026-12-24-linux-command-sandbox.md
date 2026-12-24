@@ -120,6 +120,9 @@ the next start.
 ## What it doesn't stop
 
 - **Reading** my files. Hiding `~/.ssh` and browser profiles is step 2.
+- **Plug-ins.** They are programs of mine that I confirm one by one, with a dialog that says they can
+  do anything I can. They start outside these limits. A command can't write in their folders
+  (`plugins/`), unless I make that a workspace folder.
 - **Asking another program to act** (`services`, below ABI 9, so on most systems today). My
   desktop's service manager, Docker or an SSH agent listen on Unix sockets, and a command that
   sets out to can have them start something outside the limits, network included. The visible line

@@ -393,6 +393,8 @@ pub struct ChatService {
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
     workspace_context: Arc<crate::dev::context::Cache>,
+    /// D20: the plug-ins (local tool servers) that are set up and running.
+    pub(crate) plugins: Arc<crate::mcp::manager::Manager>,
     /// S16: knowledge collections (`<data>/knowledge`).
     knowledge: Arc<crate::knowledge::KnowledgeService>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
@@ -471,6 +473,11 @@ impl ChatService {
             workspace_context: Arc::new(crate::dev::context::Cache::new(
                 paths.workspace_embeddings.clone(),
             )),
+            plugins: crate::mcp::manager::Manager::new(
+                Arc::clone(&settings),
+                paths.plugins.clone(),
+                paths.plugins_key.clone(),
+            ),
             settings,
             client,
             provider,
@@ -484,6 +491,7 @@ impl ChatService {
 
     /// Records events in `events` (the app passes its one shared log).
     pub fn with_events(mut self, events: Arc<EventLog>) -> Self {
+        self.plugins.set_events(Arc::clone(&events));
         self.events = events;
         self
     }
@@ -577,6 +585,18 @@ impl ChatService {
         setup.reads = setup.developer;
         setup.commands = setup.developer
             && (setup.edits || setup.permission_mode == crate::permissions::mode::Mode::Plan);
+        // D20: a plug-in needs the Coding profile, but no workspace folder. Never for a model
+        // on another computer: a result would leave this PC.
+        if profile.grants_capability(Capability::Read)
+            && !setup.destination().remote
+            && setup.can_call_tools()
+        {
+            setup.plugins = self.wanted_plugins(
+                &setup.settings,
+                chat,
+                setup.permission_mode == crate::permissions::mode::Mode::Plan,
+            );
+        }
         if setup.destination().remote {
             if setup.permission_mode == crate::permissions::mode::Mode::Bypass {
                 setup.permission_mode = crate::permissions::mode::Mode::Manual;
@@ -661,6 +681,7 @@ impl ChatService {
 
     /// Logs every finished turn to `log`.
     pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
+        self.plugins.set_log(Arc::clone(&log));
         self.log = Some(log);
         self
     }
@@ -675,6 +696,11 @@ impl ChatService {
         self.picker = Some(picker);
         self.chosen = chosen;
         self
+    }
+
+    /// D20: the system file window, for choosing a plug-in's program.
+    pub(crate) fn picker(&self) -> Option<Arc<dyn crate::data::picker::FolderPicker>> {
+        self.picker.clone()
     }
 
     #[cfg(test)]
@@ -1169,7 +1195,6 @@ impl ChatService {
         // H5: the question names its recipient now, so it has an owner even while its reply is
         // being written, or if that reply is never saved.
         message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
-        let saved = message.clone();
         let mut problem = None;
         let destination = setup.destination();
         let updated = self.store.update(chat.id(), |c| {
@@ -1180,10 +1205,17 @@ impl ChatService {
                 problem = Some(e);
                 return false;
             }
+            // D20: a plan written after a plug-in's result keeps the approval gate closed, also
+            // when this message is answered again.
+            if approves_plan.is_some()
+                && let Some(name) = plugins::plan_outside(c)
+            {
+                message.set(plugins::PLAN_OUTSIDE, name);
+            }
             if chat_id.is_none() {
                 knowledge::choose(c, &new_choice);
             }
-            c.messages_mut().push(saved);
+            c.messages_mut().push(message.clone());
             let users = c.messages().iter().filter(|m| m.role() == "user").count();
             if !c.title_set_by_user() && users == 1 {
                 c.set_title(&title);
@@ -1310,6 +1342,10 @@ impl ChatService {
                 }
                 let mut message = Message::user(content, files.clone());
                 message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
+                // D20: it still follows the plan it approved.
+                if let Some(name) = c.messages()[index].get(plugins::PLAN_OUTSIDE) {
+                    message.set(plugins::PLAN_OUTSIDE, name.clone());
+                }
                 // The old message and what followed it stay as a version (checked above).
                 if let Err(e) = c.fork_at(index) {
                     problem = Some(e);
@@ -1525,6 +1561,7 @@ mod knowledge;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
 mod commands;
+mod plugins;
 mod request;
 pub(crate) use request::graded_thinking;
 /// M1: a reply's usage over every request it made.
