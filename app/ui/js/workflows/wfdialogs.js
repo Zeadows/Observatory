@@ -144,11 +144,17 @@ function details(label, node) {
 }
 
 const ROLES = { system: 'System text', user: 'Message', assistant: 'Reply before' };
-const optionWords = (body) => [
-  ...Object.entries(body.options ?? {}).map(([k, v]) => `${k} ${v}`),
-  ...(body.think === undefined ? [] : [`think ${body.think}`]),
-  ...(body.format ? ['answer in the fields’ form'] : []),
-].join(' · ');
+// A server of my own takes its options beside the messages, not in a list of their own.
+const NOT_OPTIONS = new Set(['model', 'messages', 'stream', 'stream_options', 'truncate', 'options', 'think', 'format', 'response_format', 'chat_template_kwargs']);
+/** The options of a request in words, in Ollama's form or the OpenAI chat API's. */
+export function optionWords(body) {
+  const think = body.think ?? body.chat_template_kwargs?.enable_thinking;
+  return [
+    ...Object.entries(body.options ?? {}),
+    ...Object.entries(body).filter(([k, v]) => !NOT_OPTIONS.has(k) && typeof v !== 'object'),
+    ...(think === undefined ? [] : [['think', think]]),
+  ].map(([k, v]) => `${k} ${v}`).concat(body.format || body.response_format ? ['answer in the fields’ form'] : []).join(' · ');
+}
 
 function requestSection(parent, r, n, of) {
   const s = el('section', 'sent-section');
@@ -167,7 +173,7 @@ function requestSection(parent, r, n, of) {
   const how = { notSent: 'Not sent', unconfirmed: 'Sent, no answer came' }[r.delivery];
   facts(s, [
     ['When', shortTime(r.at)],
-    ['Sent to', `${r.destination}${r.remote ? ' (another computer)' : ' (this PC)'}`],
+    ['Sent to', `${r.destination} (${r.server ? 'your server, ' : ''}${r.remote ? 'another computer' : 'this PC'})`],
     ['Outcome', r.error || how || (r.stopped ? 'Stopped' : '')],
     ['Tokens', typeof r.promptTokens === 'number' ? `${r.promptTokens.toLocaleString('en')} read, ${(r.outputTokens ?? 0).toLocaleString('en')} written` : ''],
     ['Took', tookText(r.totalMs)],

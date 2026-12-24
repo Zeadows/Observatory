@@ -42,6 +42,7 @@ trait straight to the Ollama client; now the main chat, Side Chat and summaries 
 | `think: "low" / "medium" / "high"` | the same, plus `reasoning_effort` |
 | `options.num_predict` | `max_tokens` (left out when it is -1, "no limit") |
 | `options.temperature`, `top_p`, `presence_penalty`, `top_k`, `min_p`, `repeat_penalty` | the same names at the top level |
+| `format` (a schema, or `"json"`) | `response_format`: `json_schema` with the schema, or `json_object`. Only Workflows sends it |
 | `options.num_ctx`, `truncate` | left out: the server's context is set when it starts |
 | (nothing) | `stream_options.include_usage: true` |
 

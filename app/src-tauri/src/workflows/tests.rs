@@ -13,6 +13,7 @@ use super::service::{Start, WorkflowService};
 use super::store::PickKind;
 use crate::chat::service::ChatService;
 use crate::data::picker::{FolderPicker, Purpose};
+use crate::remote_ollama::Kind;
 use crate::test_support::{FakeOllama, TempDir, json_reply, show_reply, stream_lines};
 use observatory_chats::{ChatStore, SettingsStore};
 use observatory_ollama::{OllamaClient, RetryPolicy, StreamConfig};
@@ -369,21 +370,9 @@ impl Case {
         }
     }
 
-    /// Points "Ollama on another computer" at `fake` and returns the id of its model.
-    pub fn use_remote(&self, fake: &FakeOllama) -> String {
-        let settings = crate::remote_ollama::save(
-            &self.settings,
-            &json!({"address": format!("http://{}", fake.addr)}),
-            |_| unreachable!("a home-network address needs no dialog"),
-        )
-        .unwrap();
-        let config = crate::remote_ollama::Config::read(&settings).unwrap();
-        crate::remote_ollama::remote_catalog(&self.settings, &config)
-            .unwrap()
-            .into_iter()
-            .find(|m| m.id.contains("small"))
-            .unwrap()
-            .id
+    /// Connects `fake` as another computer. Returns its address and the id of its model.
+    pub fn use_remote(&self, kind: Kind, fake: &FakeOllama) -> (String, String) {
+        crate::test_support::connect_elsewhere(kind, &self.settings, fake)
     }
 
     /// A knowledge collection over the folder [`Self::mine`].

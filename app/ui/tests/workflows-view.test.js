@@ -7,6 +7,7 @@ import { clipLine, lightMarkdown, wrapLines } from '../js/workflows/wftext.js';
 import { fadeColour, mixColour, readPalette, WF_COLOURS } from '../js/workflows/wftheme.js';
 import { numberText, stepNumber } from '../js/workflows/wffield.js';
 import { describeSetting } from '../js/workflows/wfsources.js';
+import { optionWords } from '../js/workflows/wfdialogs.js';
 import { workflowFacts } from '../js/workflows/wfhome.js';
 import { mapFrame } from '../js/workflows/wfminimap.js';
 
@@ -113,4 +114,17 @@ test('the canvas library is loaded only when a workflow opens', () => {
   assert.match(page, /import\(LITEGRAPH_SRC\)/);
   assert.doesNotMatch(page, /from '[^']*litegraph/);
   assert.doesNotMatch(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /litegraph/);
+});
+
+test('the options of a request read the same for Ollama and for my own server', () => {
+  const messages = [{ role: 'user', content: 'Hi' }];
+  assert.equal(optionWords({ model: 'm', messages, stream: true }), '');
+  assert.equal(
+    optionWords({ model: 'm', messages, stream: true, think: false, options: { temperature: 0.2 }, format: {} }),
+    'temperature 0.2 · think false · answer in the fields’ form',
+  );
+  assert.equal(
+    optionWords({ model: 'm', messages, stream: true, stream_options: {}, temperature: 0.2, chat_template_kwargs: { enable_thinking: false }, response_format: {} }),
+    'temperature 0.2 · think false · answer in the fields’ form',
+  );
 });

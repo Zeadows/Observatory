@@ -4,7 +4,7 @@
 
 import { el } from '../dom.js';
 import { openPopover } from '../popover.js';
-import { embeddingOnly, groupModels, isPinned, machineName, shortName } from '../chat/modelpick.js';
+import { embeddingOnly, groupModels, isPinned, shortName, sourceName } from '../chat/modelpick.js';
 import { errorText, modelDisplayName, sizeLabel } from '../chat/chatfmt.js';
 import { numberText } from './wffield.js';
 
@@ -107,7 +107,7 @@ export function createSources({ invoke, settings, onChange }) {
             return {
               id: model.name,
               main: tag && tag !== 'latest' ? `${name}:${tag}` : name,
-              sub: [prefix, g.label === 'Pinned' && model.machine ? machineName(model.machine) : ''].filter(Boolean).join(' · ') || undefined,
+              sub: [prefix, g.label === 'Pinned' && model.machine ? sourceName(model) : ''].filter(Boolean).join(' · ') || undefined,
               tail: model.size ? sizeLabel(model.size) : undefined,
               title: modelDisplayName(model.name),
               search: `${modelDisplayName(model.name)} ${g.label}`,

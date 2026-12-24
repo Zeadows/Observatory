@@ -12,7 +12,7 @@ use super::run::{Cache, Env, Run};
 use super::store::{Entry, PickKind, Review, WorkflowStore};
 use super::templates;
 use crate::data::picker::{FolderPicker, Purpose};
-use crate::remote_ollama::is_remote;
+use crate::remote_ollama::is_connected;
 use observatory_chats::now_iso;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -543,7 +543,7 @@ fn name_of(path: &str) -> String {
 }
 
 /// Takes out what belongs to one PC: chosen files and folders, collections, chats, and models on
-/// another computer (their id holds its address). Returns how many were taken out.
+/// another computer or a server of my own (their id is made from its address). Returns how many were taken out.
 fn strip(w: &mut Workflow) -> usize {
     let mut taken = 0;
     for b in &mut w.boxes {
@@ -555,7 +555,7 @@ fn strip(w: &mut Workflow) -> usize {
                 Field::File | Field::Folder | Field::Save | Field::Collections | Field::Chat => {
                     *value != s.field.default_value()
                 }
-                Field::Model => value.as_str().is_some_and(is_remote),
+                Field::Model => value.as_str().is_some_and(is_connected),
                 _ => false,
             };
             if local {

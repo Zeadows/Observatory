@@ -3,6 +3,7 @@
 use super::super::boxes::model::REMOTE_FILES;
 use super::super::files::{How, check_target, write};
 use super::*;
+use crate::test_support::both_kinds;
 use std::collections::BTreeSet;
 
 fn keys(answer: &Value) -> BTreeSet<String> {
@@ -222,121 +223,181 @@ fn a_hard_link_is_not_changed() {
 
 #[test]
 fn text_from_files_never_goes_to_another_computer() {
-    let case = case();
-    let remote = ollama();
-    let model = case.use_remote(&remote);
-    let file = case.pick(PickKind::File, case.write("a.txt", "private"));
-    let far = |settings: Value| {
-        let mut s = settings;
-        s["model"] = json!(model);
-        s
-    };
-    // Straight, through other boxes, and only as a condition.
-    let ways: [(&[Value], &[&str]); 3] = [
-        (
-            &[
-                node("f", "file", json!({ "file": file })),
-                node("m", "summarise", far(json!({}))),
-                out(),
-            ],
-            &["f.text>m.text", "m.text>out.value"],
-        ),
-        (
-            &[
-                node("f", "file", json!({ "file": file })),
-                node("near", "ask", json!({ "prompt": "{{x}}" })),
-                node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
-                out(),
-            ],
-            &[
-                "f.text>near.slot.x",
-                "near.text>m.slot.x",
-                "m.text>out.value",
-            ],
-        ),
-        (
-            &[
-                node("f", "file", json!({ "file": file })),
-                text("t", "hello"),
-                node("i", "if", json!({ "test": "contains", "than": "priv" })),
-                node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
-                out(),
-            ],
-            &[
-                "f.text>i.value",
-                "t.text>i.pass",
-                "i.yes>m.slot.x",
-                "m.text>out.value",
-            ],
-        ),
-    ];
-    for (boxes, wires) in ways {
-        let id = case.add(boxes, wires);
-        let problems = case.problems(&id);
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("m: "));
-        assert!(problems[0].contains(REMOTE_FILES), "{problems:?}");
-    }
-    assert_eq!(asked(&remote) + asked(&case.fake), 0);
+    both_kinds(|kind| {
+        let case = case();
+        let remote = ollama();
+        let (_, model) = case.use_remote(kind, &remote);
+        let file = case.pick(PickKind::File, case.write("a.txt", "private"));
+        let far = |settings: Value| {
+            let mut s = settings;
+            s["model"] = json!(model);
+            s
+        };
+        // Straight, through other boxes, and only as a condition.
+        let ways: [(&[Value], &[&str]); 3] = [
+            (
+                &[
+                    node("f", "file", json!({ "file": file })),
+                    node("m", "summarise", far(json!({}))),
+                    out(),
+                ],
+                &["f.text>m.text", "m.text>out.value"],
+            ),
+            (
+                &[
+                    node("f", "file", json!({ "file": file })),
+                    node("near", "ask", json!({ "prompt": "{{x}}" })),
+                    node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
+                    out(),
+                ],
+                &[
+                    "f.text>near.slot.x",
+                    "near.text>m.slot.x",
+                    "m.text>out.value",
+                ],
+            ),
+            (
+                &[
+                    node("f", "file", json!({ "file": file })),
+                    text("t", "hello"),
+                    node("i", "if", json!({ "test": "contains", "than": "priv" })),
+                    node("m", "ask", far(json!({ "prompt": "{{x}}" }))),
+                    out(),
+                ],
+                &[
+                    "f.text>i.value",
+                    "t.text>i.pass",
+                    "i.yes>m.slot.x",
+                    "m.text>out.value",
+                ],
+            ),
+        ];
+        for (boxes, wires) in ways {
+            let id = case.add(boxes, wires);
+            let problems = case.problems(&id);
+            assert_eq!(problems.len(), 1);
+            assert!(problems[0].starts_with("m: "));
+            assert!(problems[0].contains(REMOTE_FILES), "{problems:?}");
+        }
+        assert_eq!(asked(&remote) + asked(&case.fake), 0);
+    });
 }
 
 #[test]
 fn typed_text_goes_to_another_computer_only_after_i_agreed() {
-    let case = case();
-    let remote = ollama();
-    let model = case.use_remote(&remote);
-    let boxes = [
-        node("m", "ask", json!({ "model": model, "prompt": "Hello" })),
-        out(),
-    ];
-    let id = case.add(&boxes, &["m.text>out.value"]);
-    let first = try_start(&case, &id, None);
-    let ability = &first["review"]["abilities"][0];
-    assert_eq!(ability["care"], true);
-    let says = ability["text"].as_str().unwrap();
-    assert!(
-        says.contains("another computer") && says.contains(&remote.addr.to_string()),
-        "{says}"
-    );
-    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
-    let done = case.finish();
-    assert_eq!(done["outcome"], "done", "{done:#}");
-    assert_eq!((asked(&remote), asked(&case.fake)), (1, 0));
-    let record = case.svc.record(&id, done["run"].as_str().unwrap()).unwrap();
-    assert_eq!(record["requests"][0]["remote"], true);
-    // The same model on a third computer is something new.
-    let third = ollama();
-    let model = case.use_remote(&third);
-    let mut boxes = boxes;
-    boxes[0]["settings"]["model"] = json!(model);
-    case.change(&id, &boxes, &["m.text>out.value"]);
-    assert!(try_start(&case, &id, None)["review"].is_object());
-    assert_eq!(asked(&third), 0);
-    // An export does not carry the address.
-    case.dialog.next(case.mine.0.join("out.json"));
-    case.svc.export(&id).unwrap();
-    let file = fs::read_to_string(case.mine.0.join("out.json")).unwrap();
-    assert!(!file.contains(&third.addr.to_string()));
+    both_kinds(|kind| {
+        let case = case();
+        let remote = ollama();
+        let (origin, model) = case.use_remote(kind, &remote);
+        let boxes = [
+            node("m", "ask", json!({ "model": model, "prompt": "Hello" })),
+            out(),
+        ];
+        let id = case.add(&boxes, &["m.text>out.value"]);
+        let first = try_start(&case, &id, None);
+        let ability = &first["review"]["abilities"][0];
+        assert_eq!(ability["care"], true);
+        let says = ability["text"].as_str().unwrap();
+        assert!(
+            says.contains("another computer")
+                && says.contains(&origin)
+                && !says.contains("@remote"),
+            "{says}"
+        );
+        assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+        let done = case.finish();
+        assert_eq!(done["outcome"], "done", "{done:#}");
+        assert_eq!((asked(&remote), asked(&case.fake)), (1, 0));
+        let record = case.svc.record(&id, done["run"].as_str().unwrap()).unwrap();
+        assert_eq!(record["requests"][0]["remote"], true);
+        // The same model on a third computer is something new.
+        let third = ollama();
+        let (elsewhere, model) = case.use_remote(kind, &third);
+        let mut boxes = boxes;
+        boxes[0]["settings"]["model"] = json!(model);
+        case.change(&id, &boxes, &["m.text>out.value"]);
+        assert!(try_start(&case, &id, None)["review"].is_object());
+        assert_eq!(asked(&third), 0);
+        // An export does not carry the address.
+        case.dialog.next(case.mine.0.join("out.json"));
+        case.svc.export(&id).unwrap();
+        let file = fs::read_to_string(case.mine.0.join("out.json")).unwrap();
+        assert!(!file.contains(&elsewhere) && !file.contains("@remote"));
+    });
 }
 
 /// The default model may be on another computer, so an empty model setting is no way round it.
 #[test]
 fn a_remote_default_model_is_checked_the_same() {
+    both_kinds(|kind| {
+        let case = case();
+        let remote = ollama();
+        let (_, model) = case.use_remote(kind, &remote);
+        case.settings
+            .update(|s| s.set("model", json!(model)))
+            .unwrap();
+        let file = case.pick(PickKind::File, case.write("a.txt", "private"));
+        let id = case.add(
+            &[
+                node("f", "file", json!({ "file": file })),
+                node("m", "summarise", json!({})),
+                out(),
+            ],
+            &["f.text>m.text", "m.text>out.value"],
+        );
+        assert!(case.problems(&id)[0].contains("another computer"));
+        assert_eq!(asked(&remote), 0);
+    });
+}
+
+/// My own server on this PC is this PC: files may go to it, in its own API's words.
+#[test]
+fn my_server_on_this_pc_gets_files_and_answers_in_fields() {
     let case = case();
-    let remote = ollama();
-    let model = case.use_remote(&remote);
-    case.settings
-        .update(|s| s.set("model", json!(model)))
-        .unwrap();
+    let server = FakeOllama::start(|req, s| {
+        if req.path == "/api/chat" {
+            says(s, r#"{"name":"Ada"}"#);
+        } else {
+            basics(&req.path, &req.body, s);
+        }
+    });
+    let first = crate::test_support::connect_own_server(&case.settings, &server);
+    let model = first.replace("nomic-embed-text:latest", "small:1b");
     let file = case.pick(PickKind::File, case.write("a.txt", "private"));
     let id = case.add(
         &[
             node("f", "file", json!({ "file": file })),
-            node("m", "summarise", json!({})),
+            node(
+                "m",
+                "fields",
+                json!({ "model": model, "fields": "name: text" }),
+            ),
             out(),
         ],
-        &["f.text>m.text", "m.text>out.value"],
+        &["f.text>m.text", "m.data>out.value"],
     );
-    assert!(case.problems(&id)[0].contains("another computer"));
-    assert_eq!(asked(&remote), 0);
+    let first = try_start(&case, &id, None);
+    let says = first["review"]["abilities"].to_string();
+    assert!(
+        says.contains("small:1b on your own server on this PC"),
+        "{says}"
+    );
+    assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
+    let done = case.finish();
+    assert_eq!(done["outcome"], "done", "{done:#}");
+    assert_eq!((asked(&server), asked(&case.fake)), (1, 0));
+    let record = case.svc.record(&id, done["run"].as_str().unwrap()).unwrap();
+    let sent = &record["requests"][0];
+    assert_eq!(
+        (&sent["remote"], &sent["server"]),
+        (&json!(false), &json!(true))
+    );
+    let body = &sent["body"];
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert!(body.get("format").is_none() && body.get("tools").is_none());
+    // The address is this PC's own business: an export names no such model.
+    case.dialog.next(case.mine.0.join("out.json"));
+    case.svc.export(&id).unwrap();
+    let file = fs::read_to_string(case.mine.0.join("out.json")).unwrap();
+    assert!(!file.contains("@server"), "{file}");
 }

@@ -2255,7 +2255,7 @@ Errors are plain sentences. The page never sends a path.
 | `workflow_stop` | — | whether a run was going | — |
 | `workflow_status` | — | the run now, or the last one since the app started: `Run \| null` | — |
 | `workflow_answer` | `{ ask, yes, text }` | whether that question still waited | text over 200,000 characters |
-| `workflow_record` | `{ workflow, run }` | `Run` with `requests: [{ box, kind, model, destination, remote, body, reply, thinking, error, … }]` | no such run |
+| `workflow_record` | `{ workflow, run }` | `Run` with `requests: [{ box, kind, model, destination, remote, server, body, reply, thinking, error, … }]` | no such run |
 
 `Run` is `{ run, workflow, name, startedAt, finishedAt, outcome: "done" | "failed" | "stopped" | null,
 error, boxes: { <id>: BoxRun }, log, logDropped, seq, paused, ask }`. `BoxRun` is `{ state, text?, note?,

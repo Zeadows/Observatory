@@ -837,6 +837,20 @@ fn the_body_is_translated_and_ollamas_own_settings_stay_behind() {
     assert!(quiet.get("max_tokens").is_none() && quiet.get("reasoning_effort").is_none());
 }
 
+/// An answer in a set form must be asked for in this API's words, or it would silently not be.
+#[test]
+fn a_form_for_the_answer_is_translated() {
+    let schema = json!({"type": "object", "properties": {"name": {"type": "string"}}});
+    let body = compatible_wire(&json!({"model": "m", "messages": [], "format": schema}));
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+    assert!(body.get("format").is_none());
+    let body = compatible_wire(&json!({"model": "m", "messages": [], "format": "json"}));
+    assert_eq!(body["response_format"], json!({"type": "json_object"}));
+    let body = compatible_wire(&json!({"model": "m", "messages": []}));
+    assert!(body.get("response_format").is_none());
+}
+
 /// Lean: this stage must not change a byte of what Ollama receives.
 #[test]
 fn ollamas_body_goes_out_byte_for_byte() {

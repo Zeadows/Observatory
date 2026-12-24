@@ -113,10 +113,12 @@ A workflow file is data from somewhere I may not trust.
 - **Text that came through a wire is data, not instructions.** Every value knows whether I typed it.
   Typed text is put into the prompt. Text from a file, a collection or a model is not: the prompt
   names it, and the text follows in one marked block, in the same words the chat uses for passages.
-- **Another computer.** Boxes use the connection approved in Settings, checked again before every
-  attempt. Text from files, folders and collections is never sent there. A workflow that would is
+- **Another computer.** Boxes use the connections approved in Settings, to Ollama or to a server of
+  my own, through the same check as the chat, made again before every attempt. Text from files, folders and collections is never sent there. A workflow that would is
   refused before anything runs, by following its wires, and again at the request by the value's
   own mark. Consent for files goes by folder and capability in a chat, and does not fit a graph yet.
+  A server of my own on this PC counts as this PC.
+- **No tools.** A box never offers a model tools, so no plug-in can be called from a workflow.
 - **What was sent.** Every request is kept with its exact text, model, computer and counts, and can
   be read from the box that made it.
 - Nothing goes online.

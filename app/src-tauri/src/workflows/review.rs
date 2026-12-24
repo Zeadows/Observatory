@@ -126,21 +126,29 @@ fn of_model(env: &Env, requested: &str) -> Ability {
             kind: "model",
             text: format!(
                 "Sends prompts to {} on another computer ({})",
-                crate::remote_ollama::model_name(&name),
+                model::shown_name(&name),
                 to.origin
             ),
             care: true,
         },
-        Ok((name, _)) => Ability {
-            key: format!("model:{requested}"),
-            kind: "model",
-            text: if default {
-                format!("Asks your default model ({name}) on this PC")
+        Ok((name, to)) => {
+            let on = if to.is_server() {
+                "your own server on this PC"
             } else {
-                format!("Asks {name} on this PC")
-            },
-            care: false,
-        },
+                "this PC"
+            };
+            let name = model::shown_name(&name);
+            Ability {
+                key: format!("model:{requested}"),
+                kind: "model",
+                text: if default {
+                    format!("Asks your default model ({name}) on {on}")
+                } else {
+                    format!("Asks {name} on {on}")
+                },
+                care: false,
+            }
+        }
         Err(_) if default => Ability {
             key: "model:".to_owned(),
             kind: "model",
@@ -150,7 +158,10 @@ fn of_model(env: &Env, requested: &str) -> Ability {
         Err(_) => Ability {
             key: format!("model:{requested}"),
             kind: "model",
-            text: format!("Asks {requested}, which is not available now"),
+            text: format!(
+                "Asks {}, which is not available now",
+                model::shown_name(requested)
+            ),
             care: false,
         },
     }
