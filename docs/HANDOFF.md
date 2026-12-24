@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-24 (H7 project memory on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (quick ask, the tray and project memory merged; Workflows part 1 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -51,7 +51,7 @@ IDs (F1…F22) used below.
     tool calls, the thinking switch, the cached-token row and a request that is too long. Then
     KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
   - Not built: API keys, more than one saved server, and the later options in the design note.
-- **H7 project memory is built on `t3/project-memory`, not merged** (2026-12-24).
+- **H7 project memory is merged to main** (2026-12-24, reviewed once with a security focus, CI green on Windows and Linux; built on `t3/project-memory`). A quick ask never gets notes.
   An independent review found 14 things: 11 are fixed, 2 are known limits in the design note, and
   1 (missing tests) is filled in. The fixes have not been reviewed again.
   Design: `docs/architecture/2026-12-24-project-memory.md`; commands and record fields: the contract
