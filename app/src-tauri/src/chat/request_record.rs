@@ -816,6 +816,10 @@ pub fn bounded(mut v: Value) -> Value {
                 .collect();
             small.insert("agentSteps".into(), json!(steps));
         }
+        // The context itself is dropped, not that files from the workspace were read.
+        if v.pointer("/workspaceContext/message").is_some() {
+            small.insert("workspaceContextSent".into(), Value::Bool(true));
+        }
         // A record for this PC keeps how far it got per round only: the summary keeps the
         // furthest one, so it doesn't read like an older record that never said.
         if !small.contains_key("delivery")

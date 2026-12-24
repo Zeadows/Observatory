@@ -80,10 +80,16 @@ pub async fn memory_export(state: State<'_, ChatState>, scope: String) -> Result
     .await
 }
 
+/// Reads a file I choose and returns its notes to be looked at. Nothing is saved until it is
+/// called again with the `id` that came with them (`confirm`).
 #[tauri::command]
-pub async fn memory_import(state: State<'_, ChatState>, scope: String) -> Result<Value, String> {
+pub async fn memory_import(
+    state: State<'_, ChatState>,
+    scope: String,
+    confirm: Option<String>,
+) -> Result<Value, String> {
     off_main(state.service(), "memory_import", TASK, move |s| {
-        s.memory_import(&scope)
+        s.memory_import(&scope, confirm.as_deref())
     })
     .await
 }

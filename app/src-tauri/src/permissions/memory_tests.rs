@@ -49,7 +49,7 @@ struct Rig {
     fake: FakeOllama,
     chat: String,
     p: Project,
-    _data: TempDir,
+    data: TempDir,
 }
 
 const BODY: &str = "The magic number of the owls is 4217.";
@@ -69,7 +69,12 @@ fn rig(calls: Vec<(&'static str, Value)>) -> Rig {
     let fake = tool_model(move |body, s| {
         let next = go
             .load(Ordering::SeqCst)
-            .then(|| calls.get(tool_messages(body)).cloned())
+            .then(|| {
+                // A skill is asked for only while it is offered.
+                let skills = tools(body).contains(&"load_skill");
+                let mut can = calls.iter().filter(|c| skills || c.0 != "load_skill");
+                can.nth(tool_messages(body)).cloned()
+            })
             .flatten();
         match next {
             Some((name, args)) => stream_lines(s, &[tool_call_line(name, args)]),
@@ -91,7 +96,7 @@ fn rig(calls: Vec<(&'static str, Value)>) -> Rig {
         fake,
         chat,
         p,
-        _data: data,
+        data,
     };
     r.memory(json!({"project": true, "propose": true}));
     r
@@ -309,4 +314,107 @@ fn stopping_the_reply_while_a_card_waits_saves_nothing() {
     let reply = message(&until_saved(&rx));
     assert_eq!(reply["lookups"][0]["memory"]["saved"], false);
     assert!(r.saved().is_empty());
+}
+
+#[test]
+fn the_card_names_loaded_skills_and_saved_notes_in_this_reply_and_earlier_ones() {
+    let r = rig(vec![
+        ("load_skill", json!({"name": "owl-care"})),
+        proposal(1),
+        proposal(2),
+    ]);
+    let folder = r.data.0.join("skills/birds/owl-care");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: owl-care\ndescription: Use when owls come up.\ngroup: birds\n---\n# Owls\n",
+    )
+    .unwrap();
+    let scope = Scope::project(&r.p.dir).unwrap();
+    let source = crate::memory::store::Source::default();
+    let pinned = r.svc.memory();
+    let note = pinned.add(&scope, "Rule", "Two reviews.", true, source);
+    let note = note.unwrap();
+
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let read = &asked["scope"]["memory"]["readInReply"];
+    let has = |list: &Value, what: &str| list.as_array().unwrap().contains(&json!(what));
+    assert!(has(read, "the skill owl-care"), "{read}");
+    assert!(has(read, "saved notes"), "{read}");
+    assert!(r.answer(&asked, Answer::Deny).unwrap());
+    assert!(r.answer(&until_asked(&rx), Answer::Deny).unwrap());
+    until_saved(&rx);
+
+    // The next reply gets neither, and its card says that they came earlier.
+    pinned.delete(&scope, &note.id).unwrap();
+    fs::remove_dir_all(r.data.0.join("skills")).unwrap();
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let card = &asked["scope"]["memory"];
+    for what in ["the skill owl-care", "saved notes"] {
+        assert!(!has(&card["readInReply"], what), "{card}");
+        assert!(has(&card["readEarlier"], what), "{card}");
+    }
+    r.svc.stop(&r.chat);
+    until_saved(&rx);
+}
+
+#[test]
+fn an_answer_for_another_chat_or_a_card_that_is_gone_saves_nothing() {
+    let r = rig(vec![proposal(1), proposal(2)]);
+    let rx = r.start();
+    let first = until_asked(&rx);
+    let id = first["id"].as_str().unwrap();
+    let other = "0123456789abcdef01234567";
+    let elsewhere = r.svc.answer_lookup_scoped(other, id, Answer::Once);
+    assert_eq!(elsewhere, Ok(false));
+    assert!(r.saved().is_empty());
+    assert!(r.answer(&first, Answer::Deny).unwrap());
+    // The second card waits now: the first one's answer must not save it.
+    let second = until_asked(&rx);
+    assert_eq!(r.answer(&first, Answer::Once), Ok(false));
+    assert!(r.saved().is_empty());
+    assert!(r.answer(&second, Answer::Deny).unwrap());
+    until_saved(&rx);
+    assert_eq!(r.answer(&second, Answer::Once), Ok(false));
+    assert!(r.saved().is_empty());
+}
+
+#[test]
+fn a_chat_that_used_notes_takes_none_of_them_to_another_computer_and_gets_no_tool_there() {
+    both_kinds(|kind| {
+        use crate::remote_ollama;
+        let r = rig(vec![]);
+        let scope = Scope::project(&r.p.dir).unwrap();
+        let source = crate::memory::store::Source::default();
+        let secret = "The lighthouse lamp is green.";
+        r.svc
+            .memory()
+            .add(&scope, "Lamp", secret, true, source)
+            .unwrap();
+        let local = message(&until_saved(&r.start()));
+        assert_eq!(local["request"]["memory"]["memories"][0]["title"], "Lamp");
+        let body = r.fake.chat_bodies().pop().unwrap();
+        assert!(body.to_string().contains(secret));
+        assert!(tools(&body).contains(&"remember"));
+
+        let remote = answer_model();
+        let store = r.svc.settings_store();
+        let (origin, model) = connect_elsewhere(kind, &store, &remote);
+        // With reading allowed there, the reply does have tools.
+        remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Read, true, |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        include_history(&r.svc, &r.chat, &model);
+        let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
+        let reply = message(&until_saved(&rx));
+        let body = remote.chat_bodies().pop().unwrap();
+        assert!(tools(&body).contains(&"read_file"), "{body}");
+        assert!(!tools(&body).contains(&"remember"), "{body}");
+        assert!(!body.to_string().contains("lighthouse"), "{body}");
+        let record = &reply["request"]["memory"];
+        assert_eq!(record["note"], crate::memory::service::REMOTE);
+    });
 }

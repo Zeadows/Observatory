@@ -367,8 +367,8 @@ fn the_meter_counts_the_most_the_notes_may_cost() {
     let (on, part) = estimate();
     let part = part.unwrap();
     assert!(
-        (400..=800).contains(&part),
-        "the budget and its frame: {part}"
+        (300..=400).contains(&part),
+        "the budget, its frame included: {part}"
     );
     assert!(on >= off + 100, "{on} {off}");
 }

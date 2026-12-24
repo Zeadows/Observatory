@@ -253,10 +253,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Reads one JSON file of ours, checking its format name and version.
+/// Reads one JSON file of ours, checking its format name and that its version is at most
+/// `newest`, which each store counts for itself.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
     path: &Path,
     format: &str,
+    newest: u64,
 ) -> Result<T, Problem> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
@@ -274,7 +276,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
         return Err(Problem::Damaged);
     }
     match value["version"].as_u64() {
-        Some(v) if v > VERSION => Err(Problem::Newer(value)),
+        Some(v) if v > newest => Err(Problem::Newer(value)),
         Some(_) => serde_json::from_value(value).map_err(|_| Problem::Damaged),
         None => Err(Problem::Damaged),
     }
@@ -407,7 +409,7 @@ impl KnowledgeStore {
             })
         };
         let read: Result<Collection, Problem> =
-            read_json(&folder.join(COLLECTION_FILE), COLLECTION_FORMAT);
+            read_json(&folder.join(COLLECTION_FILE), COLLECTION_FORMAT, VERSION);
         match read {
             Ok(mut c) => {
                 id.clone_into(&mut c.id);
@@ -666,7 +668,7 @@ impl KnowledgeStore {
             Err(e) => lost(&format!("Its saved passages could not be read. {e}")),
         };
         let stored: StoredPassages =
-            read_json(&path, PASSAGES_FORMAT).map_err(|problem| match problem {
+            read_json(&path, PASSAGES_FORMAT, VERSION).map_err(|problem| match problem {
                 Problem::Missing => lost("Its saved passages are missing. Index it again."),
                 Problem::Newer(_) => Unread {
                     reason: "Its saved passages are from a newer version of Observatory."

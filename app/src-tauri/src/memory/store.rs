@@ -332,7 +332,7 @@ impl MemoryStore {
             return Ok(None);
         }
         let path = self.file(scope);
-        match read_json::<Book>(&path, FORMAT) {
+        match read_json::<Book>(&path, FORMAT, VERSION) {
             Ok(book) => Ok(Some(book)),
             Err(Problem::Missing) => Ok(None),
             Err(Problem::Newer(_)) => Err(NEWER.to_owned()),
@@ -392,23 +392,24 @@ impl MemoryStore {
                 continue;
             };
             let path = self.dir.join(&name);
-            out.shelves.push(match read_json::<Book>(&path, FORMAT) {
-                Ok(book) => {
-                    let scope = Scope {
-                        folder: book.folder.clone(),
+            out.shelves
+                .push(match read_json::<Book>(&path, FORMAT, VERSION) {
+                    Ok(book) => {
+                        let scope = Scope {
+                            folder: book.folder.clone(),
+                            ..scope
+                        };
+                        Shelf::Good(scope, book)
+                    }
+                    Err(Problem::Newer(v)) => Shelf::Newer(Scope {
+                        folder: v["folder"].as_str().map(str::to_owned),
                         ..scope
-                    };
-                    Shelf::Good(scope, book)
-                }
-                Err(Problem::Newer(v)) => Shelf::Newer(Scope {
-                    folder: v["folder"].as_str().map(str::to_owned),
-                    ..scope
-                }),
-                Err(_) => match self.load(&scope) {
-                    Err(why) => Shelf::Unread(scope, why),
-                    Ok(_) => continue,
-                },
-            });
+                    }),
+                    Err(_) => match self.load(&scope) {
+                        Err(why) => Shelf::Unread(scope, why),
+                        Ok(_) => continue,
+                    },
+                });
         }
         out.damaged = self
             .names()?
@@ -454,7 +455,7 @@ impl MemoryStore {
                 continue;
             }
             let path = self.dir.join(&name);
-            if let Ok(book) = read_json::<Book>(&path, FORMAT) {
+            if let Ok(book) = read_json::<Book>(&path, FORMAT, VERSION) {
                 notes += book.memories.len();
             }
             fs::remove_file(&path).map_err(|e| format!("{name} could not be deleted ({e})."))?;

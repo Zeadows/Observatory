@@ -17,7 +17,7 @@ use crate::dev::policy::usable_folders;
 use crate::dev::tools::js_slice;
 use crate::knowledge::search::Room;
 use crate::memory::store::{Origin, Source};
-use crate::memory::{MemoryService, Scope, service as notes, settings, text};
+use crate::memory::{MemoryService, Scope, select, service as notes, settings, text};
 use crate::permissions::engine::{Verdict, verdict_json};
 use crate::permissions::model::{Capability, Decision, ProfileId};
 use crate::settings::service::Setup;
@@ -34,8 +34,6 @@ use std::sync::Arc;
 
 /// Cards one reply may show, whatever the answers are.
 pub(super) const MAX_PROPOSALS: usize = 2;
-/// The text around the notes in their message, for the meter.
-const FRAME_CHARS: usize = 330;
 /// Text shorter than this is not looked for in what was read (a match would say little).
 const COPIED_MIN: usize = 24;
 
@@ -128,13 +126,32 @@ fn read_by_steps(steps: &[JsonValue], out: &mut Vec<String>) {
     }
 }
 
+/// The skills whose text the model was given, by `/name` or by its own choice.
+fn read_by_skills<'a>(records: impl Iterator<Item = &'a JsonObject>, out: &mut Vec<String>) {
+    for record in records {
+        if text_of(record, "status").as_deref() == Some("loaded") {
+            let name = text_of(record, "name").unwrap_or_else(|| "(unnamed)".to_owned());
+            add_word(out, format!("the skill {name}"));
+        }
+    }
+}
+
 /// What went with a question by itself.
-fn read_with_question(knowledge: Option<&Value>, workspace: bool, out: &mut Vec<String>) {
-    if knowledge
-        .and_then(|k| k["passages"].as_array())
-        .is_some_and(|p| !p.is_empty())
-    {
+fn read_with_question(
+    knowledge: Option<&Value>,
+    memory: Option<&Value>,
+    workspace: bool,
+    out: &mut Vec<String>,
+) {
+    let any = |part: Option<&Value>, key: &str| {
+        part.and_then(|p| p[key].as_array())
+            .is_some_and(|list| !list.is_empty())
+    };
+    if any(knowledge, "passages") {
         add_word(out, "knowledge passages");
+    }
+    if any(memory, "memories") {
+        add_word(out, "saved notes");
     }
     if workspace {
         add_word(out, "files in the workspace");
@@ -150,9 +167,14 @@ fn read_in(message: &Message) -> Vec<String> {
     if let Some(record) = message.get("request").map(JsonValue::to_serde_json) {
         read_with_question(
             record.get("knowledge"),
-            record.pointer("/workspaceContext/message").is_some(),
+            record.get("memory"),
+            record.pointer("/workspaceContext/message").is_some()
+                || record.get("workspaceContextSent").is_some(),
             &mut out,
         );
+    }
+    if let Some(skills) = message.get("skills").and_then(JsonValue::as_array) {
+        read_by_skills(skills.iter().filter_map(JsonValue::as_object), &mut out);
     }
     if let Some(steps) = message.get("lookups").and_then(JsonValue::as_array) {
         read_by_steps(steps, &mut out);
@@ -167,9 +189,11 @@ fn read_before(run: &TurnRun, chat: &Chat, steps: &[JsonValue]) -> (Vec<String>,
     let mut reply = question.map_or_else(Vec::new, |i| read_in(&messages[i]));
     read_with_question(
         run.record.knowledge.as_ref(),
+        run.record.memory.as_ref(),
         run.context_message.is_some(),
         &mut reply,
     );
+    read_by_skills(run.skills.records.iter(), &mut reply);
     read_by_steps(steps, &mut reply);
     let mut earlier = Vec::new();
     for message in &messages[..question.unwrap_or(0)] {
@@ -263,12 +287,9 @@ impl ChatService {
             limits,
             self.policy,
             "memory",
-            |before, per| {
-                let most = self
-                    .memory
-                    .size(&setup.memory, per)
-                    .min(room(setup, wanted, before, per));
-                if most == 0 { 0 } else { most + FRAME_CHARS }
+            |before, per| match self.memory.size(&setup.memory, per) {
+                0 => 0,
+                all => (all + select::frame_size()).min(room(setup, wanted, before, per)),
             },
         );
     }
@@ -691,9 +712,13 @@ impl ChatService {
         }))
     }
 
-    /// Adds the notes of a Markdown file I choose to a scope.
-    pub fn memory_import(&self, scope: &str) -> Result<Value, String> {
+    /// Reads the notes of a Markdown file I choose, to be shown first; with `confirm`, the id
+    /// they were shown under, saves them.
+    pub fn memory_import(&self, scope: &str, confirm: Option<&str>) -> Result<Value, String> {
         let scope = self.scope_from_page(scope)?;
+        if let Some(id) = confirm {
+            return self.memory.import(&scope, id);
+        }
         let picker = self
             .picker
             .as_ref()
@@ -714,6 +739,6 @@ impl ChatService {
         let name = file
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        self.memory.import(&scope, &name, &text)
+        self.memory.read_import(&scope, &name, &text)
     }
 }
