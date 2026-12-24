@@ -90,8 +90,8 @@ IDs (F1…F22) used below.
     card was known to be waiting, and smaller ones. The fixes have not been reviewed.
   - **Not checked:** the real window, a real model, a screen reader, Linux.
 
-- **MCP plug-ins (D20), first version: built, unverified** (2026-12-24, branch
-  `t3/mcp-plugins`, with `main` merged in; the findings of two security reviews and of the
+- **MCP plug-ins (D20), first version: merged, unverified in the real window** (2026-12-24;
+  the findings of two security reviews and of the
   re-check are fixed, the last fixes are not reviewed again). Rust in `app/src-tauri/src/mcp/`
   (`config` stored entries, `seal` the key that proves a confirmation, `launch` file checks and start, `client` JSON-RPC over stdio,
   `manager` lifecycle, `offer` tools per reply, `service`/`bridge` commands, `presets`), the
