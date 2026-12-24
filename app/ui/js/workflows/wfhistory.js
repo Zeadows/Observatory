@@ -11,7 +11,7 @@ const JOIN_MS = 1500;
  *   push(state, joinKey)  a new step; the same joinKey soon after the last one joins it
  *   undo() / redo()       the state to go to, or null
  */
-export function createHistory(state, { key, now = () => Date.now() } = {}) {
+export function createUndo(state, { key, now = () => Date.now() } = {}) {
   const pack = (s) => ({ key: key(s.doc), text: JSON.stringify(s.doc), selected: s.selected ?? [] });
   const unpack = (e) => ({ doc: JSON.parse(e.text), selected: e.selected });
   let steps = [pack(state)];

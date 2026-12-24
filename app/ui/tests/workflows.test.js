@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as D from '../js/workflows/wfdoc.js';
-import { createHistory } from '../js/workflows/wfhistory.js';
+import { createUndo } from '../js/workflows/wfhistory.js';
 import { boxChoices, boxScore, socketFor } from '../js/workflows/wfsearch.js';
 import { WF_KEYS, wfCommand, wfKeyOf, wfShortcutList } from '../js/workflows/wfkeys.js';
 import { applyRunEvent, isRunning, runFrom, runProgress, stateLine, tookText, wireCard } from '../js/workflows/wfrun.js';
@@ -93,7 +93,7 @@ test('boxes are read by column, then from the top', () => {
 test('undo and redo give back exactly what was there', () => {
   let now = 0;
   const first = docOf([box('b1', 'text', { text: '' })]);
-  const h = createHistory({ doc: first }, { key: D.contentKey, now: () => now });
+  const h = createUndo({ doc: first }, { key: D.contentKey, now: () => now });
   const typed = (text) => docOf([box('b1', 'text', { text })]);
   assert.equal(h.push({ doc: structuredClone(first) }), false, 'no change is no step');
   // Looking around is not a step either.
@@ -116,7 +116,7 @@ test('undo and redo give back exactly what was there', () => {
 });
 
 test('undo keeps a bounded number of steps', () => {
-  const h = createHistory({ doc: docOf([]) }, { key: D.contentKey });
+  const h = createUndo({ doc: docOf([]) }, { key: D.contentKey });
   for (let i = 0; i < 400; i++) h.push({ doc: docOf([box('b1', 'text', { text: String(i) })]) });
   let steps = 0;
   while (h.undo()) steps += 1;
