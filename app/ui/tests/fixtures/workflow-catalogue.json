@@ -1,0 +1,1506 @@
+{
+  "boxes": [
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Words you type here.",
+      "id": "text",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        }
+      ],
+      "settings": [
+        {
+          "default": "",
+          "field": "text",
+          "hint": "Type here",
+          "id": "text",
+          "label": "Text"
+        }
+      ],
+      "title": "Text",
+      "words": "string prompt write"
+    },
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "A number. Drag it sideways, or click to type.",
+      "id": "number",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "number",
+          "kind": "number",
+          "label": "Number"
+        }
+      ],
+      "settings": [
+        {
+          "default": 0.0,
+          "field": "number",
+          "id": "number",
+          "label": "Number",
+          "max": 1000000000.0,
+          "min": -1000000000.0,
+          "step": 1.0
+        }
+      ],
+      "title": "Number",
+      "words": "value amount"
+    },
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "On or off.",
+      "id": "toggle",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "on",
+          "kind": "toggle",
+          "label": "On"
+        }
+      ],
+      "settings": [
+        {
+          "default": false,
+          "field": "toggle",
+          "id": "on",
+          "label": "On"
+        }
+      ],
+      "title": "Toggle",
+      "words": "switch boolean yes no"
+    },
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Reads one text file you choose, each time it runs. For PDFs, use Search knowledge.",
+      "id": "file",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        },
+        {
+          "id": "name",
+          "kind": "text",
+          "label": "Name"
+        }
+      ],
+      "settings": [
+        {
+          "field": "file",
+          "id": "file",
+          "label": "File"
+        }
+      ],
+      "title": "File",
+      "words": "open read document"
+    },
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Reads the text files in a folder. Each file has a name and its text.",
+      "id": "folder",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "files",
+          "kind": "list",
+          "label": "Files"
+        },
+        {
+          "id": "names",
+          "kind": "list",
+          "label": "Names"
+        }
+      ],
+      "settings": [
+        {
+          "field": "folder",
+          "id": "folder",
+          "label": "Folder"
+        },
+        {
+          "default": "",
+          "field": "line",
+          "help": "Such as .md .txt. Empty: every text file.",
+          "hint": "every text file",
+          "id": "endings",
+          "label": "Only names ending in"
+        },
+        {
+          "default": true,
+          "field": "toggle",
+          "id": "inside",
+          "label": "Folders inside it too"
+        },
+        {
+          "default": 50.0,
+          "field": "number",
+          "help": "The rest are left out, and the run log says so.",
+          "id": "most",
+          "label": "Most files",
+          "max": 1000.0,
+          "min": 1.0,
+          "step": 1.0
+        }
+      ],
+      "title": "Folder",
+      "words": "directory files documents list"
+    },
+    {
+      "category": "Inputs",
+      "dynamic": {
+        "rule": "value",
+        "setting": "kind"
+      },
+      "help": "Asks you for a value each time you press Run.",
+      "id": "variable",
+      "inputs": [],
+      "outputs": [],
+      "settings": [
+        {
+          "default": "",
+          "field": "line",
+          "help": "What it is called when it asks.",
+          "hint": "Topic",
+          "id": "name",
+          "label": "Name"
+        },
+        {
+          "default": "text",
+          "field": "choice",
+          "id": "kind",
+          "label": "Kind",
+          "options": [
+            [
+              "text",
+              "Text"
+            ],
+            [
+              "number",
+              "Number"
+            ],
+            [
+              "toggle",
+              "On or off"
+            ]
+          ]
+        },
+        {
+          "default": "",
+          "field": "text",
+          "hint": "Empty",
+          "id": "value",
+          "label": "Starts as"
+        }
+      ],
+      "title": "Variable",
+      "words": "input ask parameter question"
+    },
+    {
+      "category": "AI",
+      "dynamic": {
+        "rule": "slots",
+        "setting": "prompt"
+      },
+      "help": "Sends a prompt to a model. Write {{name}} in the prompt to add an input.",
+      "id": "ask",
+      "inputs": [
+        {
+          "id": "data",
+          "kind": "any",
+          "label": "Data"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        }
+      ],
+      "settings": [
+        {
+          "field": "model",
+          "help": "Empty: your default chat model.",
+          "id": "model",
+          "label": "Model"
+        },
+        {
+          "default": "",
+          "field": "text",
+          "help": "How the model should behave.",
+          "hint": "Optional",
+          "id": "system",
+          "label": "System text"
+        },
+        {
+          "default": "",
+          "field": "text",
+          "hint": "What to ask. {{name}} adds an input",
+          "id": "prompt",
+          "label": "Prompt"
+        },
+        {
+          "default": "model",
+          "field": "choice",
+          "help": "For models that can think before they answer.",
+          "id": "think",
+          "label": "Thinking",
+          "options": [
+            [
+              "model",
+              "As in Settings"
+            ],
+            [
+              "on",
+              "On"
+            ],
+            [
+              "off",
+              "Off"
+            ]
+          ]
+        },
+        {
+          "field": "optional",
+          "help": "Lower is steadier, higher is more varied.",
+          "id": "temperature",
+          "label": "Temperature",
+          "max": 2.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "id": "num_predict",
+          "label": "Most tokens to write",
+          "max": 131072.0,
+          "min": 1.0,
+          "more": true,
+          "step": 64.0
+        },
+        {
+          "field": "optional",
+          "help": "How much the model can read at once. More needs more graphics memory.",
+          "id": "num_ctx",
+          "label": "Context length",
+          "max": 1048576.0,
+          "min": 512.0,
+          "more": true,
+          "step": 1024.0
+        },
+        {
+          "field": "optional",
+          "id": "top_p",
+          "label": "Top P",
+          "max": 1.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "id": "top_k",
+          "label": "Top K",
+          "max": 1000.0,
+          "min": 0.0,
+          "more": true,
+          "step": 1.0
+        },
+        {
+          "field": "optional",
+          "id": "min_p",
+          "label": "Min P",
+          "max": 1.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.01
+        },
+        {
+          "field": "optional",
+          "id": "repeat_penalty",
+          "label": "Repeat penalty",
+          "max": 2.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "id": "presence_penalty",
+          "label": "Presence penalty",
+          "max": 2.0,
+          "min": -2.0,
+          "more": true,
+          "step": 0.1
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "help": "Off: when nothing changed, the last answer is used again.",
+          "id": "fresh",
+          "label": "Ask again every run",
+          "more": true
+        }
+      ],
+      "title": "Ask a model",
+      "words": "llm chat generate prompt ollama"
+    },
+    {
+      "category": "AI",
+      "dynamic": {
+        "rule": "fields",
+        "setting": "fields"
+      },
+      "help": "Asks a model to find these fields in a text. One field on each line, as name: type.",
+      "id": "fields",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "data",
+          "kind": "data",
+          "label": "All fields"
+        }
+      ],
+      "settings": [
+        {
+          "field": "model",
+          "help": "Empty: your default chat model.",
+          "id": "model",
+          "label": "Model"
+        },
+        {
+          "default": "title: text\nsummary: text",
+          "field": "text",
+          "help": "Types: text, number, toggle, list, data. A JSON schema works too.",
+          "hint": "name: type",
+          "id": "fields",
+          "label": "Fields"
+        },
+        {
+          "default": "",
+          "field": "text",
+          "hint": "Optional",
+          "id": "about",
+          "label": "What to look for"
+        },
+        {
+          "default": "model",
+          "field": "choice",
+          "help": "For models that can think before they answer.",
+          "id": "think",
+          "label": "Thinking",
+          "options": [
+            [
+              "model",
+              "As in Settings"
+            ],
+            [
+              "on",
+              "On"
+            ],
+            [
+              "off",
+              "Off"
+            ]
+          ]
+        },
+        {
+          "field": "optional",
+          "help": "Lower is steadier, higher is more varied.",
+          "id": "temperature",
+          "label": "Temperature",
+          "max": 2.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "id": "num_predict",
+          "label": "Most tokens to write",
+          "max": 131072.0,
+          "min": 1.0,
+          "more": true,
+          "step": 64.0
+        },
+        {
+          "field": "optional",
+          "help": "How much the model can read at once. More needs more graphics memory.",
+          "id": "num_ctx",
+          "label": "Context length",
+          "max": 1048576.0,
+          "min": 512.0,
+          "more": true,
+          "step": 1024.0
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "help": "Off: when nothing changed, the last answer is used again.",
+          "id": "fresh",
+          "label": "Ask again every run",
+          "more": true
+        }
+      ],
+      "title": "Fill in fields",
+      "words": "structured output json schema extract data"
+    },
+    {
+      "category": "AI",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Finds passages for a question in your knowledge collections.",
+      "id": "knowledge",
+      "inputs": [
+        {
+          "id": "question",
+          "kind": "text",
+          "label": "Question",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "passages",
+          "kind": "text",
+          "label": "Passages"
+        },
+        {
+          "id": "sources",
+          "kind": "list",
+          "label": "Sources"
+        },
+        {
+          "id": "found",
+          "kind": "toggle",
+          "label": "Found any"
+        }
+      ],
+      "settings": [
+        {
+          "field": "collections",
+          "id": "collections",
+          "label": "Collections"
+        },
+        {
+          "default": 6000.0,
+          "field": "slider",
+          "help": "How much text the passages may have in all.",
+          "id": "most",
+          "label": "Most characters",
+          "max": 40000.0,
+          "min": 1000.0,
+          "step": 500.0
+        }
+      ],
+      "title": "Search knowledge",
+      "words": "rag documents collection pdf retrieve"
+    },
+    {
+      "category": "AI",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Makes a text shorter with a model.",
+      "id": "summarise",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Summary"
+        }
+      ],
+      "settings": [
+        {
+          "field": "model",
+          "help": "Empty: your default chat model.",
+          "id": "model",
+          "label": "Model"
+        },
+        {
+          "default": "short",
+          "field": "choice",
+          "id": "length",
+          "label": "Length",
+          "options": [
+            [
+              "line",
+              "One sentence"
+            ],
+            [
+              "short",
+              "A short paragraph"
+            ],
+            [
+              "points",
+              "Up to seven points"
+            ],
+            [
+              "long",
+              "A page"
+            ]
+          ]
+        },
+        {
+          "default": "",
+          "field": "line",
+          "hint": "Optional",
+          "id": "about",
+          "label": "Pay attention to"
+        },
+        {
+          "default": "model",
+          "field": "choice",
+          "help": "For models that can think before they answer.",
+          "id": "think",
+          "label": "Thinking",
+          "options": [
+            [
+              "model",
+              "As in Settings"
+            ],
+            [
+              "on",
+              "On"
+            ],
+            [
+              "off",
+              "Off"
+            ]
+          ]
+        },
+        {
+          "field": "optional",
+          "help": "Lower is steadier, higher is more varied.",
+          "id": "temperature",
+          "label": "Temperature",
+          "max": 2.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "id": "num_predict",
+          "label": "Most tokens to write",
+          "max": 131072.0,
+          "min": 1.0,
+          "more": true,
+          "step": 64.0
+        },
+        {
+          "field": "optional",
+          "help": "How much the model can read at once. More needs more graphics memory.",
+          "id": "num_ctx",
+          "label": "Context length",
+          "max": 1048576.0,
+          "min": 512.0,
+          "more": true,
+          "step": 1024.0
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "help": "Off: when nothing changed, the last answer is used again.",
+          "id": "fresh",
+          "label": "Ask again every run",
+          "more": true
+        }
+      ],
+      "title": "Summarise",
+      "words": "summary shorten summarize"
+    },
+    {
+      "category": "AI",
+      "dynamic": {
+        "rule": "cases",
+        "setting": "kinds"
+      },
+      "help": "A model picks one kind for a text, and the text leaves by that output.",
+      "id": "classify",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        },
+        {
+          "id": "pass",
+          "kind": "any",
+          "label": "Send on"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "kind",
+          "kind": "text",
+          "label": "Kind"
+        }
+      ],
+      "settings": [
+        {
+          "field": "model",
+          "help": "Empty: your default chat model.",
+          "id": "model",
+          "label": "Model"
+        },
+        {
+          "default": "Work\nPersonal",
+          "field": "text",
+          "help": "One on each line. Each gets its own output.",
+          "hint": "One on each line",
+          "id": "kinds",
+          "label": "Kinds"
+        },
+        {
+          "default": "",
+          "field": "text",
+          "hint": "Optional",
+          "id": "about",
+          "label": "How to choose"
+        },
+        {
+          "default": "model",
+          "field": "choice",
+          "help": "For models that can think before they answer.",
+          "id": "think",
+          "label": "Thinking",
+          "options": [
+            [
+              "model",
+              "As in Settings"
+            ],
+            [
+              "on",
+              "On"
+            ],
+            [
+              "off",
+              "Off"
+            ]
+          ]
+        },
+        {
+          "field": "optional",
+          "help": "Lower is steadier, higher is more varied.",
+          "id": "temperature",
+          "label": "Temperature",
+          "max": 2.0,
+          "min": 0.0,
+          "more": true,
+          "step": 0.05
+        },
+        {
+          "field": "optional",
+          "help": "How much the model can read at once. More needs more graphics memory.",
+          "id": "num_ctx",
+          "label": "Context length",
+          "max": 1048576.0,
+          "min": 512.0,
+          "more": true,
+          "step": 1024.0
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "help": "Off: when nothing changed, the last answer is used again.",
+          "id": "fresh",
+          "label": "Ask again every run",
+          "more": true
+        }
+      ],
+      "title": "Sort into kinds",
+      "words": "classify route category label triage"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Sends the value one way or the other. The way not taken is skipped.",
+      "id": "if",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        },
+        {
+          "id": "pass",
+          "kind": "any",
+          "label": "Send on"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "yes",
+          "kind": "any",
+          "label": "Yes"
+        },
+        {
+          "id": "no",
+          "kind": "any",
+          "label": "No"
+        }
+      ],
+      "settings": [
+        {
+          "default": "filled",
+          "field": "choice",
+          "id": "test",
+          "label": "If the value",
+          "options": [
+            [
+              "filled",
+              "has something in it"
+            ],
+            [
+              "equals",
+              "is"
+            ],
+            [
+              "contains",
+              "contains"
+            ],
+            [
+              "matches",
+              "matches the pattern"
+            ],
+            [
+              "more",
+              "is more than"
+            ],
+            [
+              "less",
+              "is less than"
+            ]
+          ]
+        },
+        {
+          "default": "",
+          "field": "line",
+          "hint": "",
+          "id": "than",
+          "label": "Compare with"
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "id": "case",
+          "label": "Match capitals"
+        }
+      ],
+      "title": "If",
+      "words": "condition branch compare test"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "cases",
+        "setting": "cases"
+      },
+      "help": "Sends the value out by the case it equals. One case on each line.",
+      "id": "switch",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        },
+        {
+          "id": "pass",
+          "kind": "any",
+          "label": "Send on"
+        }
+      ],
+      "outputs": [],
+      "settings": [
+        {
+          "default": "yes\nno",
+          "field": "text",
+          "help": "Capitals don’t matter.",
+          "hint": "One on each line",
+          "id": "cases",
+          "label": "Cases"
+        }
+      ],
+      "title": "Switch",
+      "words": "case route branch"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Runs the boxes after Item once for each thing in a list. Wire the last of them back into Result.",
+      "id": "loop",
+      "inputs": [
+        {
+          "id": "list",
+          "kind": "list",
+          "label": "List",
+          "required": true
+        },
+        {
+          "id": "result",
+          "kind": "any",
+          "label": "Result"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "item",
+          "kind": "any",
+          "label": "Item"
+        },
+        {
+          "id": "number",
+          "kind": "number",
+          "label": "Number"
+        },
+        {
+          "id": "results",
+          "kind": "list",
+          "label": "Results"
+        }
+      ],
+      "settings": [
+        {
+          "default": 20.0,
+          "field": "number",
+          "help": "It stops there, and the run log says so.",
+          "id": "most",
+          "label": "Most times",
+          "max": 1000.0,
+          "min": 1.0,
+          "step": 1.0
+        },
+        {
+          "default": "stop",
+          "field": "choice",
+          "id": "failed",
+          "label": "If one fails",
+          "options": [
+            [
+              "stop",
+              "Stop the run"
+            ],
+            [
+              "skip",
+              "Leave it out and go on"
+            ]
+          ]
+        }
+      ],
+      "title": "Loop over a list",
+      "words": "for each repeat iterate map"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "count",
+        "setting": "count"
+      },
+      "help": "Brings branches back together.",
+      "id": "merge",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value"
+        }
+      ],
+      "settings": [
+        {
+          "default": "first",
+          "field": "choice",
+          "id": "take",
+          "label": "Take",
+          "options": [
+            [
+              "first",
+              "The first that arrived"
+            ],
+            [
+              "list",
+              "All, as a list"
+            ],
+            [
+              "text",
+              "All, as one text"
+            ]
+          ]
+        },
+        {
+          "default": 2.0,
+          "field": "number",
+          "id": "count",
+          "label": "Inputs",
+          "max": 12.0,
+          "min": 2.0,
+          "step": 1.0
+        }
+      ],
+      "title": "Merge",
+      "words": "join combine either"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "slots",
+        "setting": "text"
+      },
+      "help": "Fills a text in. Each {{name}} is an input. {{name.part}} takes one part of it.",
+      "id": "template",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        }
+      ],
+      "settings": [
+        {
+          "default": "Hello {{name}}",
+          "field": "text",
+          "hint": "{{name}} adds an input",
+          "id": "text",
+          "label": "Text"
+        }
+      ],
+      "title": "Template",
+      "words": "format fill text concat"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Cuts a text into a list. Empty parts are left out.",
+      "id": "split",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "list",
+          "kind": "list",
+          "label": "List"
+        },
+        {
+          "id": "count",
+          "kind": "number",
+          "label": "How many"
+        }
+      ],
+      "settings": [
+        {
+          "default": "lines",
+          "field": "choice",
+          "id": "at",
+          "label": "Cut at",
+          "options": [
+            [
+              "lines",
+              "Every line"
+            ],
+            [
+              "paragraphs",
+              "Empty lines"
+            ],
+            [
+              "mark",
+              "This text"
+            ]
+          ]
+        },
+        {
+          "default": ",",
+          "field": "line",
+          "help": "\\n is a new line.",
+          "hint": "",
+          "id": "mark",
+          "label": "Text to cut at"
+        }
+      ],
+      "title": "Split text",
+      "words": "lines paragraphs separate"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Makes one text from a list.",
+      "id": "join",
+      "inputs": [
+        {
+          "id": "list",
+          "kind": "list",
+          "label": "List",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        }
+      ],
+      "settings": [
+        {
+          "default": "\\n",
+          "field": "line",
+          "help": "\\n is a new line.",
+          "hint": "nothing",
+          "id": "mark",
+          "label": "Put between them"
+        }
+      ],
+      "title": "Join text",
+      "words": "concat combine lines"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Finds text that matches a regular expression. With a ( ) group, it takes the group.",
+      "id": "extract",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "first",
+          "kind": "text",
+          "label": "First"
+        },
+        {
+          "id": "all",
+          "kind": "list",
+          "label": "All"
+        },
+        {
+          "id": "found",
+          "kind": "toggle",
+          "label": "Found any"
+        }
+      ],
+      "settings": [
+        {
+          "default": "",
+          "field": "line",
+          "hint": "\\d{4}-\\d{2}-\\d{2}",
+          "id": "pattern",
+          "label": "Pattern"
+        },
+        {
+          "default": true,
+          "field": "toggle",
+          "id": "case",
+          "label": "Match capitals"
+        }
+      ],
+      "title": "Find a pattern",
+      "words": "regex regular expression extract match"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Takes one part of some data, such as name or items.0.title. JSON text works too.",
+      "id": "json-get",
+      "inputs": [
+        {
+          "id": "data",
+          "kind": "any",
+          "label": "Data",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value"
+        },
+        {
+          "id": "found",
+          "kind": "toggle",
+          "label": "Found it"
+        }
+      ],
+      "settings": [
+        {
+          "default": "",
+          "field": "line",
+          "help": "Empty: all of it.",
+          "hint": "items.0.title",
+          "id": "path",
+          "label": "Part"
+        }
+      ],
+      "title": "Take from data",
+      "words": "json path field get"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Puts a value into some data, or starts new data with it.",
+      "id": "json-set",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        },
+        {
+          "id": "data",
+          "kind": "data",
+          "label": "Data"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "data",
+          "kind": "data",
+          "label": "Data"
+        }
+      ],
+      "settings": [
+        {
+          "default": "",
+          "field": "line",
+          "hint": "name",
+          "id": "path",
+          "label": "Part"
+        }
+      ],
+      "title": "Put in data",
+      "words": "json path field set build"
+    },
+    {
+      "category": "Logic",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Waits, then sends the value on.",
+      "id": "delay",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value"
+        }
+      ],
+      "settings": [
+        {
+          "default": 1.0,
+          "field": "number",
+          "id": "seconds",
+          "label": "Seconds",
+          "max": 3600.0,
+          "min": 0.0,
+          "step": 1.0
+        }
+      ],
+      "title": "Wait",
+      "words": "delay pause sleep time"
+    },
+    {
+      "category": "Human",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Stops, shows you the value and waits for yes or no.",
+      "id": "approve",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "yes",
+          "kind": "any",
+          "label": "Yes"
+        },
+        {
+          "id": "no",
+          "kind": "any",
+          "label": "No"
+        }
+      ],
+      "settings": [
+        {
+          "default": "Go on with this?",
+          "field": "line",
+          "hint": "",
+          "id": "question",
+          "label": "Question"
+        }
+      ],
+      "title": "Ask me first",
+      "words": "approve confirm check review human"
+    },
+    {
+      "category": "Human",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Stops and waits for you to write something.",
+      "id": "ask-me",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Show me"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text"
+        }
+      ],
+      "settings": [
+        {
+          "default": "What should it say?",
+          "field": "line",
+          "hint": "",
+          "id": "question",
+          "label": "Question"
+        },
+        {
+          "default": false,
+          "field": "toggle",
+          "help": "So you can change it instead of writing it again.",
+          "id": "edit",
+          "label": "Start with the shown text"
+        }
+      ],
+      "title": "Ask me for text",
+      "words": "input type human answer edit"
+    },
+    {
+      "category": "Outputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Shows a value in the box.",
+      "id": "show",
+      "inputs": [
+        {
+          "id": "value",
+          "kind": "any",
+          "label": "Value",
+          "required": true
+        }
+      ],
+      "output": true,
+      "outputs": [],
+      "settings": [
+        {
+          "default": "markdown",
+          "field": "choice",
+          "id": "as",
+          "label": "Show as",
+          "options": [
+            [
+              "markdown",
+              "Formatted text"
+            ],
+            [
+              "plain",
+              "Plain text"
+            ]
+          ]
+        }
+      ],
+      "title": "Show",
+      "words": "display preview view print result"
+    },
+    {
+      "category": "Outputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Writes text to a file you choose here. It can’t write anywhere else.",
+      "id": "save",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "output": true,
+      "outputs": [],
+      "settings": [
+        {
+          "field": "save",
+          "id": "file",
+          "label": "File"
+        },
+        {
+          "default": "replace",
+          "field": "choice",
+          "id": "how",
+          "label": "Each run",
+          "options": [
+            [
+              "replace",
+              "Replaces the file"
+            ],
+            [
+              "add",
+              "Adds to the end"
+            ],
+            [
+              "number",
+              "Makes a numbered copy"
+            ]
+          ]
+        }
+      ],
+      "title": "Save to file",
+      "words": "write export disk"
+    },
+    {
+      "category": "Outputs",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Puts text into a chat, to go on from there.",
+      "id": "chat",
+      "inputs": [
+        {
+          "id": "text",
+          "kind": "text",
+          "label": "Text",
+          "required": true
+        }
+      ],
+      "output": true,
+      "outputs": [],
+      "settings": [
+        {
+          "field": "chat",
+          "id": "chat",
+          "label": "Chat"
+        }
+      ],
+      "title": "Send to chat",
+      "words": "conversation message continue"
+    },
+    {
+      "category": "Notes",
+      "dynamic": {
+        "rule": "none"
+      },
+      "help": "Words for yourself. It does nothing in a run.",
+      "id": "note",
+      "inputs": [],
+      "outputs": [],
+      "settings": [
+        {
+          "default": "",
+          "field": "text",
+          "hint": "Write a note",
+          "id": "text",
+          "label": "Note"
+        }
+      ],
+      "still": true,
+      "title": "Note",
+      "words": "comment sticky text"
+    }
+  ],
+  "categories": [
+    "Inputs",
+    "AI",
+    "Logic",
+    "Human",
+    "Outputs",
+    "Notes"
+  ],
+  "limits": {
+    "boxes": 2000,
+    "groups": 500,
+    "name": 80,
+    "text": 200000,
+    "wires": 8000
+  }
+}

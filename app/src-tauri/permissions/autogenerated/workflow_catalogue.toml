@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workflow-catalogue"
+description = "Enables the workflow_catalogue command without any pre-configured scope."
+commands.allow = ["workflow_catalogue"]
+
+[[permission]]
+identifier = "deny-workflow-catalogue"
+description = "Denies the workflow_catalogue command without any pre-configured scope."
+commands.deny = ["workflow_catalogue"]

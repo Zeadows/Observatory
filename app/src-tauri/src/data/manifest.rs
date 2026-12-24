@@ -59,6 +59,7 @@ pub fn known() -> BTreeMap<String, u64> {
         ("skills", 1),
         ("trash", 1),
         ("knowledge", 1),
+        ("workflows", 1),
         ("memory", 1),
     ]
     .into_iter()
@@ -215,9 +216,9 @@ fn store_files(data: &Path, store: &str) -> Result<Vec<String>, String> {
                 ("settings", ["settings.json"]) => true,
                 ("skills", ["skills", .., last]) => last.ends_with(".md"),
                 ("trash", ["trash", _, "entry.json"]) => true,
-                ("knowledge", ["knowledge", _, name]) | ("memory", ["memory", name]) => {
-                    !name.contains(".damaged-")
-                }
+                ("knowledge", ["knowledge", _, name])
+                | ("workflows", ["workflows", .., name])
+                | ("memory", ["memory", name]) => !name.contains(".damaged-"),
                 _ => false,
             }
         })

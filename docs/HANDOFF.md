@@ -16,6 +16,30 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
+- **S17 Workflows part 1 is built on branch `t3/workflows-graph`, not merged.**
+  Labs › Workflows: a node graph with its own engine. Design and reasons:
+  `docs/architecture/2026-12-24-workflows.md`; commands, events and files: the contract doc,
+  "Stage S17". Rust: `app/src-tauri/src/workflows/`. Page: `app/ui/js/pages/workflows.js`,
+  `app/ui/js/workflows/`, `css/workflows.css`. Canvas: litegraph 0.17.2 (MIT), vendored
+  unchanged in `app/ui/vendor/litegraph/`; no later version may be taken, they are GPL.
+  - Both reviews (the editor, and safety) are done and their findings are fixed. The safety fixes have not
+    been reviewed again.
+    `app/ui/tests/workflows-editor.test.js` runs the real editor on the vendored library with a stub page
+    (`wf-stage.js`): add a case there for anything about undo, groups, pasting or pressing.
+  - A new box is an entry in `catalogue.rs`, a function in `boxes/` and, only if it draws something
+    of its own, a few lines in `wffield.js`. After that, run the test
+    `the_pages_copy_of_the_catalogue_is_right` with `WRITE_FIXTURES=1`, and add a case to `workflow-sockets.json`.
+  - The library declares its hooks as class fields, which hide methods of a subclass: assign them in
+    `WfCanvas`'s constructor. It also stops `pointerup` before the canvas element hears it.
+  - Not verified: the real window (WebView2 and WebKitGTK), the system file dialogs, a real model, a
+    trackpad, a screen reader, a screen with scaling, Game mode with a real game, and Linux. The page was
+    only driven in a headless browser with mock data (`app/preview`, flags `wf…` in `mock.js`), where
+    400 boxes drew in about 6 ms a frame.
+  - Knowledge collections and both kinds of connection are the shared ones: `KnowledgeService::retrieve`
+    and `remote_ollama::Destination`. A box never offers tools, plug-in tools included.
+  - Left out on purpose: the coding agent as a box, PDFs in File and Folder, pinch on a touch screen.
+    Part 2 is images (stable-diffusion.cpp) and the MIT templates.
+
 - **S18a quick ask and the tray are merged to main (2026-12-24, reviewed once, CI green on Windows and Linux; built on branch `t3/quick-ask-tray`, main with the MCP
   plug-ins merged in).** Design, Linux findings and the manual checklist:
   `docs/architecture/2026-12-24-quick-ask-and-tray.md`; commands: the contract doc, "Stage S18a".

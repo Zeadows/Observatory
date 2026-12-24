@@ -79,7 +79,7 @@ impl ChatState {
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// Removes temporary files that interrupted saves left in the data folder (settings), the
-/// chats, uploads, exports, knowledge, memory and skills folders (skills: two levels down, never through a
+/// chats, uploads, exports, knowledge, workflows, memory and skills folders (skills: two levels down, never through a
 /// link), and moves upload data files that never got their
 /// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
 pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<String> {
@@ -122,6 +122,16 @@ pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<St
     if knowledge > 0 {
         notes.push(format!(
             "start-up: removed {knowledge} temporary file(s) left by an interrupted save in knowledge"
+        ));
+    }
+    let workflows = crate::workflows::store::WorkflowStore::new(
+        paths.workflows.clone(),
+        paths.workflow_reviews.clone(),
+    )
+    .sweep_temp_files(STALE_AFTER);
+    if workflows > 0 {
+        notes.push(format!(
+            "start-up: removed {workflows} temporary file(s) left by an interrupted save in workflows"
         ));
     }
     let memory = service.memory().store().sweep_temp_files(STALE_AFTER);

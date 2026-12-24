@@ -1,0 +1,226 @@
+{
+ "format": "observatory-workflow",
+ "version": 1,
+ "name": "Folder of notes to one report",
+ "description": "Summarises each text file in a folder, then writes one report from the summaries.",
+ "boxes": [
+  {
+   "id": "note",
+   "type": "note",
+   "x": 0,
+   "y": 0,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "text": "Choose a folder in the first box, then press Run.\n\nThe loop takes up to 20 files. Change that in the Folder and Loop boxes."
+   }
+  },
+  {
+   "id": "folder",
+   "type": "folder",
+   "x": 0,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "endings": ".md .txt",
+    "most": 20
+   }
+  },
+  {
+   "id": "each",
+   "type": "loop",
+   "x": 280,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "title": "For each file",
+   "settings": {
+    "most": 20,
+    "failed": "skip"
+   }
+  },
+  {
+   "id": "text",
+   "type": "json-get",
+   "x": 560,
+   "y": 40,
+   "w": 240,
+   "h": 0,
+   "title": "Its text",
+   "settings": {
+    "path": "text"
+   }
+  },
+  {
+   "id": "sum",
+   "type": "summarise",
+   "x": 840,
+   "y": 40,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "length": "short"
+   }
+  },
+  {
+   "id": "part",
+   "type": "template",
+   "x": 560,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "title": "One part",
+   "settings": {
+    "text": "## {{file.name}}\n\n{{summary}}"
+   }
+  },
+  {
+   "id": "join",
+   "type": "join",
+   "x": 0,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "All parts",
+   "settings": {
+    "mark": "\\n\\n"
+   }
+  },
+  {
+   "id": "report",
+   "type": "ask",
+   "x": 280,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "Write the report",
+   "settings": {
+    "system": "You write clear reports in plain words.",
+    "prompt": "Write one report from the summaries in {{notes}}. Start with the main points, then group what belongs together. Name the file each point comes from."
+   }
+  },
+  {
+   "id": "show",
+   "type": "show",
+   "x": 560,
+   "y": 560,
+   "w": 520,
+   "h": 0,
+   "title": "Report",
+   "settings": {}
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": [
+    "folder",
+    "files"
+   ],
+   "to": [
+    "each",
+    "list"
+   ]
+  },
+  {
+   "id": "w2",
+   "from": [
+    "each",
+    "item"
+   ],
+   "to": [
+    "text",
+    "data"
+   ]
+  },
+  {
+   "id": "w3",
+   "from": [
+    "text",
+    "value"
+   ],
+   "to": [
+    "sum",
+    "text"
+   ]
+  },
+  {
+   "id": "w4",
+   "from": [
+    "each",
+    "item"
+   ],
+   "to": [
+    "part",
+    "slot.file"
+   ]
+  },
+  {
+   "id": "w5",
+   "from": [
+    "sum",
+    "text"
+   ],
+   "to": [
+    "part",
+    "slot.summary"
+   ]
+  },
+  {
+   "id": "w6",
+   "from": [
+    "part",
+    "text"
+   ],
+   "to": [
+    "each",
+    "result"
+   ]
+  },
+  {
+   "id": "w7",
+   "from": [
+    "each",
+    "results"
+   ],
+   "to": [
+    "join",
+    "list"
+   ]
+  },
+  {
+   "id": "w8",
+   "from": [
+    "join",
+    "text"
+   ],
+   "to": [
+    "report",
+    "slot.notes"
+   ]
+  },
+  {
+   "id": "w9",
+   "from": [
+    "report",
+    "text"
+   ],
+   "to": [
+    "show",
+    "value"
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "id": "g1",
+   "title": "For each file",
+   "color": "blue",
+   "x": 540,
+   "y": -44,
+   "w": 560,
+   "h": 510
+  }
+ ]
+}

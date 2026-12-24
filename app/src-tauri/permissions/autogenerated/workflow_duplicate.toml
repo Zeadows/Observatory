@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workflow-duplicate"
+description = "Enables the workflow_duplicate command without any pre-configured scope."
+commands.allow = ["workflow_duplicate"]
+
+[[permission]]
+identifier = "deny-workflow-duplicate"
+description = "Denies the workflow_duplicate command without any pre-configured scope."
+commands.deny = ["workflow_duplicate"]

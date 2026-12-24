@@ -88,8 +88,9 @@ test('after the conversation read files, every outbound link asks first and name
 
 test('rows that read files are marked, and every link click goes through the question', () => {
   const view = readFileSync(new URL('../js/chat/view.js', import.meta.url), 'utf8');
-  // Attachments on a user message, lookups on a stored reply, lookups on the live reply.
-  assert.equal((view.match(/dataset\.readFiles = '1'/g) ?? []).length, 3);
+  // Attachments on a user message, lookups on a stored reply, lookups on the live reply, text from a workflow.
+  assert.equal((view.match(/dataset\.readFiles = '1'/g) ?? []).length, 4);
+  assert.match(view, /msg\.fromWorkflow\) \{\s*(?:[^}]*\s)?el\.dataset\.readFiles/);
   assert.match(view, /msg\.attachments\?\.length\) \{\s*el\.dataset\.readFiles/);
   assert.match(view, /msg\.lookups\?\.length\) el\.dataset\.readFiles/);
   assert.match(view, /turn\.lookups\?\.length\) this\.el\.dataset\.readFiles/);

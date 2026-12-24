@@ -1,7 +1,7 @@
 import { $, el } from '../dom.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
-import { card, row, toggle } from '../settings/ui.js';
+import { button, card, row, toggle } from '../settings/ui.js';
 import { resetLine } from '../settings/resetrow.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildPluginsTab } from '../settings/pluginstab.js';
@@ -61,18 +61,27 @@ export function startLibrary(settings, { pulls = null } = {}) {
 }
 
 const EXPERIMENTS = [
+  ['labWorkflows', 'Workflows', 'Build a job from boxes and wires, and run it as often as you like.', 'openWorkflows'],
   ['labArena', 'Arena', 'Compare two answers to the same prompt.'],
   ['labBench', 'Bench', 'Run evaluations and compare model results.'],
-  ['labWorkflows', 'Workflows', 'Connect steps for a job you run more than once.'],
 ];
 
-export function startLabs(settings) {
+/** `open` holds what opens each feature that is there: { openWorkflows }. */
+export function startLabs(settings, open = {}) {
   const page = $('.page[data-page="labs"]');
   page.append(el('h2', 'set-card-title', 'Experimental features'));
+  const ready = card(page, 'Ready to try', 'These work, and may still change.');
   const preview = card(page, 'Coming later');
   const visibility = card(page, 'Show in Labs', 'Choose which features appear above.');
-  for (const [key, title, description] of EXPERIMENTS) {
-    const feature = row(preview, title, description);
+  for (const [key, title, description, opens] of EXPERIMENTS) {
+    const place = opens ? ready : preview;
+    const feature = row(place, title, description);
+    if (opens) {
+      const go = button('Open', 'btn');
+      go.setAttribute('aria-label', `Open ${title}`);
+      go.addEventListener('click', () => open[opens]?.());
+      feature.control.append(go);
+    }
     const preference = row(visibility, title);
     let saving = false;
     const save = async (value) => {
@@ -94,7 +103,7 @@ export function startLabs(settings) {
     function sync(current) {
       const shown = current?.interface?.[key] !== false;
       feature.row.hidden = !shown;
-      preview.hidden = [...preview.querySelectorAll('.set-row')].every((item) => item.hidden);
+      place.hidden = [...place.querySelectorAll('.set-row')].every((item) => item.hidden);
       control.input.checked = shown;
       control.input.disabled = !current || saving;
       reset.sync(shown);

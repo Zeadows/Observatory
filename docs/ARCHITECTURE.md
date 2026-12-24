@@ -54,7 +54,7 @@ Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settin
 `skills`, `dev` (the Coding tools: lookups, file changes with their Undo checkpoints,
 commands, workspace context and the path policy), `preview` (sandboxed HTML preview),
 `uploads`, `knowledge` (collections a chat may search; it shares `retrieval.rs` with the workspace
-context in `dev`), `memory` (notes about me and about a project; same shared ranking), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
+context in `dev`), `memory` (notes about me and about a project; same shared ranking), `workflows` (Labs: the node graph's documents, boxes and engine), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
 models, fit, tests, Discover), `local_ai`, `updates`, `diag` (app info, log export, self-test),
 `telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds the connections
 besides this PC's Ollama (Ollama on another computer, and my own server): addresses, approvals
@@ -98,6 +98,8 @@ names beside `settings.json`.
 | `uploads/` | attached files, in LOCAL's layout |
 | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | my skills and their audit trail (moved to the older copy past 512 KB) |
 | `knowledge/<id>/` | a knowledge collection (S16): `collection.json` (sources and one row per file) and one file of passages and vectors per source file; in backups. See `docs/architecture/2026-12-24-knowledge-collections.md` |
+| `workflows/<id>/`, `workflows/picks.json` | a workflow (S17): `workflow.json` and `run-<id>.json` for its last 20 runs; `picks.json` holds the files and folders chosen for boxes; in backups. See `docs/architecture/2026-12-24-workflows.md` |
+| `workflow-reviews.json` | what I agreed each workflow may do; not in backups |
 | `memory/about.json`, `memory/project-<hash>.json` | notes about me and about each project (H7), one file per scope; in backups. See `docs/architecture/2026-12-24-project-memory.md` |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |

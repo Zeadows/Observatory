@@ -800,6 +800,9 @@ pub fn transcript(
     for (m, h) in messages[first..=last].iter().zip(&history[first..=last]) {
         let mut entry = match m.role() {
             "user" => json!({ "user_message": m.content() }),
+            "assistant" if m.get("fromWorkflow").is_some() => {
+                json!({ "text_from_a_workflow": h.content })
+            }
             "assistant" => json!({ "assistant_reply": h.content }),
             _ => continue,
         };

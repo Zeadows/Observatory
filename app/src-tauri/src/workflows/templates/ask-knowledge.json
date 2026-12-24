@@ -1,0 +1,166 @@
+{
+ "format": "observatory-workflow",
+ "version": 1,
+ "name": "Answer from my knowledge",
+ "description": "Finds passages for a question in your collections, answers from them and lists the sources.",
+ "boxes": [
+  {
+   "id": "note",
+   "type": "note",
+   "x": 0,
+   "y": 0,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "text": "Choose a collection in “Search knowledge”. Make one in Library › Knowledge first if you have none."
+   }
+  },
+  {
+   "id": "question",
+   "type": "variable",
+   "x": 0,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "name": "Question"
+   }
+  },
+  {
+   "id": "search",
+   "type": "knowledge",
+   "x": 280,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "settings": {}
+  },
+  {
+   "id": "answer",
+   "type": "ask",
+   "x": 560,
+   "y": 0,
+   "w": 520,
+   "h": 0,
+   "title": "Answer",
+   "settings": {
+    "system": "You answer from the given passages and say so when they do not hold the answer.",
+    "prompt": "{{question}}\n\nAnswer from {{passages}} only. Put the number of the passage, such as [1], after each fact."
+   }
+  },
+  {
+   "id": "list",
+   "type": "join",
+   "x": 0,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "Sources",
+   "settings": {
+    "mark": "\\n- "
+   }
+  },
+  {
+   "id": "page",
+   "type": "template",
+   "x": 280,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "Put together",
+   "settings": {
+    "text": "{{answer}}\n\n**Sources**\n\n- {{sources}}"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show",
+   "x": 560,
+   "y": 560,
+   "w": 520,
+   "h": 0,
+   "title": "Answer",
+   "settings": {}
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": [
+    "question",
+    "value"
+   ],
+   "to": [
+    "search",
+    "question"
+   ]
+  },
+  {
+   "id": "w2",
+   "from": [
+    "question",
+    "value"
+   ],
+   "to": [
+    "answer",
+    "slot.question"
+   ]
+  },
+  {
+   "id": "w3",
+   "from": [
+    "search",
+    "passages"
+   ],
+   "to": [
+    "answer",
+    "slot.passages"
+   ]
+  },
+  {
+   "id": "w4",
+   "from": [
+    "search",
+    "sources"
+   ],
+   "to": [
+    "list",
+    "list"
+   ]
+  },
+  {
+   "id": "w5",
+   "from": [
+    "answer",
+    "text"
+   ],
+   "to": [
+    "page",
+    "slot.answer"
+   ]
+  },
+  {
+   "id": "w6",
+   "from": [
+    "list",
+    "text"
+   ],
+   "to": [
+    "page",
+    "slot.sources"
+   ]
+  },
+  {
+   "id": "w7",
+   "from": [
+    "page",
+    "text"
+   ],
+   "to": [
+    "show",
+    "value"
+   ]
+  }
+ ],
+ "groups": []
+}

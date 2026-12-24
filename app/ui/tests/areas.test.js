@@ -82,9 +82,9 @@ test('palette drops scattered-letter hits and keeps word-anchored ones', () => {
 test('palette lists pages, page actions, then planned areas', () => {
   const actions = [{ id: 'monitor:window:60', label: 'Monitor: show last minute', route: 'monitor' }];
   const all = paletteItems('', actions);
-  assert.deepEqual(all.slice(0, 7).map((i) => i.id), ['go:chat', 'go:models', 'go:library', 'go:labs', 'go:monitor', 'go:settings', 'go:roadmap']);
-  assert.equal(all[7].kind, 'action');
-  assert.ok(all.slice(8).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
+  assert.deepEqual(all.slice(0, 8).map((i) => i.id), ['go:chat', 'go:models', 'go:library', 'go:labs', 'go:monitor', 'go:settings', 'go:workflows', 'go:roadmap']);
+  assert.equal(all[8].kind, 'action');
+  assert.ok(all.slice(9).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
   assert.equal(paletteItems('chat', actions)[0].id, 'go:chat');
   assert.equal(paletteItems('models', actions)[0].id, 'go:models');
   assert.equal(paletteItems('last minute', actions)[0].id, 'monitor:window:60');
@@ -105,4 +105,16 @@ test('hidden Labs is excluded from navigation, routes and palette results', () =
   assert.equal(parseRoute('#/labs'), 'labs');
   assert.equal(parseRoute('#/labs', false), DEFAULT_ROUTE);
   assert.ok(!paletteItems('labs', [], [], false).some((item) => item.route === 'labs'));
+});
+
+test('Workflows is a page under Labs, gone with Labs or its own switch', () => {
+  assert.equal(parseRoute('#/workflows'), 'workflows');
+  assert.equal(parseRoute('#/workflows', false), DEFAULT_ROUTE);
+  assert.equal(parseRoute('#/workflows', true, false), DEFAULT_ROUTE);
+  assert.ok(!railAreas().some((area) => area.id === 'workflows'));
+  const finds = (labs, workflows) => paletteItems('workflows', [{ id: 'wf-new', label: 'Workflows: new workflow', route: 'workflows' }], [], labs, workflows)
+    .filter((item) => item.route === 'workflows').length;
+  assert.ok(finds(true, true) >= 2);
+  assert.equal(finds(true, false), 0);
+  assert.equal(finds(false, true), 0);
 });

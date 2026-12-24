@@ -86,6 +86,36 @@ seen in the real window yet.
   with the file's name, as steps suggested by a tool result already were.
 - Keyword search, in collections and in the workspace context, finds words inside Chinese,
   Japanese and Thai sentences.
+- **Workflows** (Labs, experimental). Build a job from boxes joined by wires, and run it on this PC.
+  28 boxes: text, files and folders, asking a model, filling in fields, searching knowledge,
+  summarising, sorting, if, switch, loop, templates, waiting for my yes, showing, saving to a file and
+  sending to a chat. Five starters to begin from. Pictures come in a later part.
+- The editor has an endless canvas with zoom and a small map, coloured wires, a searchable list of boxes
+  (double-click, or let go of a wire), settings right in the boxes, groups, notes, folding, bends in
+  wires, copy and paste between workflows, undo for every edit, and saving by itself. Everything also
+  works from the keyboard; `?` shows the keys. A box pasted into another workflow needs its file or folder
+  chosen again there.
+- Each box shows how it is doing and streams what a model writes. Only what changed runs again, except
+  that saving to a file and sending to a chat happen in every run.
+  Hovering over a wire shows what went through it, and "What was sent" shows every request a box made.
+  A run goes on when I leave the page, pauses in Game mode and stops when the app closes.
+- Importing a workflow file runs nothing and brings no paths along. Before the first run of an imported
+  workflow, or when a workflow can do something new, Observatory lists the models, files and folders it uses
+  and asks. Text from files and models goes to a model as marked data, never as instructions, and
+  text from files, folders and collections never goes to another computer, whether that runs Ollama or
+  a server of my own. A server of my own on this PC works like Ollama here. No box offers a model tools
+  or plug-ins.
+- What a workflow sends to a chat is headed "From the workflow …" there, and a model gets it as marked data,
+  not as something I or the model said.
+- One run asks a model at most 500 times, writes at most 500 files or texts and starts at most 50 chats. The
+  question before a run says how often its loops may go round, and whether a folder is read with the folders
+  in it and how many files at most. Reaching a limit ends the run, also in a loop that leaves failures out.
+  A run keeps to the models it started with: when Settings change meanwhile, it stops and says so.
+- "Find a pattern" can be stopped and gives up after 10 seconds. It takes texts up to 1 MB and
+  patterns up to 2,000 characters with 32 groups, and says so when it waits for an earlier search.
+- A note made from text a workflow put in a chat says so, in "Remember this" and on the card for a note the
+  model proposes. Workflows don't add to Quick asks chats, and don't send saved notes to a model.
+- Workflows are in backups, restores and Settings › Usage.
 - **Your own server** (Settings › Model). Observatory can now chat with a server that offers the
   OpenAI chat API, such as llama.cpp's `llama-server`, on this PC or on my own network. It is off
   until I add an address. It is built for streaming, Stop, retries, tool calls with their checks,
@@ -213,7 +243,7 @@ Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-1
 - Real limits on what agent commands can write (sandbox step 1), then code signing.
 - Web search and the offline library through plug-ins.
 - Project memory.
-- Workflows as a node graph inside the app; background jobs; sub-agents; Arena,
+- Pictures in Workflows, made in the app; background jobs; sub-agents; Arena,
   characters, voice; later browser and computer use.
 
 ## 0.6.0 (2026-12-17)

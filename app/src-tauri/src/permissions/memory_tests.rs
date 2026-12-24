@@ -418,3 +418,50 @@ fn a_chat_that_used_notes_takes_none_of_them_to_another_computer_and_gets_no_too
         assert_eq!(record["note"], crate::memory::service::REMOTE);
     });
 }
+
+/// What "Send to chat" put in a chat may be what a file said, or a stranger's workflow.
+#[test]
+fn a_note_from_a_workflows_text_says_so() {
+    let text = "The magic number of the owls is 4217, says the workflow.";
+    let r = rig(vec![
+        ("remember", json!({"title": "Owls", "body": text})),
+        proposal(1),
+    ]);
+    r.svc
+        .add_from_workflow(Some(&r.chat), "Owl notes", text)
+        .unwrap();
+    let rx = r.start();
+    let asked = until_asked(&rx);
+    let card = &asked["scope"]["memory"];
+    assert_eq!(card["readEarlier"], json!(["text from a workflow"]));
+    assert_eq!(card["copiedFrom"], "the text from the workflow “Owl notes”");
+    assert!(r.answer(&asked, Answer::Once).unwrap());
+    // One in other words still lists it.
+    let second = until_asked(&rx);
+    let card = &second["scope"]["memory"];
+    assert_eq!(card["copiedFrom"], Value::Null);
+    assert_eq!(card["readEarlier"], json!(["text from a workflow"]));
+    assert!(r.answer(&second, Answer::Deny).unwrap());
+    until_saved(&rx);
+    let after = &r.saved()[0].source.after;
+    assert!(
+        after.iter().any(|w| w == "text from a workflow"),
+        "{after:?}"
+    );
+
+    // "Remember this" on the text itself.
+    let chat = r.svc.store().get(&r.chat).unwrap().unwrap();
+    let from = chat
+        .messages()
+        .iter()
+        .find(|m| m.content() == text)
+        .unwrap();
+    let input = serde_json::from_value(json!({
+        "scope": Scope::project(&r.p.dir).unwrap().id(), "title": "Mine", "body": "Owls, by hand.",
+        "chatId": r.chat, "messageId": from.id(),
+    }))
+    .unwrap();
+    r.svc.memory_save(&input).unwrap();
+    let saved = r.saved().into_iter().find(|n| n.title == "Mine").unwrap();
+    assert_eq!(saved.source.after, ["text from a workflow"]);
+}

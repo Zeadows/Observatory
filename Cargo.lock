@@ -2522,6 +2522,7 @@ dependencies = [
  "observatory-core",
  "observatory-ollama",
  "observatory-tray-icon",
+ "regex",
  "reqwest",
  "rfd",
  "serde",

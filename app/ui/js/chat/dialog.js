@@ -3,7 +3,7 @@
 
 import { announce } from '../announce.js';
 
-function buildDialog({ title, message, danger }) {
+export function buildDialog({ title, message, danger }) {
   const dlg = document.createElement('dialog');
   dlg.className = 'dialog';
   const form = document.createElement('form');

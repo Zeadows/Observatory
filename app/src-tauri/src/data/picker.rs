@@ -68,6 +68,12 @@ pub trait FolderPicker: Send + Sync {
     fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
         Vec::new()
     }
+
+    /// S17: asks where to save a file, with `name` filled in. `None` when cancelled. The caller
+    /// checks the path (`workflows::files::check_target`).
+    fn pick_save(&self, _title: &str, _name: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The system folder dialog (tauri-plugin-dialog, Rust side only), over the main window.
@@ -142,6 +148,21 @@ impl<R: tauri::Runtime> FolderPicker for NativePicker<R> {
             .filter_map(|f| f.into_path().ok())
             .collect()
     }
+
+    fn pick_save(&self, title: &str, name: &str) -> Option<PathBuf> {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = self
+            .app
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(name);
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_save_file()?.into_path().ok()
+    }
 }
 
 /// A picker that is always cancelled (tests, and where no window can show a dialog).
@@ -187,6 +208,10 @@ impl FolderPicker for FixedPicker {
         self.pick(Purpose::Knowledge, "", None)
             .into_iter()
             .collect()
+    }
+
+    fn pick_save(&self, _title: &str, _name: &str) -> Option<PathBuf> {
+        self.pick(Purpose::Export, "", None)
     }
 }
 

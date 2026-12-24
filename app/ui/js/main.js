@@ -8,6 +8,7 @@ import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
 import { startLibrary, startLabs } from './pages/library.js';
+import { startWorkflows } from './pages/workflows.js';
 import { startModels } from './pages/models.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
@@ -191,7 +192,7 @@ async function start() {
   })).catch(() => {});
   settings.onChange((s) => {
     if (s) applyInterface(s);
-    setLabsVisible(interfaceOf(s).showLabs);
+    setLabsVisible(interfaceOf(s).showLabs, s?.interface?.labWorkflows !== false);
   });
   // S12b: the custom theme and custom CSS (settings/appearanceapply.js), and the "Edit
   // appearance" mode. Safe mode (Shift held at start, or --safe-mode) keeps both off.
@@ -305,7 +306,14 @@ async function start() {
   window.addEventListener('observatory:open-knowledge', () => navigate('library', library.showKnowledge));
   registerPage('library', library);
   addActions(library.actions);
-  startLabs(settings);
+  startLabs(settings, { openWorkflows: () => navigate('workflows') });
+  try {
+    const workflows = startWorkflows(tauri, settings);
+    registerPage('workflows', workflows);
+    addActions(workflows.actions);
+  } catch (err) {
+    showError(PAGE_FAILED('Workflows', err), { reload: true });
+  }
   let settingsPage = null;
   try {
     const page = startSettings(settings, {

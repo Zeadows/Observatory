@@ -27,7 +27,7 @@ export const AREAS = [
   },
   {
     id: 'labs', title: 'Labs', status: 'experimental', phase: 7,
-    summary: 'Experimental features and comparisons.',
+    summary: 'Experimental features. Workflows builds a job from boxes and wires; Arena and Bench come later.',
     icon: ['M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 1.5h12A1 1 0 0 0 19 19l-5-10V3'],
   },
   {
@@ -60,6 +60,13 @@ export const ROADMAP = {
   icon: ['M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z', 'M9 4v14', 'M15 6v14'],
 };
 
+/** Labs › Workflows: a page of its own, opened from Labs. Labs stays marked in the sidebar. */
+export const WORKFLOWS_PAGE = {
+  id: 'workflows', title: 'Workflows', status: 'experimental', parent: 'labs',
+  summary: 'Build a job from boxes and wires, and run it on this PC.',
+  icon: ['M3 5h7v5H3z', 'M14 14h7v5h-7z', 'M10 7.5h2a2 2 0 0 1 2 2v5a2 2 0 0 0 0 2'],
+};
+
 export const DEFAULT_ROUTE = 'monitor';
 
 const navigable = (a) => a.status === 'implemented' || a.status === 'experimental';
@@ -83,15 +90,15 @@ export function plannedAreas() {
   return AREAS.filter((a) => !navigable(a)).sort((a, b) => a.phase - b.phase);
 }
 
-/** Every page the router can show. */
-export function pages(showLabs = true) {
-  return [...railAreas(showLabs), ROADMAP];
+/** Every page the router can show. Workflows is there while Labs is and shows it. */
+export function pages(showLabs = true, showWorkflows = true) {
+  return [...railAreas(showLabs), ...(showLabs && showWorkflows ? [WORKFLOWS_PAGE] : []), ROADMAP];
 }
 
 /** "#/monitor" → "monitor". Unknown or planned routes fall back to the default. */
-export function parseRoute(hash, showLabs = true) {
+export function parseRoute(hash, showLabs = true, showWorkflows = true) {
   const id = String(hash ?? '').replace(/^#\/?/, '').split(/[/?]/)[0].toLowerCase();
-  return pages(showLabs).some((p) => p.id === id) ? id : DEFAULT_ROUTE;
+  return pages(showLabs, showWorkflows).some((p) => p.id === id) ? id : DEFAULT_ROUTE;
 }
 
 export function pageById(id) {
@@ -193,13 +200,13 @@ function actionIcon(a) {
  * (`keys`: a shortcut such as "Ctrl+Shift+O", shown right-aligned). `chats` are the newest
  * chats ({ id, title, open }); they are listed only once something is typed, by title.
  */
-export function paletteItems(query, actions = [], chats = [], showLabs = true) {
+export function paletteItems(query, actions = [], chats = [], showLabs = true, showWorkflows = true) {
   const typed = String(query ?? '').trim() !== '';
   const entries = [
-    ...pages(showLabs).map((p) => ({
+    ...pages(showLabs, showWorkflows).map((p) => ({
       id: `go:${p.id}`, label: `Go to ${p.title}`, match: p.title, hint: p.summary, kind: 'go', route: p.id, icon: p.icon,
     })),
-    ...actions.map((a) => ({ ...a, kind: 'action', icon: actionIcon(a) })),
+    ...actions.filter((a) => a.route !== WORKFLOWS_PAGE.id || (showLabs && showWorkflows)).map((a) => ({ ...a, kind: 'action', icon: actionIcon(a) })),
     ...plannedAreas().map((a) => ({
       id: `planned:${a.id}`, label: `${a.title} (planned, phase ${a.phase})`, match: a.title, hint: a.summary,
       kind: 'planned', route: 'roadmap', icon: a.icon,

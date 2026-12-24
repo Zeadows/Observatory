@@ -2266,6 +2266,54 @@ sentences. A collection id has the same form as a chat id.
 | settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
 | `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |
 
+## Stage S17: Workflows (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-workflows.md`. The document format is there too.
+Errors are plain sentences. The page never sends a path.
+
+| Command | Takes | Returns | Fails when |
+|---|---|---|---|
+| `workflow_catalogue` | — | `{ categories, boxes: [{ id, title, category, help, words, inputs, outputs, settings, … }], limits }` | — |
+| `workflow_list` | — | `{ workflows: [{ id, name, state: "ok" \| "newer" \| "damaged", bytes, … }], templates: [{ id, name, description, boxes, kinds }], running: Run \| null }`. An `ok` one also has `description, createdAt, updatedAt, boxes, lastRun`; the others have `reason` | the folder can't be read |
+| `workflow_get` | `{ id }` | `{ workflow, picks: { <pick>: { kind, path, name } }, runs }` | gone, damaged, newer |
+| `workflow_create` | `{ name, template: id \| null }` | as get | name empty or over 80, 500 workflows |
+| `workflow_save` | `{ workflow }` | `{ updatedAt }`; unchanged when only the view changed | over a limit, not well formed |
+| `workflow_rename` | `{ id, name }` | `{ name, updatedAt }` | as create |
+| `workflow_duplicate` | `{ id }` | `{ id, name }`; a copy of an imported one still asks | as get |
+| `workflow_delete` | `{ id }` | nothing; works for a damaged one | it is running |
+| `workflow_delete_all` | — | how many | one is running |
+| `workflow_import` | — | `null` (dialog closed) or `{ id, name, choices, unknown }`: how many chosen files, folders, chats and collections were dropped, and boxes not known here. Runs nothing | not a workflow, over a limit, newer |
+| `workflow_export` | `{ id }` | `null` or `{ name }`. The file has no path, chat, collection or id of this PC | it can't be written |
+| `workflow_pick` | `{ kind: "file" \| "folder" \| "save", suggest }` | `null` or `{ id, kind, path, name }`. The dialog runs in Rust; a box stores `{ pick: id }` | the workspace rules refuse the place |
+| `workflow_review` | `{ id }` | `{ abilities: [{ key, kind, text, care }], imported, ask }` | as get |
+| `workflow_run` | `{ id, from: box \| null, variables: { <box>: value }, agreed: key[] \| null }` | `{ run }`, `{ problems: [{ box, message }] }` or `{ review: { abilities, imported } }`. Agreeing covers exactly the listed keys | another run is going |
+| `workflow_stop` | — | whether a run was going | — |
+| `workflow_status` | — | the run now, or the last one since the app started: `Run \| null` | — |
+| `workflow_answer` | `{ ask, yes, text }` | whether that question still waited | text over 200,000 characters |
+| `workflow_record` | `{ workflow, run }` | `Run` with `requests: [{ box, kind, model, destination, remote, server, body, reply, thinking, error, … }]` | no such run |
+
+`Run` is `{ run, workflow, name, startedAt, finishedAt, outcome: "done" | "failed" | "stopped" | null,
+error, boxes: { <id>: BoxRun }, log, logDropped, seq, paused, ask }`. `BoxRun` is `{ state, text?, note?,
+error?, progress?: { done, of }, outputs?: { <socket>: { kind, text, … } }, ms?, shown?, as?, cut?,
+requests? }`, where `state` is `waiting`, `running`, `asking`, `done`, `reused`, `skipped`, `failed` or
+`stopped`. A record on disk that had to be shortened has `cut: true`; so does a request in it, and a
+`BoxRun` whose `shown` was too long.
+
+An ability's `kind` is `model`, `read`, `search`, `write`, `chat` or `loop`. A key `loop:<n>` is the most times
+round; a yes to it holds for a smaller `n` too.
+
+The event `workflow-run` carries `{ type, seq, run, workflow, … }`. `seq` rises by one, so a page that
+missed one asks for the status. Types: `start`; `box` (`box, state`, changed fields, `null` takes one
+away, `fresh` clears the last time); `text` (`box, text`, bundled); `log` (`line`); `request` (`box,
+requests`); `paused`; `ask` (`ask` or `null`); `done` (`outcome, error, ms`).
+
+| Elsewhere | Change |
+|---|---|
+| a chat's messages | "Send to chat" adds a question ("Text from a workflow") and a reply with the text, both with `fromWorkflow: { name }`. A model gets that reply as marked data (`chat/service/from_workflow.rs`), a summary gets it as `text_from_a_workflow`, and its links ask first. A Quick asks chat is refused, before the run starts. For memory it counts as something the model had read ("text from a workflow" in `readEarlier` and in a note's `source.after`), and `copiedFrom` can name it |
+| settings | none new: `interface.labWorkflows` (S14) shows or hides the page, its route and its palette entries |
+| `usage_get`, backups, manifest | `folders.workflows`; the store `workflows`, with run files and `picks.json`. `workflow-reviews.json` is not backed up |
+| exit | a run is stopped with the replies; Game mode holds it before its next request |
+
 ## Stage S18a: quick ask and the tray (added 2026-12-24)
 
 Design and reasons: `docs/architecture/2026-12-24-quick-ask-and-tray.md`.

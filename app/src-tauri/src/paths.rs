@@ -94,6 +94,10 @@ pub struct AppPaths {
     pub model_tests: PathBuf,
     /// S16: knowledge collections, one folder each (`knowledge/store.rs`).
     pub knowledge: PathBuf,
+    /// S17: workflows, one folder each, and what was chosen for them (`workflows/store.rs`).
+    pub workflows: PathBuf,
+    /// S17: what I agreed each workflow may do. Not state: a restored workflow asks again.
+    pub workflow_reviews: PathBuf,
     /// H7: notes about each project and about me (`memory/store.rs`).
     pub memory: PathBuf,
 }
@@ -124,6 +128,8 @@ impl AppPaths {
             sandbox: data.join("sandbox"),
             model_tests: data.join("model-tests.json"),
             knowledge: data.join("knowledge"),
+            workflows: data.join("workflows"),
+            workflow_reviews: data.join("workflow-reviews.json"),
             memory: data.join("memory"),
             data,
         }
@@ -183,6 +189,8 @@ mod tests {
             &p.plugins_key,
             &p.model_tests,
             &p.knowledge,
+            &p.workflows,
+            &p.workflow_reviews,
             &p.memory,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
@@ -230,6 +238,8 @@ mod tests {
             "\"restore\"",
             "\"downloads\"",
             "\"knowledge\"",
+            "\"workflows\"",
+            "\"workflow-reviews.json\"",
             "\"memory\"",
         ];
         let folders = [

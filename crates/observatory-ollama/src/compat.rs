@@ -435,6 +435,18 @@ pub fn wire(neutral: &Value) -> Value {
     if let Some(tools) = neutral.get("tools") {
         out["tools"] = tools.clone();
     }
+    match neutral.get("format") {
+        Some(Value::String(json)) if json == "json" => {
+            out["response_format"] = json!({ "type": "json_object" });
+        }
+        Some(schema @ Value::Object(_)) => {
+            out["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": { "name": "answer", "strict": true, "schema": schema },
+            });
+        }
+        _ => {}
+    }
     match neutral.get("think") {
         Some(Value::Bool(on)) => {
             out["chat_template_kwargs"] = json!({ "enable_thinking": on });

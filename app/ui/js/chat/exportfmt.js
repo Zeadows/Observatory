@@ -2,6 +2,8 @@
 // is the chat file itself, written by Rust.) Pure: no DOM, so it runs under `node --test`.
 // Dates are written in UTC so the same chat always exports the same text.
 
+import { workflowOrigin } from './msgwindow.js';
+
 const pad = (n) => String(n).padStart(2, '0');
 
 /** "2026-12-09 14:05 UTC", or '' for a missing or bad date. */
@@ -58,7 +60,7 @@ export function chatMarkdown(chat, { exportedAt = null, branches = null } = {}) 
   const write = (m) => {
     if (!m || typeof m !== 'object') return;
     const when = utcText(m.createdAt);
-    const who = m.role === 'user' ? 'You' : m.role === 'assistant' ? (m.model || chat?.model || 'Model') : String(m.role || 'Message');
+    const who = m.fromWorkflow && m.role === 'assistant' ? workflowOrigin(m) : m.role === 'user' ? 'You' : m.role === 'assistant' ? (m.model || chat?.model || 'Model') : String(m.role || 'Message');
     out.push(`## ${headingText(who)}${when ? ` · ${when}` : ''}`);
     out.push('');
     if (Array.isArray(m.attachments) && m.attachments.length) {

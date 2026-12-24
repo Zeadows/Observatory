@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { installDom, settle, buttonNamed } from './fixtures/dom.js';
 import {
   MEMORY_DEFAULTS, memoryOn, scopeLine, sourceText, usedText, shownNotes, importText, checkNote, noteCount, draftFrom,
-  proposalView, memoryUsedView, importView, scopeLabel, unhidden,
+  proposalView, memoryUsedView, importView, scopeLabel, unhidden, draftSource,
 } from '../js/chat/memoryfmt.js';
 import { memoryUsed } from '../js/chat/memoryused.js';
 import { askCard } from '../js/chat/askcard.js';
@@ -82,6 +82,16 @@ test('an import says what it added, what it left out and what to look at', () =>
   assert.match(r.text, /1 note added, 1 already here\. Left out: “Key” \(A secret\.\)/);
 });
 
+test('"Remember this" on a workflow’s text says whose text it is', () => {
+  const said = draftSource({ role: 'assistant', content: 'x', fromWorkflow: { name: 'Week\u202ely' } });
+  assert.match(said, /^Copied from a workflow’s text \(From the workflow “Week/);
+  assert.match(said, /The model did not write it/);
+  assert.doesNotMatch(said, /\u202e/, 'nothing in the name is hidden');
+  assert.match(draftSource({ role: 'assistant', content: 'x' }), /^A note for future chats/);
+  const view = readFileSync(new URL('../js/pages/chat.js', import.meta.url), 'utf8');
+  assert.match(view, /sub: draftSource\(msg\)/, 'the form shows it');
+});
+
 // ---- the proposed note -----------------------------------------------------------------------
 
 test('the card and the bar show the exact note, where it goes and what was read before it', () => {
@@ -89,6 +99,9 @@ test('the card and the bar show the exact note, where it goes and what was read 
   assert.match(plain.notes[0].text, /future chats in owls are given this text/);
   assert.ok(plain.notes.every((n) => !n.warn));
   assert.match(plain.notes[1].text, /had read no files, command output, plug-in results/);
+  const wf = proposalView({ ...about, readEarlier: ['text from a workflow'], copiedFrom: 'the text from the workflow “Weekly”' }).notes.filter((n) => n.warn).map((n) => n.text).join('\n');
+  assert.match(wf, /Earlier in this chat the model read text from a workflow/);
+  assert.match(wf, /the text from the workflow “Weekly”/);
   const risky = proposalView({ ...about, body: 'a\u202eb', readInReply: ['files in the workspace', 'the plug-in Library'], readEarlier: ['command output'], copiedFrom: 'README.md', flagged: true });
   assert.equal(risky.body, 'a\\u{202e}b', 'nothing in it is hidden');
   const said = risky.notes.filter((n) => n.warn).map((n) => n.text).join('\n');

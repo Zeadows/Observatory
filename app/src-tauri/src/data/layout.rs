@@ -11,6 +11,7 @@
 //! | skills | `skills/<up to three folders deep>`, `skills-audit.jsonl`, `skills-audit.old.jsonl` |
 //! | trash | `trash/<24 hex>/entry.json`, `.../chat.json`, `.../uploads/<upload file>` |
 //! | knowledge | `knowledge/<24 hex>/collection.json`, `.../<24 hex>.json`, `.../*.damaged-*.json` |
+//! | workflows | `workflows/picks.json`, `workflows/<24 hex>/workflow.json`, `.../run-*.json`, `.../*.damaged-*.json` |
 //! | memory | `memory/about.json`, `memory/project-<24 hex>.json`, `memory/*.damaged-*.json` |
 //! | manifest | `observatory-data.json` |
 //!
@@ -40,6 +41,8 @@ pub enum Store {
     Trash,
     /// S16: knowledge collections (passages and vectors, never the source files).
     Knowledge,
+    /// S17: workflows and their last runs.
+    Workflows,
     /// H7: notes about each project and about me.
     Memory,
     Manifest,
@@ -54,6 +57,7 @@ impl Store {
             Self::Skills => "skills",
             Self::Trash => "trash",
             Self::Knowledge => "knowledge",
+            Self::Workflows => "workflows",
             Self::Memory => "memory",
             Self::Manifest => "manifest",
         }
@@ -65,7 +69,15 @@ const MAX_PATH: usize = 400;
 const UPLOAD_EXTS: [&str; 5] = ["json", "pdf", "png", "jpg", "txt"];
 
 /// Folders at the top of the data folder that hold state.
-pub const STATE_FOLDERS: [&str; 6] = ["chats", "uploads", "skills", "trash", "knowledge", "memory"];
+pub const STATE_FOLDERS: [&str; 7] = [
+    "chats",
+    "uploads",
+    "skills",
+    "trash",
+    "knowledge",
+    "workflows",
+    "memory",
+];
 
 /// Why one part of a path is not a plain file name, if it is not.
 fn bad_part(part: &str) -> Option<&'static str> {
@@ -149,6 +161,12 @@ pub fn check_rel_path(rel: &str) -> Result<Store, String> {
             if is_valid_chat_id(id) && crate::knowledge::store::is_store_file(name) =>
         {
             Ok(Store::Knowledge)
+        }
+        ["workflows", name] if crate::workflows::store::is_top_file(name) => Ok(Store::Workflows),
+        ["workflows", id, name]
+            if is_valid_chat_id(id) && crate::workflows::store::is_store_file(name) =>
+        {
+            Ok(Store::Workflows)
         }
         ["memory", name] if crate::memory::store::is_store_file(name) => Ok(Store::Memory),
         ["observatory-data.json"] => Ok(Store::Manifest),
@@ -314,6 +332,13 @@ mod tests {
                 format!("knowledge/{ID}/collection.damaged-2026-12-24T10-00-00-000Z.json"),
                 Store::Knowledge,
             ),
+            ("workflows/picks.json".to_owned(), Store::Workflows),
+            (format!("workflows/{ID}/workflow.json"), Store::Workflows),
+            (format!("workflows/{ID}/run-{ID}.json"), Store::Workflows),
+            (
+                format!("workflows/{ID}/workflow.damaged-2026-12-24T10-00-00-000Z.json"),
+                Store::Workflows,
+            ),
             ("memory/about.json".to_owned(), Store::Memory),
             (format!("memory/project-{ID}.json"), Store::Memory),
             (
@@ -364,6 +389,12 @@ mod tests {
             "knowledge/zz/collection.json",
             "knowledge/0123456789abcdef01234567/notes.pdf",
             "knowledge/0123456789abcdef01234567/x/collection.json",
+            "workflows/workflow.json",
+            "workflows/zz/workflow.json",
+            "workflows/0123456789abcdef01234567/other.json",
+            "workflows/0123456789abcdef01234567/run-x.json",
+            "workflows/0123456789abcdef01234567/x/workflow.json",
+            "workflow-reviews.json",
         ] {
             assert!(check_rel_path(bad).is_err(), "{bad}");
         }

@@ -44,7 +44,7 @@ import { startEmptyState } from '../chat/emptystate.js';
 import { startTurns } from '../chat/turns.js';
 import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
-import { draftFrom, memoryOn } from '../chat/memoryfmt.js';
+import { draftFrom, draftSource, memoryOn } from '../chat/memoryfmt.js';
 import { noteForm } from '../settings/noteform.js';
 import { startKnowledgeChip } from '../chat/knowledgechip.js';
 import { startHistoryNote } from '../chat/historynote.js';
@@ -245,7 +245,7 @@ export function startChat(tauri, settings) {
       }
       const saved = await noteForm({
         title: 'Remember this', scopes, note: draftFrom(text),
-        sub: 'A note for future chats. Shorten it to what a new chat needs to know.',
+        sub: draftSource(msg),
         save: (note) => api.memorySave({ ...note, chatId, messageId: msg.id }),
       });
       if (saved) toast(saved.flagged ? 'Saved. It reads like instructions to a model, so it is marked in Library › Memory.' : 'Saved to memory. You can edit it in Library › Memory.');

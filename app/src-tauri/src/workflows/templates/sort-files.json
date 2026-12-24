@@ -1,0 +1,222 @@
+{
+ "format": "observatory-workflow",
+ "version": 1,
+ "name": "Sort files into kinds",
+ "description": "Reads each text file in a folder and says which kind it is. Your files are not moved.",
+ "boxes": [
+  {
+   "id": "note",
+   "type": "note",
+   "x": 0,
+   "y": 0,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "text": "Choose a folder, and write your own kinds in “Sort into kinds”, one on each line.\n\nThis makes a list. It never moves or changes a file."
+   }
+  },
+  {
+   "id": "folder",
+   "type": "folder",
+   "x": 0,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "most": 20
+   }
+  },
+  {
+   "id": "each",
+   "type": "loop",
+   "x": 280,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "title": "For each file",
+   "settings": {
+    "most": 20,
+    "failed": "skip"
+   }
+  },
+  {
+   "id": "text",
+   "type": "json-get",
+   "x": 560,
+   "y": 40,
+   "w": 240,
+   "h": 0,
+   "title": "Its text",
+   "settings": {
+    "path": "text"
+   }
+  },
+  {
+   "id": "kind",
+   "type": "classify",
+   "x": 840,
+   "y": 40,
+   "w": 240,
+   "h": 0,
+   "settings": {
+    "kinds": "Work\nHome\nMoney\nIdeas"
+   }
+  },
+  {
+   "id": "row",
+   "type": "template",
+   "x": 560,
+   "y": 230,
+   "w": 240,
+   "h": 0,
+   "title": "One row",
+   "settings": {
+    "text": "| {{kind}} | {{file.name}} |"
+   }
+  },
+  {
+   "id": "join",
+   "type": "join",
+   "x": 0,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "All rows",
+   "settings": {}
+  },
+  {
+   "id": "table",
+   "type": "template",
+   "x": 280,
+   "y": 560,
+   "w": 240,
+   "h": 0,
+   "title": "Table",
+   "settings": {
+    "text": "| Kind | File |\n|---|---|\n{{rows}}"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show",
+   "x": 560,
+   "y": 560,
+   "w": 520,
+   "h": 0,
+   "title": "Sorted files",
+   "settings": {}
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": [
+    "folder",
+    "files"
+   ],
+   "to": [
+    "each",
+    "list"
+   ]
+  },
+  {
+   "id": "w2",
+   "from": [
+    "each",
+    "item"
+   ],
+   "to": [
+    "text",
+    "data"
+   ]
+  },
+  {
+   "id": "w3",
+   "from": [
+    "text",
+    "value"
+   ],
+   "to": [
+    "kind",
+    "text"
+   ]
+  },
+  {
+   "id": "w4",
+   "from": [
+    "kind",
+    "kind"
+   ],
+   "to": [
+    "row",
+    "slot.kind"
+   ]
+  },
+  {
+   "id": "w5",
+   "from": [
+    "each",
+    "item"
+   ],
+   "to": [
+    "row",
+    "slot.file"
+   ]
+  },
+  {
+   "id": "w6",
+   "from": [
+    "row",
+    "text"
+   ],
+   "to": [
+    "each",
+    "result"
+   ]
+  },
+  {
+   "id": "w7",
+   "from": [
+    "each",
+    "results"
+   ],
+   "to": [
+    "join",
+    "list"
+   ]
+  },
+  {
+   "id": "w8",
+   "from": [
+    "join",
+    "text"
+   ],
+   "to": [
+    "table",
+    "slot.rows"
+   ]
+  },
+  {
+   "id": "w9",
+   "from": [
+    "table",
+    "text"
+   ],
+   "to": [
+    "show",
+    "value"
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "id": "g1",
+   "title": "For each file",
+   "color": "green",
+   "x": 540,
+   "y": -44,
+   "w": 560,
+   "h": 510
+  }
+ ]
+}

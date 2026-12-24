@@ -38,7 +38,7 @@ const covered = (active, i) => active.some((a) => a.first <= i && i <= a.last);
 
 /** "3. You: how do I…" for a select option. */
 export function messageLabel(m, i) {
-  const who = m?.role === 'user' ? 'You' : 'Model';
+  const who = m?.fromWorkflow ? 'Workflow' : m?.role === 'user' ? 'You' : 'Model';
   const raw = String(m?.content ?? '').replace(/\s+/g, ' ').trim();
   const files = m?.attachments?.length ? ` [${m.attachments.length} file${m.attachments.length === 1 ? '' : 's'}]` : '';
   const text = raw ? (raw.length > 48 ? `${raw.slice(0, 47)}…` : raw) : '(no text)';

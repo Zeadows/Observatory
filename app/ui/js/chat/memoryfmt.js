@@ -3,6 +3,7 @@
 // runs under `node --test`. Shapes are those of the contract doc, section "Stage H7".
 
 import { formatInt } from '../settings/prefs.js';
+import { workflowOrigin } from './msgwindow.js';
 import { visible } from './pluginfmt.js';
 
 const many = (n, one, more = `${one}s`) => `${formatInt(n)} ${n === 1 ? one : more}`;
@@ -159,6 +160,13 @@ export function draftFrom(text) {
   return { title, body };
 }
 
+/** What the "Remember this" form says about where its text comes from. */
+export function draftSource(msg) {
+  const from = visible(workflowOrigin(msg));
+  if (!from) return 'A note for future chats. Shorten it to what a new chat needs to know.';
+  return `Copied from a workflow’s text (${from}). The model did not write it, and it may hold what a file or another model said. Read it before you save it: future chats are given it.`;
+}
+
 // ---- the card for a proposed note --------------------------------------------------------
 
 /**
@@ -173,7 +181,7 @@ export function proposalView(memory) {
   const notes = [{ text: `If you save it, future chats in ${scope || 'this project'} are given this text.`, warn: false }];
   if (now.length) notes.push({ text: `Before it proposed this, the reply read ${list(now)}. Text in there can try to plant a note.`, warn: true });
   if (before.length) notes.push({ text: `Earlier in this chat the model read ${list(before)}.`, warn: true });
-  if (!now.length && !before.length) notes.push({ text: 'The model had read no files, command output, plug-in results, knowledge passages, skills, saved notes or attachments in this chat.', warn: false });
+  if (!now.length && !before.length) notes.push({ text: 'The model had read no files, command output, plug-in results, knowledge passages, skills, saved notes, attachments or text from a workflow in this chat.', warn: false });
   if (m.copiedFrom) notes.push({ text: `This text stands word for word in ${visible(m.copiedFrom)}.`, warn: true });
   if (m.flagged) notes.push({ text: 'It reads like instructions to a model, not like a fact. Save it only if you want every future chat here to see that.', warn: true });
   return {

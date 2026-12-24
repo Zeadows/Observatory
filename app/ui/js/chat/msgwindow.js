@@ -40,7 +40,14 @@ export function estimateHeight(msg) {
  * or a reply that read files. Placeholders carry the same mark as the full message.
  */
 export function readsFiles(msg) {
-  return msg?.role === 'user' ? Boolean(msg.attachments?.length) : Boolean(msg?.lookups?.length);
+  return msg?.role === 'user' ? Boolean(msg.attachments?.length) : Boolean(msg?.lookups?.length || msg?.fromWorkflow);
+}
+
+/** S17: where a text that a workflow put into the chat came from, or '' for any other message. */
+export function workflowOrigin(msg) {
+  if (!msg?.fromWorkflow) return '';
+  const name = String(msg.fromWorkflow.name ?? '').replace(/\s+/g, ' ').trim();
+  return name ? `From the workflow “${name}”` : 'From a workflow';
 }
 
 /**
@@ -59,7 +66,7 @@ export function tailStart(heights, px) {
  * load it. `position` is 1-based; null leaves it out.
  */
 export function stubLabel(msg, position) {
-  const who = msg?.role === 'user' ? 'from you' : 'from the assistant';
+  const who = msg?.fromWorkflow ? 'from a workflow' : msg?.role === 'user' ? 'from you' : 'from the assistant';
   const at = Number.isInteger(position) && position > 0 ? ` ${position}` : '';
   return `Message${at}, ${who}, not loaded yet. Move here to load it.`;
 }

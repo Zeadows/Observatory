@@ -473,7 +473,7 @@ fn stop_and_quit_end_a_running_quick_ask() {
     assert!(!svc.quick_stop(&id).unwrap(), "nothing is running");
 
     let (_, _rx) = start("Running at Quit");
-    let report = crate::lifecycle::shutdown::run(Some(&svc), None, None);
+    let report = crate::lifecycle::shutdown::run(Some(&svc), None, None, None);
     assert_eq!((report.replies_stopped, report.replies_unsaved), (1, 0));
     assert!(!svc.any_busy());
 }

@@ -12,13 +12,17 @@ import { holdsUnsaved, settleUnsaved } from './leaveguard.js';
 const handlers = new Map();
 let current = null;
 let showLabs = true;
+let showWorkflows = true;
 
-export function setLabsVisible(visible) {
-  if (showLabs === visible) return;
+/** `workflows`: whether Labs shows its Workflows page. */
+export function setLabsVisible(visible, workflows = true) {
+  if (showLabs === visible && showWorkflows === workflows) return;
   showLabs = visible;
+  showWorkflows = workflows;
   const link = document.querySelector('.side-link[data-route="labs"]');
   if (link) link.hidden = !visible;
-  if (!visible && current === 'labs') navigate('monitor');
+  if (!visible && (current === 'labs' || current === 'workflows')) navigate('monitor');
+  else if (!workflows && current === 'workflows') navigate('labs');
 }
 let actions = [];
 const afterNavigate = new Map(); // route -> one-shot callback (e.g. highlight a roadmap row)
@@ -95,7 +99,8 @@ function renderStatus() {
 }
 
 export function navigate(id, then) {
-  if (id === 'labs' && !showLabs) return;
+  if ((id === 'labs' || id === 'workflows') && !showLabs) return;
+  if (id === 'workflows' && !showWorkflows) return;
   if (then) afterNavigate.set(id, then);
   const hash = `#/${id}`;
   if (location.hash === hash) show(id);
@@ -142,7 +147,7 @@ function show(id) {
     // Only the pages: `.content` carries data-page too (below), and must never be hidden.
     for (const el of document.querySelectorAll('.page[data-page]')) el.hidden = el.dataset.page !== page.id;
     for (const el of document.querySelectorAll('.side-link')) {
-      if (el.dataset.route === page.id) el.setAttribute('aria-current', 'page');
+      if (el.dataset.route === (page.parent ?? page.id)) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     }
     document.querySelector('#page-title').textContent = page.title;
@@ -175,7 +180,7 @@ function setupPalette() {
   let selected = 0;
 
   function render() {
-    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : [], showLabs);
+    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : [], showLabs, showWorkflows);
     selected = Math.min(selected, Math.max(0, items.length - 1));
     if (!items.length) {
       const empty = document.createElement('li');
@@ -297,6 +302,6 @@ export function startShell() {
     },
   });
   setupPalette();
-  window.addEventListener('hashchange', () => show(parseRoute(location.hash, showLabs)));
+  window.addEventListener('hashchange', () => show(parseRoute(location.hash, showLabs, showWorkflows)));
   show(parseRoute(location.hash, showLabs));
 }

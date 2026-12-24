@@ -78,6 +78,8 @@ mod win_fs;
 /// S12a: the main window's own title bar on Windows (Snap Layouts over its maximise button).
 mod window_frame;
 mod worker_csp;
+/// S17: workflows, a node graph (Labs).
+mod workflows;
 
 use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
@@ -106,6 +108,7 @@ fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
     tray::bridge::remove(app);
     let chat = app.try_state::<chat::bridge::ChatState>();
     let side = app.try_state::<side_chat::bridge::SideChatState>();
+    let workflows = app.try_state::<workflows::bridge::WorkflowState>();
     let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
     if let Some(game) = app.try_state::<Arc<game_mode::GameMode>>() {
         game.shutdown();
@@ -113,6 +116,7 @@ fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
     lifecycle::shutdown::run(
         chat.as_ref().map(|c| c.service()).as_deref(),
         side.as_ref().map(|s| s.service()).as_deref(),
+        workflows.as_ref().map(|w| w.0.as_ref()),
         telemetry.as_ref().map(|t| t.inner()),
     );
     // S8a: only an Ollama that Observatory started is stopped (or left running).
@@ -227,6 +231,25 @@ fn main() {
             knowledge::bridge::knowledge_cancel,
             knowledge::bridge::knowledge_pdf_bytes,
             knowledge::bridge::knowledge_pdf_text,
+            // S17: workflows (Labs).
+            workflows::bridge::workflow_catalogue,
+            workflows::bridge::workflow_list,
+            workflows::bridge::workflow_get,
+            workflows::bridge::workflow_create,
+            workflows::bridge::workflow_save,
+            workflows::bridge::workflow_rename,
+            workflows::bridge::workflow_duplicate,
+            workflows::bridge::workflow_delete,
+            workflows::bridge::workflow_delete_all,
+            workflows::bridge::workflow_import,
+            workflows::bridge::workflow_export,
+            workflows::bridge::workflow_pick,
+            workflows::bridge::workflow_review,
+            workflows::bridge::workflow_run,
+            workflows::bridge::workflow_stop,
+            workflows::bridge::workflow_status,
+            workflows::bridge::workflow_answer,
+            workflows::bridge::workflow_record,
             memory::bridge::memory_list,
             memory::bridge::memory_save,
             memory::bridge::memory_pin,
@@ -494,6 +517,12 @@ fn main() {
                 }
                 let chat = services.chat.service();
                 let side = services.side.service();
+                let workflows = Arc::clone(&services.workflows);
+                // S17: a run's progress reaches the page as the `workflow-run` event.
+                let emitter = handle.clone();
+                workflows.set_emit(Arc::new(move |event| {
+                    let _ = emitter.emit("workflow-run", event);
+                }));
                 let game = Arc::clone(&chat.game);
                 let _ = side.game.set(Arc::clone(&game));
                 if setup_env.is_none() {
@@ -566,7 +595,9 @@ fn main() {
                         .with_game_mode(game)
                         .with_claims(model_claims)
                         .with_fit(models::fit::Fit::new(readings, supervisor))
-                        .with_reply_check(Box::new(move || chat.any_busy() || side.is_busy())),
+                        .with_reply_check(Box::new(move || {
+                            chat.any_busy() || side.is_busy() || workflows.is_busy()
+                        })),
                     );
                     if setup_env.is_none() {
                         let library = Arc::clone(&library);
@@ -630,6 +661,7 @@ fn main() {
                 app.manage(services.settings_state);
                 app.manage(services.side);
                 app.manage(services.data);
+                app.manage(workflows::bridge::WorkflowState(services.workflows));
                 // The chat self-test adds its preview isolation probe.
                 app.manage(preview::bridge::PreviewState::new(
                     setup_env

@@ -39,7 +39,9 @@ export function placePopover(anchor, size, view) {
  *                search?, selected?, tone?, action? }] }]. `main`/`sub`/`tail`/`lead` are text or nodes;
  *              `action` is { label, node, on?, run() }: a mouse button on the row (the same thing
  *              is offered to the keyboard in the footer); `on` keeps it visible.
- *   search     { label, placeholder, empty } to filter while typing, else null
+ *   search     { label, placeholder, empty } to filter while typing, else null. With
+ *              `rank(option, query)` (lower is better, null: no match) the groups give way to
+ *              one list, the best match first
  *   footer     (activeOption) => [nodes], redrawn as the highlight moves (optional)
  *   multiple   several options can be on at once (the caller redraws with `update`)
  *   onPick     (id, picker) => void; the caller closes the list when the choice is taken
@@ -151,14 +153,23 @@ export function openPopover({
     return words.every((word) => hay.includes(word));
   };
 
+  /** With `search.rank`, what is typed gives one list, the best match first. */
+  function bestFirst() {
+    if (!search?.rank || !query.trim()) return null;
+    const ranked = data.flatMap((group) => group.options)
+      .map((option) => ({ option, score: search.rank(option, query) }))
+      .filter((x) => x.score !== null);
+    return [{ options: ranked.sort((a, b) => a.score - b.score).map((x) => x.option) }];
+  }
+
   function draw() {
     const hadFocus = list.contains(document.activeElement);
     rows = [];
     let index = 0;
     let groupIndex = 0;
     const nodes = [];
-    for (const group of data) {
-      const options = group.options.filter(matches);
+    for (const group of bestFirst() ?? data) {
+      const options = search?.rank ? group.options : group.options.filter(matches);
       if (!options.length) continue;
       const children = options.map((option) => {
         const node = optionNode(option, index);

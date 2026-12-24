@@ -21,6 +21,10 @@ fn stores(paths: &AppPaths) -> Stores {
             observatory_ollama::OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap(),
             Arc::default(),
         )),
+        workflows: Arc::new(crate::workflows::store::WorkflowStore::new(
+            paths.workflows.clone(),
+            paths.workflow_reviews.clone(),
+        )),
         chats: Arc::new(ChatStore::open(&paths.data).unwrap()),
         uploads: Arc::new(UploadStore::new(&paths.data)),
         settings,
