@@ -58,7 +58,7 @@ fn a_note_is_kept_in_a_readable_versioned_file_and_survives_a_restart() {
     assert_eq!(names.len(), 1, "no temporary file is left");
 
     let again = service(&dir);
-    assert_eq!(again.store().read(&project).unwrap(), [note.clone()]);
+    assert_eq!(again.store().read(&project).unwrap(), std::slice::from_ref(&note));
     let edited = again
         .edit(&project, &note.id, "Tests", "Use `just t`.")
         .unwrap();
