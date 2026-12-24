@@ -8,7 +8,7 @@ use crate::memory::store::Source;
 use crate::memory::{Scope, service as notes, text};
 use crate::remote_ollama::Kind;
 use crate::test_support::{
-    FakeOllama, TempDir, both_kinds, connect_elsewhere, json_reply, show_reply, stream_lines,
+    FakeOllama, TempDir, both_kinds, connect_elsewhere, json_reply, show_reply_with, stream_lines,
 };
 use observatory_ollama::RetryPolicy;
 use std::fs;
@@ -27,7 +27,7 @@ fn server(embeddings: bool) -> FakeOllama {
             }
             json_reply(s, 200, &json!({ "models": models }));
         }
-        "/api/show" => json_reply(s, 200, &show_reply(true)),
+        "/api/show" => json_reply(s, 200, &show_reply_with(&["completion", "tools"])),
         "/api/embed" => {
             // A text about a cat points one way, everything else the other.
             let vector = |v: &Value| {
@@ -198,6 +198,7 @@ fn with_memory_off_the_whole_request_is_what_it_was_without_any_notes() {
         chat_after["messages"],
         json!([{"role": "user", "content": QUESTION}])
     );
+    assert!(coding_after["tools"].is_array(), "a Coding chat with tools");
     let text = coding_after.to_string();
     for word in ["remember", "saved notes", "saved memory", "just quay"] {
         assert!(!text.contains(word), "{word}: {text}");

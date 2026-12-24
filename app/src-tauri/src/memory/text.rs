@@ -56,7 +56,7 @@ pub fn check(title: &str, body: &str) -> Result<Draft, String> {
     };
     if [title, body, &together]
         .iter()
-        .any(|text| redact_secrets(text) != **text)
+        .any(|text| redact_secrets(text) != **text || holds_token(text))
     {
         return Err(SECRET.to_owned());
     }
@@ -64,6 +64,38 @@ pub fn check(title: &str, body: &str) -> Result<Draft, String> {
         title: title.to_owned(),
         body: body.to_owned(),
     })
+}
+
+/// How well-known access tokens begin.
+const TOKEN_LEADS: [&str; 12] = [
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "hf_",
+    "sk-",
+    "sk_live_",
+    "xoxb-",
+    "xoxp-",
+    "AKIA",
+    "AIza",
+];
+
+/// Whether a private key or a well-known access token stands in the text by itself. The log's
+/// patterns need a name in front of the value ("token: …"); a note is kept and sent again and
+/// again, so the bare value counts here too.
+fn holds_token(text: &str) -> bool {
+    text.contains("PRIVATE KEY-----")
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            .any(|word| {
+                TOKEN_LEADS.iter().any(|lead| {
+                    word.strip_prefix(lead).is_some_and(|rest| {
+                        rest.len() >= 16 && rest.contains(|c: char| c.is_ascii_digit())
+                    })
+                })
+            })
 }
 
 /// Phrases that address a model rather than state a fact.

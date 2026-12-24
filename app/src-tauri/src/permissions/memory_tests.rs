@@ -181,7 +181,7 @@ fn every_mode_shows_the_exact_text_and_saves_only_after_an_answer() {
         assert_eq!(scope["memory"]["body"], format!("{BODY} (1)"));
         assert_eq!(scope["memory"]["scopeName"], "proj");
         assert_eq!(scope["memory"]["flagged"], false);
-        assert_eq!(scope["memory"]["readInReply"], json!([]));
+        assert_eq!(scope["memory"]["readEarlier"], json!([]));
         for wider in [Answer::Chat, Answer::Always, Answer::Task] {
             assert!(r.answer(&asked, wider).is_err(), "only once");
         }

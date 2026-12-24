@@ -259,6 +259,8 @@ fn a_secret_is_refused_wherever_it_stands() {
         (token.as_str(), "The token.".to_owned()),
         ("Server", "password: hunter2hunter2".to_owned()),
         ("Password", "hunter2hunter2".to_owned()),
+        ("Cloud", format!("Key id AKIA{}.", "7Q2X".repeat(4))),
+        ("Key", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc".to_owned()),
     ] {
         assert_eq!(
             text::check(title, &body).unwrap_err(),
@@ -270,6 +272,10 @@ fn a_secret_is_refused_wherever_it_stands() {
         (
             "API token",
             "It is kept in the vault, never in the repository.",
+        ),
+        (
+            "Styles",
+            "The class is sk-button-with-a-long-name, not hf_.",
         ),
         (
             "Passwords",

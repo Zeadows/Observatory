@@ -1456,8 +1456,10 @@ fn a_note_proposed_after_a_plugin_result_names_the_plugin() {
     let asked = until_asked(&rx);
     assert_eq!(asked["tool"], "remember");
     let card = &asked["scope"]["memory"];
-    assert_eq!(card["readInReply"], json!(["the plug-in Fake"]));
-    assert_eq!(card["copiedFrom"], "a result from the plug-in Fake");
+    // Workspace context went with the question too.
+    let read = json!(["files in the workspace", "the plug-in Fake fake"]);
+    assert_eq!(card["readInReply"], read);
+    assert_eq!(card["copiedFrom"], "a result from the plug-in Fake fake");
     assert!(r.answer(&asked, Answer::Deny).unwrap());
     until_saved(&rx);
 
@@ -1465,11 +1467,11 @@ fn a_note_proposed_after_a_plugin_result_names_the_plugin() {
     let rx = r.start();
     let asked = until_asked(&rx);
     let card = &asked["scope"]["memory"];
-    assert_eq!(card["readInReply"], json!([]));
-    assert_eq!(card["readEarlier"], json!(["the plug-in Fake"]));
+    assert_eq!(card["readInReply"], json!(["files in the workspace"]));
+    assert_eq!(card["readEarlier"], json!(["the plug-in Fake fake"]));
     assert!(r.answer(&asked, Answer::Once).unwrap());
     until_saved(&rx);
     let scope = crate::memory::Scope::project(&r.p.dir).unwrap();
     let notes = r.svc.memory().store().read(&scope).unwrap();
-    assert_eq!(notes[0].source.after, ["the plug-in Fake"]);
+    assert_eq!(json!(notes[0].source.after), read);
 }
