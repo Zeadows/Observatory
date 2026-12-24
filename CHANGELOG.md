@@ -109,8 +109,10 @@ seen in the real window yet.
   not as something I or the model said.
 - One run asks a model at most 500 times, writes at most 500 files or texts and starts at most 50 chats. The
   question before a run says how often its loops may go round, and whether a folder is read with the folders
-  in it. A run keeps to the models it started with: when Settings change meanwhile, it stops and says so.
-- "Find a pattern" can be stopped and gives up after 10 seconds. It takes texts up to 1 MB.
+  in it and how many files at most. Reaching a limit ends the run, also in a loop that leaves failures out.
+  A run keeps to the models it started with: when Settings change meanwhile, it stops and says so.
+- "Find a pattern" can be stopped and gives up after 10 seconds. It takes texts up to 1 MB and
+  patterns up to 2,000 characters with 32 groups, and says so when it waits for an earlier search.
 - A note made from text a workflow put in a chat says so, in "Remember this" and on the card for a note the
   model proposes. Workflows don't add to Quick asks chats, and don't send saved notes to a model.
 - Workflows are in backups, restores and Settings › Usage.

@@ -80,11 +80,13 @@ decides.
 - **Limits for one run**, so a loop that got out of hand ends by itself: 500 requests to models (an answer
   used again is none), 50 new chats, 500 files written or texts added to a chat I chose, 50,000 boxes
   started, 256 MB on the wires. They are fixed numbers in `run.rs`, not settings.
+  Reaching one ends the whole run (`Fail::Limit`), also in a loop set to leave failed items out.
 - **Patterns.** "Find a pattern" and If use Rust's `regex`, which never backtracks: one match takes at most
   the length of the text times the size of the pattern. Finding every match can take that long for each
   of them. So the text may be 1 MB at most, the pattern's program too, and the search runs on its own
   thread: Stop ends the box at once, and so does a limit of 10 seconds. One search that was given up may
-  go on for the match it is at; the next search waits for it, so there is never more than one.
+  go on for the match it is at; the next search waits for it, says so on the box and gives
+  up after 10 seconds too, so there is never more than one. A pattern may have 2,000 characters and 32 groups.
 - One run at a time. It has its own thread and does not need the page. Coming back shows its state.
   Closing the app stops it. Game mode pauses it before the next request, as it does the agent.
 - Each box shows waiting, running, done, reused, skipped or failed. Text streams into the box.

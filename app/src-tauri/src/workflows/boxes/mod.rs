@@ -30,6 +30,8 @@ pub enum Fail {
     /// The run was stopped.
     Stopped,
     Error(String),
+    /// The run reached what one run may do. It ends, also in a loop that leaves failed items out.
+    Limit(String),
 }
 
 impl From<String> for Fail {

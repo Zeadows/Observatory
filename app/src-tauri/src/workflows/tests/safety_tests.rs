@@ -1,5 +1,6 @@
 //! What a workflow may not do, and what it has to ask.
 
+use super::super::boxes::Fail;
 use super::super::boxes::model::REMOTE_FILES;
 use super::super::files::{How, check_target, write};
 use super::super::run::{Cap, MAX_ASKED, MAX_NEW_CHATS, MAX_WRITES, Spent};
@@ -291,7 +292,7 @@ fn a_run_does_only_so_much() {
     ] {
         let spent = Spent::default();
         assert!((0..most).all(|_| spent.take(cap).is_ok()));
-        assert!(spent.take(cap).is_err());
+        assert!(matches!(spent.take(cap), Err(Fail::Limit(_))));
     }
     // In a run: the chats before the limit are there, and no more.
     let case = case();
@@ -307,6 +308,122 @@ fn a_run_does_only_so_much() {
     );
     assert!(why.contains("the most one run may"), "{why}");
     assert_eq!(case.chat.store().list().unwrap().len(), MAX_NEW_CHATS);
+}
+
+/// "Leave it out and go on" is for things that fail, not for a run that did too much.
+#[test]
+fn a_limit_ends_the_run_in_loops_that_leave_failures_out() {
+    let kinds = [
+        (
+            "ask",
+            json!({ "prompt": "{{x}}" }),
+            "slot.x",
+            MAX_ASKED,
+            "asked a model 500 times",
+        ),
+        (
+            "chat",
+            json!({}),
+            "text",
+            MAX_NEW_CHATS,
+            "started a new chat 50 times",
+        ),
+        (
+            "save",
+            json!({ "how": "add" }),
+            "text",
+            MAX_WRITES,
+            "added to a chat 500 times",
+        ),
+    ];
+    for (kind, mut settings, socket, most, said) in kinds {
+        let case = case();
+        let file = case.mine.0.join("out.md");
+        if kind == "save" {
+            settings["file"] = case.pick(PickKind::Save, &file);
+        }
+        // Two loops, one in the other. The limit comes in the second of three rounds.
+        let half = most / 2 + 5;
+        let line = |n: usize| {
+            let words: Vec<String> = (0..half).map(|i| format!("w{n}-{i}")).collect();
+            words.join(",")
+        };
+        let lines = [line(0), line(1), line(2)].join("\n");
+        let skip = json!({ "most": 1000, "failed": "skip" });
+        let mut boxes = vec![
+            text("a", &lines),
+            node("s", "split", json!({})),
+            node("l", "loop", skip.clone()),
+            node("t", "split", json!({ "at": "mark", "mark": "," })),
+            node("k", "loop", skip),
+            node("b", kind, settings),
+        ];
+        let to_box = format!("k.item>b.{socket}");
+        let mut wires = vec![
+            "a.text>s.text",
+            "s.list>l.list",
+            "l.item>t.text",
+            "t.list>k.list",
+            &to_box,
+        ];
+        if kind == "ask" {
+            boxes.push(out());
+            wires.extend([
+                "b.text>k.result",
+                "k.results>l.result",
+                "l.results>out.value",
+            ]);
+        }
+        let id = case.add(&boxes, &wires);
+        let done = case.run(&id);
+        assert_eq!(done["outcome"], "failed", "{kind}");
+        let why = done["error"].as_str().unwrap();
+        assert!(
+            why.contains(said) && why.contains("the most one run may"),
+            "{why}"
+        );
+        assert_eq!(done["boxes"]["b"]["state"], "failed");
+        assert_eq!(done["boxes"]["l"]["progress"]["done"], 1, "no third round");
+        let did = match kind {
+            "ask" => case.fake.chat_bodies().len(),
+            "chat" => case.chat.store().list().unwrap().len(),
+            _ => std::fs::read_to_string(&file).unwrap().matches('w').count(),
+        };
+        assert_eq!(did, most, "{kind}");
+    }
+}
+
+#[test]
+fn a_pattern_that_is_too_big_is_refused_before_the_run() {
+    let case = case();
+    let groups = json!({ "pattern": "(a)".repeat(33) });
+    let long = json!({ "test": "matches", "than": "a".repeat(2_001) });
+    let id = case.add(
+        &[
+            text("a", "x"),
+            node("x", "extract", groups),
+            node("i", "if", long),
+            node("m", "merge", json!({})),
+            out(),
+        ],
+        &[
+            "a.text>x.text",
+            "a.text>i.value",
+            "x.first>m.in.1",
+            "i.yes>m.in.2",
+            "m.value>out.value",
+        ],
+    );
+    let mut problems = case.problems(&id);
+    problems.sort();
+    assert!(
+        problems[0].starts_with("i: This pattern is too long"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].starts_with("x: This pattern has too many groups"),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -352,15 +469,18 @@ fn reading_more_of_the_same_folder_asks_again() {
     let case = case();
     case.write("a.md", "one");
     let folder = case.pick(PickKind::Folder, &case.mine.0);
-    let boxes = |endings: &str, inside: bool| {
-        let s = json!({ "folder": folder, "endings": endings, "inside": inside });
+    let of = |endings: &str, inside: bool, most: u32| {
+        let s = json!({
+            "folder": folder, "endings": endings, "inside": inside, "most": most,
+        });
         [node("f", "folder", s), out()]
     };
+    let boxes = |endings: &str, inside: bool| of(endings, inside, 50);
     let wires = ["f.files>out.value"];
     let id = case.add(&boxes(".md", false), &wires);
     let first = try_start(&case, &id, None);
     let says = first["review"]["abilities"][0]["text"].as_str().unwrap();
-    assert!(says.ends_with("(only .md)"), "{says}");
+    assert!(says.ends_with("(only .md), 50 at most"), "{says}");
     assert!(try_start(&case, &id, Some(keys(&first)))["run"].is_string());
     case.finish();
     for (endings, inside) in [("", false), (".md .txt", false), (".md", true)] {
@@ -369,6 +489,9 @@ fn reading_more_of_the_same_folder_asks_again() {
     }
     let deep = try_start(&case, &id, None).to_string();
     assert!(deep.contains("and the folders in it (only .md)"), "{deep}");
+    case.change(&id, &of(".md", false, 1000), &wires);
+    let more = try_start(&case, &id, None).to_string();
+    assert!(more.contains("(only .md), 1,000 at most"), "{more}");
     // The same endings written another way are the same.
     case.change(&id, &boxes("*.MD, .md", false), &wires);
     assert!(try_start(&case, &id, None)["run"].is_string());

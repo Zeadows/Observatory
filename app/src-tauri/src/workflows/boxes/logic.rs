@@ -16,7 +16,11 @@ use std::time::{Duration, Instant};
 pub const MAX_ITEMS: usize = 100_000;
 /// The longest text a pattern is looked for in.
 const MAX_SEARCHED: usize = 1_000_000;
-/// How long one box may look for its pattern.
+/// The longest pattern, in characters, and the most groups one may have. The search keeps a place
+/// for every group at every step of the pattern, so many of both take a lot of memory.
+const MAX_PATTERN: usize = 2_000;
+const MAX_GROUPS: usize = 32;
+/// How long one box may look for its pattern, and how long it may wait for its turn to look.
 const SEARCH_TIME: Duration = Duration::from_secs(10);
 
 pub fn run(kind: &str, ctx: &Ctx<'_>) -> Outcome {
@@ -55,12 +59,25 @@ pub fn pattern(text: &str, case: bool) -> Result<Regex, String> {
     if text.is_empty() {
         return Err("Write a pattern first.".to_owned());
     }
-    RegexBuilder::new(text)
+    if text.chars().count() > MAX_PATTERN {
+        return Err(format!(
+            "This pattern is too long (the limit is {} characters).",
+            observatory_ollama::grouped(MAX_PATTERN as u64)
+        ));
+    }
+    let re = RegexBuilder::new(text)
         .case_insensitive(!case)
         .multi_line(true)
         .size_limit(1024 * 1024)
         .build()
-        .map_err(|_| "This pattern can’t be used. Check its brackets and signs.".to_owned())
+        .map_err(|_| "This pattern can’t be used. Check its brackets and signs.".to_owned())?;
+    // The whole match is the first of them.
+    if re.captures_len() - 1 > MAX_GROUPS {
+        return Err(format!(
+            "This pattern has too many groups in ( ) (the limit is {MAX_GROUPS}). Write (?: ) for those that only hold a part together."
+        ));
+    }
+    Ok(re)
 }
 
 /// Whether a search is going, or one that was given up is still finishing.
@@ -74,17 +91,60 @@ impl Drop for Searching {
     }
 }
 
+const STEP: Duration = Duration::from_millis(20);
+
+/// Waits until no other search is going. `waiting` is told when that takes a moment, and when it
+/// is over.
+fn turn(cancel: &CancelToken, limit: Duration, waiting: &dyn Fn(bool)) -> Result<Searching, Fail> {
+    let until = Instant::now() + limit;
+    let mut told = false;
+    while SEARCHING.swap(true, Ordering::SeqCst) {
+        if cancel.is_cancelled() {
+            return Err(Fail::Stopped);
+        }
+        if Instant::now() >= until {
+            return Err(
+                "An earlier search is still finishing, so this one could not start. Try again in a moment."
+                    .into(),
+            );
+        }
+        if !told {
+            told = true;
+            waiting(true);
+        }
+        std::thread::sleep(STEP);
+    }
+    let mine = Searching;
+    if told {
+        waiting(false);
+    }
+    Ok(mine)
+}
+
+/// Says on the box why it waits.
+fn say_waiting(ctx: &Ctx<'_>, waiting: bool) {
+    super::model::note(
+        ctx,
+        if waiting {
+            json!("Waiting: an earlier search is still finishing")
+        } else {
+            Value::Null
+        },
+    );
+}
+
 /// The first `most` matches: of each the first group that took part, or all of it.
 ///
 /// The engine can't be interrupted within one match, so it works on a thread of its own and the
 /// box waits for it. Stop and the time limit end the box at once; the thread ends after the
-/// match it is at. The next search waits for that, so there is never more than one.
+/// match it is at. The next search waits for that ([`turn`]), so there is never more than one.
 fn search(
     re: Regex,
     text: String,
     most: usize,
     cancel: &CancelToken,
     limit: Duration,
+    waiting: &dyn Fn(bool),
 ) -> Result<Vec<String>, Fail> {
     if text.len() > MAX_SEARCHED {
         return Err(
@@ -92,14 +152,7 @@ fn search(
                 .into(),
         );
     }
-    const STEP: Duration = Duration::from_millis(20);
-    while SEARCHING.swap(true, Ordering::SeqCst) {
-        if cancel.is_cancelled() {
-            return Err(Fail::Stopped);
-        }
-        std::thread::sleep(STEP);
-    }
-    let working = Searching;
+    let working = turn(cancel, SEARCH_TIME, waiting)?;
     let given_up = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&given_up);
     let (send, found) = channel();
@@ -174,7 +227,8 @@ fn test(ctx: &Ctx<'_>) -> Outcome {
         "contains" => same_case(&text).contains(&same_case(than)),
         "matches" => {
             let re = pattern(than, s.on("case"))?;
-            !search(re, text, 1, ctx.cancel(), SEARCH_TIME)?.is_empty()
+            let say = |waiting| say_waiting(ctx, waiting);
+            !search(re, text, 1, ctx.cancel(), SEARCH_TIME, &say)?.is_empty()
         }
         "more" => compare(true)?,
         "less" => compare(false)?,
@@ -290,7 +344,8 @@ fn extract(ctx: &Ctx<'_>) -> Outcome {
     let s = &ctx.planned.settings;
     let value = ctx.need("text")?;
     let re = pattern(s.text("pattern"), s.on("case"))?;
-    let found = search(re, value.text(), MAX_ITEMS, ctx.cancel(), SEARCH_TIME)?;
+    let say = |waiting| say_waiting(ctx, waiting);
+    let found = search(re, value.text(), MAX_ITEMS, ctx.cancel(), SEARCH_TIME, &say)?;
     let found: Vec<Value> = found.into_iter().map(Value::String).collect();
     let mut out = outputs([("found", Val::from(!found.is_empty(), [value]))]);
     if let Some(first) = found.first() {
@@ -381,11 +436,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             later.cancel();
         });
-        let ended = search(slow(), text.clone(), MAX_ITEMS, &stopped, SEARCH_TIME);
+        let ended = search(
+            slow(),
+            text.clone(),
+            MAX_ITEMS,
+            &stopped,
+            SEARCH_TIME,
+            &|_| {},
+        );
         assert_eq!(ended, Err(Fail::Stopped));
         stopper.join().unwrap();
         let limit = Duration::from_millis(200);
-        let ended = search(slow(), text.clone(), MAX_ITEMS, &CancelToken::new(), limit);
+        let ended = search(
+            slow(),
+            text.clone(),
+            MAX_ITEMS,
+            &CancelToken::new(),
+            limit,
+            &|_| {},
+        );
         assert!(matches!(ended, Err(Fail::Error(why)) if why.contains("too long")));
         assert!(began.elapsed() < Duration::from_secs(5));
         // One that was given up does not stand in the way of the next.
@@ -395,6 +464,7 @@ mod tests {
             5,
             &CancelToken::new(),
             SEARCH_TIME,
+            &|_| {},
         );
         assert_eq!(next, Ok(vec!["aAb".to_owned()]));
     }
@@ -408,7 +478,45 @@ mod tests {
             1,
             &CancelToken::new(),
             SEARCH_TIME,
+            &|_| {},
         );
         assert!(matches!(ended, Err(Fail::Error(why)) if why.contains("1 MB")));
+    }
+
+    #[test]
+    fn a_search_waits_its_turn_only_so_long_and_says_why() {
+        let cancel = CancelToken::new();
+        let earlier = turn(&cancel, SEARCH_TIME, &|_| {}).unwrap();
+        let told = std::sync::Mutex::new(Vec::new());
+        let say = |waiting| told.lock().unwrap().push(waiting);
+        let ended = turn(&cancel, Duration::from_millis(60), &say).map(|_| ());
+        assert!(
+            matches!(&ended, Err(Fail::Error(why)) if why.starts_with("An earlier search is still finishing")),
+            "{ended:?}"
+        );
+        assert_eq!(*told.lock().unwrap(), [true], "told once");
+        // Its turn comes when the earlier one is done.
+        let ended = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while told.lock().unwrap().len() < 2 {
+                    std::thread::yield_now();
+                }
+                drop(earlier);
+            });
+            turn(&cancel, SEARCH_TIME, &say).map(|_| ())
+        });
+        assert_eq!(ended, Ok(()));
+        assert_eq!(*told.lock().unwrap(), [true, true, false]);
+    }
+
+    #[test]
+    fn a_pattern_has_a_longest_length_and_a_most_groups() {
+        assert!(pattern(&"é".repeat(MAX_PATTERN), true).is_ok());
+        let why = pattern(&"é".repeat(MAX_PATTERN + 1), true).unwrap_err();
+        assert!(why.contains("2,000 characters"), "{why}");
+        assert!(pattern(&"(a)".repeat(MAX_GROUPS), true).is_ok());
+        assert!(pattern(&"(?:a)".repeat(MAX_GROUPS + 1), true).is_ok());
+        let why = pattern(&"(a)".repeat(MAX_GROUPS + 1), true).unwrap_err();
+        assert!(why.contains("too many groups"), "{why}");
     }
 }

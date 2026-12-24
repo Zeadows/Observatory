@@ -688,3 +688,28 @@ fn game_mode_activated_at_side_chat_start_refuses_inference_and_clears_running()
     let events = ask(&svc, question, None);
     assert_eq!(events.last().unwrap()["message"]["content"], "Side answer");
 }
+
+/// A chat file edited by hand can hold a workflow's reply without text.
+#[test]
+fn an_empty_reply_from_a_workflow_is_left_out_like_any_other() {
+    let fake = fake(false);
+    let dir = TempDir::new();
+    let from_workflow = |content: &str| {
+        let mut m = reply(content);
+        let mut mark = observatory_chats::JsonObject::new();
+        mark.insert("name", "Weekly");
+        m.set("fromWorkflow", mark);
+        m
+    };
+    let messages = vec![from_workflow(""), from_workflow("Owls"), from_workflow("")];
+    let id = main_chat(&dir, messages);
+    let svc = service(&fake, &dir);
+    let chat = svc.chats.get(&id).unwrap().unwrap();
+    assert_eq!(main_chat_copy(&chat, 0).len(), 1);
+    assert_eq!(main_chat_ids(&chat, 0), [chat.messages()[1].id()]);
+    let question = json!([{ "role": "user", "content": "hi" }]);
+    let events = ask(&svc, question, Some(&id));
+    assert_eq!(events[0]["sawMainChat"]["included"], 1);
+    assert_eq!(events.last().unwrap()["message"]["content"], "Side answer");
+    assert!(contents(&sent(&fake))[1].contains("Owls"));
+}

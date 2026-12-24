@@ -7,6 +7,7 @@
 //!   model only where something changed.
 //! - A loop runs its body once for each item, up to its limit.
 //! - The first box that fails ends the run, unless a loop around it leaves failed items out.
+//!   A limit for one run ([`Cap`], [`MAX_STEPS`]) ends it in any case.
 
 use super::boxes::{self, Ctx, Fail, Outputs, is_ai};
 use super::catalogue::Kind;
@@ -81,7 +82,7 @@ impl Spent {
         if count.fetch_add(1, Ordering::Relaxed) < most {
             return Ok(());
         }
-        Err(Fail::Error(format!(
+        Err(Fail::Limit(format!(
             "This run has {what} {most} times, which is the most one run may. Loop over fewer things."
         )))
     }
@@ -229,7 +230,7 @@ impl<'a> Run<'a> {
         let id = &self.plan.nodes[i].node.id;
         match fail {
             Fail::Stopped => self.live.set(id, State::Stopped, json!({ "note": null })),
-            Fail::Error(why) => {
+            Fail::Error(why) | Fail::Limit(why) => {
                 self.live
                     .set(id, State::Failed, json!({ "error": why, "note": null }));
                 self.live.log(Some(id), "error", why);
@@ -244,7 +245,7 @@ impl<'a> Run<'a> {
         }
         self.steps += 1;
         if self.steps > MAX_STEPS {
-            return Err(Fail::Error(format!(
+            return Err(Fail::Limit(format!(
                 "This run has started {MAX_STEPS} boxes, which is the most one run may. Loop over fewer things."
             ))
             .into());

@@ -105,6 +105,7 @@ pub fn abilities(
                     only.sort_unstable();
                     only.dedup();
                     let inside = s.on("inside");
+                    let most = s.count("most");
                     let mut text = format!("Reads the text files in {path}");
                     if inside {
                         text.push_str(" and the folders in it");
@@ -112,9 +113,10 @@ pub fn abilities(
                     if !only.is_empty() {
                         text.push_str(&format!(" (only {})", only.join(", ")));
                     }
+                    text.push_str(&format!(", {} at most", grouped(most as u64)));
                     add(Ability {
                         key: format!(
-                            "folder:{}:{}:{path}",
+                            "folder:{}:{}:{most}:{path}",
                             if inside { "deep" } else { "top" },
                             only.join(",")
                         ),

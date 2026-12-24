@@ -138,15 +138,18 @@ fn side_messages(value: &Value) -> Result<Vec<SideMessage>, String> {
     Ok(out)
 }
 
+/// Whether the copy of the main chat has this message. A stopped or failed reply has no text and
+/// is left out, one from a workflow too.
+fn in_copy(m: &observatory_chats::Message) -> bool {
+    m.role() == "user" || m.role() == "assistant" && !m.content().is_empty()
+}
+
 /// LOCAL's `mainChatCopy`: what was said, with attached files named but not included. The
 /// first `skip` messages are left out (the chat's history choice for this destination).
 fn main_chat_copy(chat: &observatory_chats::Chat, skip: usize) -> Vec<HistoryMessage> {
     let mut out = Vec::new();
-    for m in chat.messages().iter().skip(skip) {
+    for m in chat.messages().iter().skip(skip).filter(|m| in_copy(m)) {
         let role = m.role();
-        if role != "user" && role != "assistant" {
-            continue;
-        }
         let mut content =
             crate::chat::service::workflow_text(m).unwrap_or_else(|| m.content().to_owned());
         if role == "user" && !m.attachments().is_empty() {
@@ -178,9 +181,6 @@ fn main_chat_copy(chat: &observatory_chats::Chat, skip: usize) -> Vec<HistoryMes
                 format!("[Attached: {names}. Their contents are not included here.]\n{content}")
             };
         }
-        if role == "assistant" && content.is_empty() {
-            continue; // stopped or failed replies
-        }
         out.push(HistoryMessage {
             role: role.to_owned(),
             content,
@@ -195,7 +195,7 @@ fn main_chat_ids(chat: &observatory_chats::Chat, skip: usize) -> Vec<String> {
     chat.messages()
         .iter()
         .skip(skip)
-        .filter(|m| m.role() == "user" || m.role() == "assistant" && !m.content().is_empty())
+        .filter(|m| in_copy(m))
         .map(|m| m.id().to_owned())
         .collect()
 }
@@ -381,14 +381,14 @@ impl SideChatService {
                 crate::chat::service::switch::left_out(&main, main.messages(), setup.destination());
             main_total = main_chat_copy(&main, 0).len();
             let all = main_chat_copy(&main, skip);
-            left_out = main_total - all.len();
+            left_out = main_total.saturating_sub(all.len());
             choose = ask;
             let side_chars = side.iter().map(|m| js_len(&m.content)).sum();
             background = fit_background(all, limit, side_chars);
             let ids = main_chat_ids(&main, skip);
             copied = Some(MainCopy {
                 chat_id: id.to_owned(),
-                ids: ids[ids.len() - background.len()..].to_vec(),
+                ids: ids[ids.len().saturating_sub(background.len())..].to_vec(),
             });
         }
         let saw_main = main_chat_id.map(|_| {

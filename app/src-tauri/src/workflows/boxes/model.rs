@@ -263,7 +263,8 @@ pub fn ask(ctx: &Ctx<'_>, ask: Ask<'_>) -> Result<String, Fail> {
     Ok(text)
 }
 
-fn note(ctx: &Ctx<'_>, note: Value) {
+/// What the box says under its title while it runs. Null: nothing.
+pub fn note(ctx: &Ctx<'_>, note: Value) {
     ctx.live.set(
         ctx.id(),
         crate::workflows::live::State::Running,

@@ -493,7 +493,7 @@ impl WorkflowService {
         };
         let error = result.err().and_then(|broke| match broke.fail {
             boxes::Fail::Stopped => None,
-            boxes::Fail::Error(why) => Some(format!(
+            boxes::Fail::Error(why) | boxes::Fail::Limit(why) => Some(format!(
                 "“{}”: {why}",
                 title_of(&plan.nodes[broke.node].node)
             )),
