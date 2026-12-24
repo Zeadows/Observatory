@@ -69,12 +69,11 @@ IDs (F1…F22) used below.
   every command on Linux, `command.sandbox` in every started command's record on both systems, and
   a line for it in the command's details, "What was sent" and Replay. Design, limits, the test list
   and "What is proved": `docs/architecture/2026-12-24-linux-command-sandbox.md`.
-  - Linux CI run 51475743137: every escape test passed at Landlock levels 1, 2, 3 and 4, with local
-    connections allowed and blocked. Two tool tests failed: .NET (fixed in the app, not run since)
-    and read-only Git (the test was wrong).
-  - **Next:** read `dotnet_builds_offline` and `read_only_git_gets_no_folder` in the "Sandbox tests"
-    step of the next Linux run. The first prints what .NET does with several projects and with local
-    connections blocked; correct the note, and the help text of "Block local connections", from it.
+  - Linux CI runs 51475743137 and 51480494978: every escape test passed at Landlock levels 1, 2, 3
+    and 4, with local connections allowed and blocked, and read-only Git could change nothing. .NET 8
+    to 11 build one project; several need `-m:1`.
+  - **Next:** the Linux run of what came after: numbered cache folders, deleting deep trees, and
+    names without paths in the record. Read its "Sandbox tests" step.
   - Not seen in the real window: the new line in the command details, "Block local connections" and
     the cache row in Settings › Usage.
   - Not built: a setting for folders commands may change besides the workspace (adding the folder to

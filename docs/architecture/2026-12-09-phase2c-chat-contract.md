@@ -1744,7 +1744,7 @@ can be undone. Branch `h2-edits`.
   | `hint` | only when it ended with an error and something was limited: the sentence the model got too, that the limits may be why |
 
   A chat exported as JSON has all of this, with the paths in `project`, `cwd` and `executable`.
-- `startup_status.commandAccess { text, changesLimited, networkBlocked }`: what commands can reach on
+- `startup_status.commandAccess { text, changesLimited, networkBlocked, canEmpty, services }`: what commands can reach on
   this PC, worked out in Rust, for the warnings before one runs.
 - `command_caches_clear` deletes the Linux caches: `{ cleared }`, `false` when a running command
   delays it. `usage_get` has their size as `folders.commandCaches` (`null` elsewhere).

@@ -1,8 +1,8 @@
 # Linux command sandbox (2026-12-24)
 
 Status: **built, and its limits proved by CI on a real kernel (Linux 6.8, Landlock levels 1 to 4).**
-What I changed for .NET after that run is only type-checked for Linux until the next one. [What is
-proved and what isn't](#what-is-proved) has the list. This is step 1 of section 3 in the [roadmap
+What changed after that run is only type-checked for Linux until the next one. [What is proved and
+what isn't](#what-is-proved) has the list. This is step 1 of section 3 in the [roadmap
 research](2026-12-24-roadmap-research.md). Windows has no equivalent yet; see [what I measured
 there](2026-12-24-windows-command-sandbox.md).
 
@@ -77,12 +77,11 @@ start and a way to pass it the rules, for no gain here.
 
 `<data>/sandbox/t/<n>` is one command's temporary folder, removed when it ends; leftovers from a
 crash go at the next start, also when a command took its owner's rights off them.
-`<data>/sandbox/c/<workspace>` keeps caches between commands. The name is a hash of the folders the
-command may change, so only commands with exactly the same folders share one. All the redirects are
-in one list with their reasons, in `sandbox/linux.rs`:
-`TMPDIR`, `TMP`, `TEMP`, `GOCACHE`, `DOTNET_CLI_HOME`, `npm_config_logs_dir`, `PIP_CACHE_DIR`,
-`UV_CACHE_DIR`, the quick Python check's bytecode folder, and Java's temporary folder for `java`,
-`mvn` and `gradle`.
+`<data>/sandbox/c/<n>/<workspace>` keeps caches between commands. The last name is a hash of the
+folders the command may change, so only commands with exactly the same folders share one. All the
+redirects are in one list with their reasons, in `sandbox/linux.rs`: `TMPDIR`, `TMP`, `TEMP`,
+`GOCACHE`, `DOTNET_CLI_HOME`, `npm_config_logs_dir`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, the quick
+Python check's bytecode folder, and Java's temporary folder for `java`, `mvn` and `gradle`.
 
 **Tools run what is in their caches**, so whoever can write there can run code in the next command
 that reads them. My first version had one cache folder for all projects, which let a command in
@@ -101,13 +100,22 @@ Cargo's, Go's, npm's and Maven's downloads stay in the home folder, readable and
 NuGet needs one more setting for that: `DOTNET_CLI_HOME` moves its packages too, so `NUGET_PACKAGES`
 points back at `~/.nuget/packages` when it is there.
 
-`XDG_RUNTIME_DIR` is the command's temporary folder. Commands never got the desktop's own, and .NET (10
-and newer) keeps named locks there; without it, it tried the home folder and stopped.
+`XDG_RUNTIME_DIR` is the command's temporary folder. Commands never got the desktop's own, and .NET
+keeps named locks there; without it, it tried the home folder and stopped.
 `UseSharedCompilation=false` makes .NET compile without its shared compiler program, which listens
 in `/tmp` and so can't start.
 
-Settings › Usage shows the size of the caches on Linux, with a button that clears them. While a
-command runs, that waits until it ends.
+Settings › Usage shows the size of the caches on Linux, with a button that clears them. Clearing them,
+or ending a project's trust, makes the next numbered folder in `c`, and only the highest number is
+ever used. So it holds at once for every command that starts later, and after a crash too: the folder
+itself is the note that the older ones have to go. What a running command still uses is
+deleted when it ends, or at the next start. If the next folder can't be made (a full disk), commands
+get temporary caches until it can or Observatory restarts, and the log says so.
+
+A command can leave a tree deeper than any path may be, or than files may be open. Deleting moves
+each folder it finds up into `sandbox/old`, where no command can write, and empties it there, so a
+few open files are enough for any depth. What still can't be deleted is logged and tried again at
+the next start.
 
 ## What it doesn't stop
 
@@ -136,7 +144,7 @@ ABI 9 Landlock tells the sockets apart and nothing extra is refused.
 
 I wanted it on. It is off because Python's `multiprocessing` reaches its own helper over such a socket:
 always for `Manager`, and for every process since 3.14, where `forkserver` became the default.
-.NET builds and signing through an agent do the same. A refused program says "Operation not
+Signing through an agent does the same. A refused program says "Operation not
 permitted", and the command's details name the cause. Observatory's own read-only Git always has it on.
 
 ## Other system calls refused
@@ -171,10 +179,10 @@ one text that Rust works out from this PC's kernel, not from the name of the sys
 - Gradle: it writes in `~/.gradle`, which isn't redirected because its downloads are there, and its
   parts talk over local network sockets.
 - .NET, because some of its paths are fixed to `/tmp`:
-  - .NET 9 and older (and the first 10.0) make a lock there the first time an account uses `dotnet`, and
-    stop when they can't. Running any `dotnet` build once outside Observatory settles it for good.
-  - A build of several projects uses several processes that talk over sockets there. `-m:1` builds
-    them in one.
+  - A build of several projects uses several processes that talk over sockets there. It waits for
+    them until the time limit. `-m:1` builds the projects in one process, and works.
+  - By its source, a .NET older than 8.0.32, 9.0.21 or 10.0.16 makes a lock there the first time an
+    account uses `dotnet`, and should stop. I haven't tried one that old.
   - `dotnet test` with VSTest talks to its test program over local TCP, which was refused before
     this too. I know that from how it works and haven't tried it.
 - Programs that open the graphics card, make their own terminal, or insist on `/tmp`.
@@ -190,16 +198,18 @@ In `dev/commands/sandbox/tests.rs` and `tool_tests.rs`, all in the normal suite:
   A test hook lowers the level.
 - The same from a program two starts further down, and with no Landlock, where the attempts succeed.
   That shows they are real.
+- The record has no path but `/dev/shm`, and no two folders have the same name in it.
 - One project's planted cache is never seen by another, and can't be written by its path.
 - A step that fails in the child, a second folder that leaves the workspace, a folder swapped for a
   link, a folder on another mount (when the temporary folder is one), spaces, accents and
   names that aren't UTF-8.
-- cargo, node, npm, python (with `multiprocessing`, venv and pytest), git with a hook, and go, each when
-  installed and with local connections blocked and not; and sh.
-- .NET: one project with the newest SDK of every major version installed, for an account that has
-  used `dotnet` before and one that hasn't (which has to fail before .NET 10), and three projects
-  with `-m:1`. Three without it, and one with local connections blocked, are tried and their result
-  printed, not required.
+- cargo, node, npm, python (with `multiprocessing`, venv and pytest), git with a hook, and go, each
+  when installed and with local connections blocked and not; and sh.
+- .NET: one project with the newest SDK of every major version installed, for an account that never
+  used `dotnet`, with local connections allowed and blocked, and three projects with `-m:1`. Three
+  without it are tried and the result printed, not required.
+- Clearing the caches while commands run, after a crash and when the next folder can't be made; a
+  tree 5,000 folders deep deleted with at most 40 open files.
 
 Java, uv and pnpm have no test, and .NET with packages has none beyond checking the setting. Without
 Landlock in the kernel the tests that need it print `SKIPPED`;
@@ -208,8 +218,9 @@ runner's kernel lists Landlock, and warns when it doesn't.
 
 ## What is proved
 
-From the Linux CI run of 2026-12-24 (51475743137), on kernel 6.8 with Landlock level 4 and skipping
-forbidden. A test hook lowers the level, so levels 1 to 3 are the same kernel asked for less.
+From the Linux CI runs of 2026-12-24 (51475743137 and 51480494978, with the same results here), on
+kernel 6.8 with Landlock level 4 and skipping forbidden. A test hook lowers the level, so levels 1 to 3
+are the same kernel asked for less.
 
 | Test | Landlock levels | Result |
 |---|---|---|
@@ -220,17 +231,20 @@ forbidden. A test hook lowers the level, so levels 1 to 3 are the same kernel as
 
 - **Also passed, at level 4:** a step that fails in the child, a folder swapped for a link, a second
   folder, caches shared only with exactly the same folders, leftovers of a crash, the quick syntax
-  checks, the sentence after a failure, and NuGet's folder.
+  checks, the sentence after a failure, and NuGet's folder. In the second run read-only Git could change nothing: not
+  the project, not `/dev/shm`, not its own program file.
 - **Ran under the limits, with local connections allowed and blocked:** cargo build and test, git
   (add, commit with a hook, status, diff), go test, node, npm test, and python with
   `multiprocessing` and venv. A shell script ran with them allowed.
-- **Failed, for two reasons, both changed since:** `dotnet build` stopped with .NET 11 because of
-  the missing `XDG_RUNTIME_DIR` above. The test of read-only Git used a stand-in for Git from a
-  temporary folder, which the app rightly refuses; the test now starts it one step further down.
+- **.NET:** one project built with SDK 8.0.428, 9.0.321, 10.0.405 and 11.0.101, on first use too,
+  and with 11.0.101 also with local connections blocked. Three projects built with `-m:1`; without
+  it they waited until the time limit. The run counts as failed only because I expected 8 and 9 to
+  stop on first use.
 
 No result yet:
 
-- .NET with those changes, and read-only Git trying to write;
+- what changed after those runs: numbered cache folders, deleting deep trees, the names and
+  reasons in the record, and SDK 8 to 10 with local connections blocked;
 - Landlock levels above 4, so the refusals that need 5, 6 or 9;
 - a folder on another mount (the runner's temporary folder isn't one) and pytest (not installed
   there);
