@@ -106,9 +106,7 @@ pub async fn quick_ask_open_chat(
     chats: State<'_, ChatState>,
     chat_id: String,
 ) -> Result<(), String> {
-    if chats.service().chat_title(&chat_id)?.is_none() {
-        return Err(crate::chat::service::NOT_FOUND.to_owned());
-    }
+    chats.service().quick_chat(&chat_id)?;
     window::hide(&app);
     crate::tray::bridge::show_main(&app);
     app.emit_to("main", OPEN_CHAT, json!({ "chatId": chat_id }))
@@ -133,7 +131,7 @@ pub async fn quick_ask_set(app: AppHandle, on: bool) -> Result<Value, String> {
         let quick = app.try_state::<QuickAsk>().ok_or(STARTING)?;
         quick.set_on(on)?;
         if !on {
-            window::close(&app);
+            window::turned_off(&app);
         }
         crate::tray::bridge::refresh(&app);
         quick.status()

@@ -8,6 +8,7 @@ use super::QuickAsk;
 use crate::applog;
 use crate::chat::bridge::ChatState;
 use crate::game_mode::GameMode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::{
@@ -31,9 +32,17 @@ const MOST: f64 = 0.62;
 /// A picker or a message box can take the focus for a moment without the box being left.
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// Managed state: the reply the box waits for, which keeps it open when it loses the focus.
+/// One at a time: two quick presses must not make two windows, and turning quick ask off must
+/// not miss a box that is just being made.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Managed state: the reply the box waits for, which keeps it open when it loses the focus, and
+/// whether it has the focus (from the window's own events).
 #[derive(Default)]
-pub struct QuickBox(Mutex<Waiting>);
+pub struct QuickBox {
+    waiting: Mutex<Waiting>,
+    focused: AtomicBool,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Waiting {
@@ -47,7 +56,7 @@ enum Waiting {
 
 impl QuickBox {
     fn set(&self, waiting: Waiting) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
     }
 
     pub fn sending(&self) {
@@ -62,9 +71,21 @@ impl QuickBox {
         self.set(Waiting::Nothing);
     }
 
-    /// Whether the box may hide because something else got the focus.
-    fn may_hide(&self, is_busy: impl Fn(&str) -> bool) -> bool {
-        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+    fn set_focused(&self, on: bool) {
+        self.focused.store(on, Ordering::SeqCst);
+    }
+
+    fn is_focused(&self) -> bool {
+        self.focused.load(Ordering::SeqCst)
+    }
+
+    /// Whether the box may hide because something else got the focus. `game`: Game mode is on.
+    /// The question then waits for the game to end, and the box must not wait on top of it.
+    fn may_hide(&self, game: bool, is_busy: impl Fn(&str) -> bool) -> bool {
+        if game {
+            return true;
+        }
+        match &*self.waiting.lock().unwrap_or_else(PoisonError::into_inner) {
             Waiting::Nothing => true,
             Waiting::Sending => false,
             Waiting::Reply(chat) => !is_busy(chat),
@@ -137,10 +158,7 @@ fn screen<R: Runtime>(app: &AppHandle<R>) -> Option<Area> {
 pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let front = app
-            .get_webview_window(LABEL)
-            .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
-        if front {
+        if is_visible(&app) && has_focus(&app) {
             hide(&app);
         } else {
             let _ = open(&app);
@@ -148,8 +166,19 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+fn is_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(LABEL)
+        .is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+fn has_focus<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<QuickBox>().is_some_and(|b| b.is_focused())
+}
+
 /// Shows the box with the cursor in it. Not for the main thread.
 pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Under the lock: it may have been turned off since the shortcut was pressed.
     if !app.try_state::<QuickAsk>().is_some_and(|q| q.is_on()) {
         return Err("Quick ask is off. Settings › General turns it on.".to_owned());
     }
@@ -165,9 +194,6 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 }
 
 fn show<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    // One at a time: two quick presses must not make two windows.
-    static OPENING: Mutex<()> = Mutex::new(());
-    let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
     let say = |e: tauri::Error| e.to_string();
     let window = match app.get_webview_window(LABEL) {
         Some(window) => window,
@@ -224,15 +250,22 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
 
 /// Hides the box; a reply it waits for goes on.
 pub fn hide<R: Runtime>(app: &AppHandle<R>) {
-    overlay(app, false);
+    focused(app, false);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.hide();
     }
 }
 
-/// Removes the box's window: quick ask was turned off, or the app is closing.
-pub fn close<R: Runtime>(app: &AppHandle<R>) {
-    overlay(app, false);
+/// Quick ask was turned off: removes the box, also one that is being made right now. Not for the
+/// main thread, which makes the window.
+pub fn turned_off<R: Runtime>(app: &AppHandle<R>) {
+    let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+    close(app);
+}
+
+/// Removes the box's window.
+fn close<R: Runtime>(app: &AppHandle<R>) {
+    focused(app, false);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.destroy();
     }
@@ -252,9 +285,12 @@ pub fn set_height<R: Runtime>(window: &WebviewWindow<R>, height: f64) -> Result<
         .map_err(|e| format!("The quick ask box could not change its size: {e}"))
 }
 
-/// While the box has the focus over a game, the game is still there: Game mode must not take the
-/// missing full-screen window for its end and load a model.
-fn overlay<R: Runtime>(app: &AppHandle<R>, on: bool) {
+/// The box got or lost the focus. While it has it over a game, the game is still there: Game mode
+/// must not take the missing full-screen window for its end and load a model.
+fn focused<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    if let Some(quick) = app.try_state::<QuickBox>() {
+        quick.set_focused(on);
+    }
     if let Some(game) = app.try_state::<Arc<GameMode>>() {
         game.set_overlay(on);
     }
@@ -264,9 +300,9 @@ fn overlay<R: Runtime>(app: &AppHandle<R>, on: bool) {
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     let app = window.app_handle();
     match (window.label(), event) {
-        (LABEL, WindowEvent::Focused(true)) => overlay(app, true),
+        (LABEL, WindowEvent::Focused(true)) => focused(app, true),
         (LABEL, WindowEvent::Focused(false)) => {
-            overlay(app, false);
+            focused(app, false);
             leave(app);
         }
         // Alt+F4 in the box hides it like Esc, so the next press is still instant.
@@ -279,15 +315,13 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     }
 }
 
-/// The box lost the focus: hidden a moment later, unless it got it back or a reply is running.
-fn leave<R: Runtime>(app: &AppHandle<R>) {
+/// The box lost the focus, or a game started behind it: hidden a moment later, unless it has the
+/// focus again or a reply is running.
+pub fn leave<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(SETTLE);
-        let away = app
-            .get_webview_window(LABEL)
-            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_focused().unwrap_or(true));
-        if away && may_hide(&app) {
+        if is_visible(&app) && !has_focus(&app) && may_hide(&app) {
             hide(&app);
         }
     });
@@ -299,7 +333,10 @@ fn may_hide<R: Runtime>(app: &AppHandle<R>) -> bool {
         return true;
     };
     let chats = chats.service();
-    waiting.may_hide(|chat| chats.is_busy(chat))
+    let game = app
+        .try_state::<Arc<GameMode>>()
+        .is_some_and(|g| g.status().active());
+    waiting.may_hide(game, |chat| chats.is_busy(chat))
 }
 
 #[cfg(test)]
@@ -346,13 +383,41 @@ mod tests {
     #[test]
     fn it_stays_open_while_a_reply_is_running() {
         let waiting = QuickBox::default();
-        assert!(waiting.may_hide(|_| true), "nothing asked yet");
+        assert!(waiting.may_hide(false, |_| true), "nothing asked yet");
         waiting.sending();
-        assert!(!waiting.may_hide(|_| false));
+        assert!(!waiting.may_hide(false, |_| false));
         waiting.replying("chat-1");
-        assert!(!waiting.may_hide(|chat| chat == "chat-1"));
-        assert!(waiting.may_hide(|_| false), "the reply is saved");
+        assert!(!waiting.may_hide(false, |chat| chat == "chat-1"));
+        assert!(waiting.may_hide(false, |_| false), "the reply is saved");
         waiting.done();
-        assert!(waiting.may_hide(|_| true));
+        assert!(waiting.may_hide(false, |_| true));
+    }
+
+    #[test]
+    fn it_never_waits_on_top_of_a_game() {
+        let waiting = QuickBox::default();
+        waiting.sending();
+        assert!(waiting.may_hide(true, |_| true));
+        waiting.replying("chat-1");
+        assert!(waiting.may_hide(true, |_| true), "the question is paused");
+    }
+
+    /// The window's own events say whether it has the focus, for the shortcut and for Game mode.
+    #[test]
+    fn the_focus_follows_the_windows_events() {
+        let app = tauri::test::mock_app();
+        app.manage(QuickBox::default());
+        let window = WebviewWindowBuilder::new(&app, LABEL, Default::default())
+            .build()
+            .unwrap();
+        let window = window.as_ref().window();
+        assert!(!has_focus(app.handle()));
+        on_window_event(&window, &WindowEvent::Focused(true));
+        assert!(has_focus(app.handle()));
+        hide(app.handle());
+        assert!(!has_focus(app.handle()), "hidden, whatever the system says");
+        on_window_event(&window, &WindowEvent::Focused(true));
+        on_window_event(&window, &WindowEvent::Focused(false));
+        assert!(!has_focus(app.handle()));
     }
 }

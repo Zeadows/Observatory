@@ -493,7 +493,11 @@ fn main() {
                         Arc::clone(&services.settings),
                         client.clone(),
                         move |report| {
+                            let game_on = report.status.active();
                             let _ = emitter.emit("game-mode", report);
+                            if game_on {
+                                quick_ask::window::leave(&emitter); // never left on top of a game
+                            }
                         },
                     );
                 }

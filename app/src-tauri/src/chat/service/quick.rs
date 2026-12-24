@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::dev::effort::Effort;
+use crate::remote_ollama::Destination;
 
 /// The settings key quick ask keeps its choices under (`crate::quick_ask` reads the rest).
 pub const KEY: &str = "quickAsk";
@@ -22,7 +23,7 @@ pub const CHAT_KEY: &str = "quickAsk";
 
 pub const REMOTE: &str = "Quick ask uses models on this PC only, so nothing was sent. Choose another model, or ask in a chat in Observatory.";
 pub const GONE: &str =
-    "The chat this follow-up belongs to is gone. Start a new question to ask it on its own.";
+    "This question's Quick asks chat is gone. Start a new question to ask it on its own.";
 pub const STILL_ANSWERING: &str =
     "A reply is still being written in today's Quick asks chat. Wait for it, or stop it first.";
 const NO_MODEL: &str = "Install a chat model first. Observatory's Models page can help.";
@@ -161,6 +162,11 @@ impl ChatService {
         if model.is_empty() {
             return Err(NO_MODEL.to_owned());
         }
+        // Before anything asks that computer about the model.
+        let settings = self.settings.get().map_err(store_error)?;
+        if Destination::from_id(&self.settings, &settings, &self.client, model)?.remote {
+            return Err(REMOTE.to_owned());
+        }
         let _starting = self
             .quick
             .starting
@@ -168,25 +174,18 @@ impl ChatService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let chat = match follow_up {
             Some(id) => {
-                check_chat_id(id)?;
-                let chat = self.store.get(id).map_err(store_error)?;
-                if !chat.is_some_and(|c| is_quick_chat(&c)) {
-                    return Err(GONE.to_owned());
-                }
+                self.quick_chat(id)?;
                 Some(id.to_owned())
             }
-            None => {
-                let settings = self.settings.get().map_err(store_error)?;
-                match remembered(&settings, day) {
-                    Some(id) => self
-                        .store
-                        .get(&id)
-                        .map_err(store_error)?
-                        .is_some_and(|c| is_quick_chat(&c) && c.read_only_reason().is_none())
-                        .then_some(id),
-                    None => None,
-                }
-            }
+            None => match remembered(&settings, day) {
+                Some(id) => self
+                    .store
+                    .get(&id)
+                    .map_err(store_error)?
+                    .is_some_and(|c| is_quick_chat(&c) && c.read_only_reason().is_none())
+                    .then_some(id),
+                None => None,
+            },
         };
         let start = self
             .send_message(
@@ -221,12 +220,18 @@ impl ChatService {
 
     /// Stops the reply being written in a Quick asks chat; the box can stop no other chat's.
     pub fn quick_stop(&self, chat_id: &str) -> Result<bool, String> {
+        self.quick_chat(chat_id)?;
+        Ok(self.stop(chat_id))
+    }
+
+    /// Refuses a chat that is not a Quick asks chat: the box may stop, continue and open no other.
+    pub fn quick_chat(&self, chat_id: &str) -> Result<(), String> {
         check_chat_id(chat_id)?;
         let chat = self.store.get(chat_id).map_err(store_error)?;
         if !chat.is_some_and(|c| is_quick_chat(&c)) {
             return Err(GONE.to_owned());
         }
-        Ok(self.stop(chat_id))
+        Ok(())
     }
 
     /// Not fatal when it fails: the question is saved, and the next one makes another chat.

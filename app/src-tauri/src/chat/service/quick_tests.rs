@@ -311,8 +311,63 @@ fn a_model_on_another_computer_is_neither_offered_nor_used_for(kind: Kind) {
     let (sink, _rx) = channel();
     let error = svc.quick_ask("Hello", &model, DAY, None, sink).unwrap_err();
     assert_eq!(error, quick::REMOTE);
-    assert!(remote.chat_bodies().is_empty());
+    assert_eq!(
+        remote.requests.lock().unwrap().len(),
+        before,
+        "refused without asking that computer anything"
+    );
     assert!(svc.list(None).unwrap().is_empty(), "nothing was saved");
+}
+
+#[test]
+fn two_questions_at_the_same_moment_share_the_days_chat() {
+    let fake = server("An answer");
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let gate = std::sync::Barrier::new(2);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let ask = |text: &'static str| {
+            let (svc, gate) = (&svc, &gate);
+            scope.spawn(move || {
+                let (sink, _rx) = channel();
+                gate.wait();
+                svc.quick_ask(text, MODEL, DAY, None, sink)
+            })
+        };
+        [ask("One"), ask("Two")]
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect()
+    });
+    idle(&svc);
+    assert_eq!(svc.list(None).unwrap().len(), 1, "one chat for the day");
+    // The second is saved in that chat, or told to wait when the first is still being answered.
+    let asked = results.iter().filter(|r| r.is_ok()).count();
+    assert!(asked >= 1);
+    for refused in results.iter().filter_map(|r| r.as_ref().err()) {
+        assert_eq!(refused, quick::STILL_ANSWERING);
+    }
+    let id = svc.list(None).unwrap()[0].id.clone();
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let questions = chat.messages().iter().filter(|m| m.role() == "user");
+    assert_eq!(questions.count(), asked);
+}
+
+#[test]
+fn the_box_opens_and_stops_only_quick_asks_chats() {
+    let fake = server("Hi");
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let (sink, rx) = channel();
+    let start = svc.send(None, "An ordinary chat", MODEL, sink).unwrap();
+    until_saved(&rx);
+    idle(&svc);
+    let ordinary = start["chat"]["id"].as_str().unwrap();
+    assert_eq!(svc.quick_chat(ordinary).unwrap_err(), quick::GONE);
+    let (id, _) = ask(&svc, "A quick one", DAY, None).unwrap();
+    assert_eq!(svc.quick_chat(&id), Ok(()));
 }
 
 #[test]
