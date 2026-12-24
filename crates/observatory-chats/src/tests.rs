@@ -664,3 +664,32 @@ fn a_chat_with_very_deep_arguments_opens_again() {
         assert!(matches!(store.get(id), Err(ChatError::Damaged { .. })));
     }
 }
+
+#[test]
+fn search_finds_text_that_only_a_version_not_shown_has() {
+    let tmp = TempDir::new("search-versions");
+    let store = ChatStore::open(tmp.path()).unwrap();
+    let a = store.create("m").unwrap();
+    store
+        .append_message(a.id(), Message::user("about lighthouses", Vec::new()))
+        .unwrap();
+    store
+        .update(a.id(), |c| {
+            c.fork_at(0).unwrap();
+            c.messages_mut()
+                .push(Message::user("about windmills", Vec::new()));
+            true
+        })
+        .unwrap();
+    let hidden = store.search("lighthouses").unwrap();
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(
+        hidden[0].snippet.as_deref(),
+        Some("In another version: about lighthouses")
+    );
+    // A match in the conversation shown is not labelled, even when a version matches too.
+    assert_eq!(
+        store.search("about").unwrap()[0].snippet.as_deref(),
+        Some("about windmills")
+    );
+}

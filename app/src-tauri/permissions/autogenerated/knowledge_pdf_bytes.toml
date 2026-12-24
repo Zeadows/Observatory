@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-pdf-bytes"
+description = "Enables the knowledge_pdf_bytes command without any pre-configured scope."
+commands.allow = ["knowledge_pdf_bytes"]
+
+[[permission]]
+identifier = "deny-knowledge-pdf-bytes"
+description = "Denies the knowledge_pdf_bytes command without any pre-configured scope."
+commands.deny = ["knowledge_pdf_bytes"]

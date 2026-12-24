@@ -8,7 +8,7 @@
 // catches up when it is shown again. Finished messages are built once; the reply being written
 // follows its text with LiveMarkdown (only changed blocks are rebuilt).
 
-import { renderMarkdown, LiveMarkdown } from './render.js';
+import { renderMarkdown, LiveMarkdown, wireReplyControls } from './render.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText, modelDisplayName } from './chatfmt.js';
@@ -39,9 +39,10 @@ function recall(key) {
  * Starts the panel. `api` is chat/api.js's; `mainChatId()` the chat on
  * screen (null for a new one); `isVisible()` whether the
  * Chat page is on screen; `onCopy(text, button)`, `onLink(link)` and `onPreview(code)` are the
- * Chat page's own. Returns { sync(), toggle(), setOpen(bool), catchUp(), isOpen() }.
+ * Chat page's own; `onOpen()` runs before the panel opens (S15: another panel makes room).
+ * Returns { sync(), toggle(), setOpen(bool), catchUp(), isOpen() }.
  */
-export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPreview }) {
+export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPreview, onOpen = null }) {
   const page = $('.page[data-page="chat"]'); // .content carries data-page too
   const panel = $('#side-panel');
   const toggleBtn = $('#side-toggle');
@@ -373,6 +374,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
 
   function setOpen(open) {
     if (panel.hidden === !open) return;
+    if (open) onOpen?.();
     panel.hidden = !open;
     page.classList.toggle('side-open', open);
     toggleBtn.classList.toggle('is-on', open);
@@ -387,25 +389,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   }
 
   // Code-block buttons and links in side replies (delegated, as in the main chat).
-  listEl.addEventListener('click', (e) => {
-    const link = e.target.closest('a.md-link');
-    if (link) {
-      e.preventDefault();
-      onLink(link);
-      return;
-    }
-    const code = () => e.target.closest('.md-code')?.querySelector('pre')?.textContent ?? '';
-    const copy = e.target.closest('[data-copy="code"]');
-    if (copy) onCopy(code(), copy);
-    else if (e.target.closest('[data-preview="code"]')) onPreview(code());
-  });
-  listEl.addEventListener('keydown', (e) => {
-    const link = e.target.closest?.('a.md-link');
-    if (link && e.key === 'Enter') {
-      e.preventDefault();
-      onLink(link);
-    }
-  });
+  wireReplyControls(listEl, { onLink, onCopy, onPreview });
 
   toggleBtn.addEventListener('click', () => setOpen(panel.hidden));
   closeBtn.addEventListener('click', () => {

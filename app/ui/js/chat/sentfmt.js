@@ -5,6 +5,7 @@
 import { toolName } from './toolfmt.js';
 import { isPluginTool, pluginResultText, visible } from './pluginfmt.js';
 import { decisionLine } from './permfmt.js';
+import { usedView } from './knowledgefmt.js';
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
 
@@ -154,7 +155,7 @@ export function truncationText(flag) {
 function tokenBreakdownRows(breakdown) {
   return [
     ['system', 'System instructions'], ['instructions', 'Your custom instructions'], ['tools', 'Tool definitions'],
-    ['history', 'History'], ['workspace', 'Workspace context'],
+    ['history', 'History'], ['workspace', 'Workspace context'], ['knowledge', 'Knowledge passages'],
     ['attachments', 'Attachments'], ['skills', 'Skills'], ['template', 'Message formatting'],
   ].filter(([key]) => num(breakdown?.[key])).map(([key, label]) => [label, fmt(breakdown[key])]);
 }
@@ -489,6 +490,7 @@ export function sentView(req) {
     workspaceContext: workspace?.message && allRemoved
       ? { note: 'Workspace context was omitted after Read access was revoked.' }
       : workspace ?? null,
+    knowledge: usedView(req.knowledge), // S16
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),

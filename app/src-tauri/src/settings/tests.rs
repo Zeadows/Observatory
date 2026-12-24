@@ -64,6 +64,34 @@ fn electricity_price_can_be_saved_and_reset() {
 }
 
 #[test]
+fn knowledge_limits_save_validate_and_reset() {
+    let dir = TempDir::new();
+    let svc = service("127.0.0.1:9".parse().unwrap(), &dir);
+    let saved = svc
+        .save(&json!({"knowledgeLimits": {"fileMib": 40, "passages": 500}}))
+        .unwrap();
+    assert_eq!(
+        saved["knowledgeLimits"],
+        json!({"fileMib": 40, "files": 2000, "passages": 500, "answerTokens": 1500})
+    );
+    for bad in [
+        json!({"fileMib": 0}),
+        json!({"answerTokens": 100_000}),
+        json!({"files": 1.5}),
+        json!({"other": 1}),
+        json!("big"),
+    ] {
+        assert!(svc.save(&json!({ "knowledgeLimits": bad })).is_err());
+    }
+    assert_eq!(svc.get().unwrap()["knowledgeLimits"]["passages"], 500);
+    let reset = svc.save(&json!({"knowledgeLimits": null})).unwrap();
+    assert_eq!(
+        reset["knowledgeLimits"],
+        json!({"fileMib": 20, "files": 2000, "passages": 10000, "answerTokens": 1500})
+    );
+}
+
+#[test]
 fn defaults_are_locals() {
     let fake = fake();
     let dir = TempDir::new();
@@ -73,7 +101,7 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 37);
+    assert_eq!(s.as_object().unwrap().len(), 38);
     assert_eq!(s["workspaceEmbeddingModel"], "");
     assert_eq!(s["workspaceEmbeddingCpu"], true);
     assert_eq!(s["autoCompact"], true);
@@ -91,6 +119,10 @@ fn defaults_are_locals() {
         s["commandLimits"],
         json!({"seconds": 120, "outputBytes": 8192, "perReply": 20})
     );
+    assert_eq!(
+        s["knowledgeLimits"],
+        json!({"fileMib": 20, "files": 2000, "passages": 10000, "answerTokens": 1500})
+    );
     assert_eq!(s["commandRules"], json!([]));
     assert_eq!(s["editApproval"], "askEach");
     assert_eq!(s["developer"]["requested"], false);
@@ -103,7 +135,7 @@ fn defaults_are_locals() {
             // S12b
             "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
             "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
-            "chipContext": true, "chipModel": true, "chipSideChat": true,
+            "chipContext": true, "chipModel": true, "chipSideChat": true, "chipKnowledge": true,
             "showLabs": true, "labArena": true, "labBench": true, "labWorkflows": true})
     );
     assert_eq!(
@@ -335,7 +367,7 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
             // S12b
             "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
             "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
-            "chipContext": true, "chipModel": true, "chipSideChat": true,
+            "chipContext": true, "chipModel": true, "chipSideChat": true, "chipKnowledge": true,
             "showLabs": true, "labArena": true, "labBench": true, "labWorkflows": true})
     );
     for (body, message) in [

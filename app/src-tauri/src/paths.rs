@@ -89,6 +89,8 @@ pub struct AppPaths {
     pub workspace_embeddings: PathBuf,
     /// S13: measurements from local model tests, keyed by model digest.
     pub model_tests: PathBuf,
+    /// S16: knowledge collections, one folder each (`knowledge/store.rs`).
+    pub knowledge: PathBuf,
 }
 
 impl AppPaths {
@@ -115,6 +117,7 @@ impl AppPaths {
             plugins_key: data.join("plugins.key"),
             workspace_embeddings: data.join("workspace-embeddings"),
             model_tests: data.join("model-tests.json"),
+            knowledge: data.join("knowledge"),
             data,
         }
     }
@@ -171,6 +174,7 @@ mod tests {
             &p.plugins,
             &p.plugins_key,
             &p.model_tests,
+            &p.knowledge,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
@@ -216,6 +220,7 @@ mod tests {
             "\"backups\"",
             "\"restore\"",
             "\"downloads\"",
+            "\"knowledge\"",
         ];
         let folders = [
             "chats",

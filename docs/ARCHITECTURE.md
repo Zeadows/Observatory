@@ -53,7 +53,8 @@ never know about the app or each other's callers. The repository root is a virtu
 Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settings`,
 `skills`, `dev` (the Coding tools: lookups, file changes with their Undo checkpoints,
 commands, workspace context and the path policy), `preview` (sandboxed HTML preview),
-`uploads`, `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
+`uploads`, `knowledge` (collections a chat may search; it shares `retrieval.rs` with the workspace
+context in `dev`), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
 models, fit, tests, Discover), `local_ai`, `updates`, `diag` (app info, log export, self-test),
 `telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds another computer's approval
 and transport. Each has a thin
@@ -94,6 +95,7 @@ is inside, and a test fails if another module builds these paths. The one except
 | `chat-index.json` | the chat list cache (S6a); rebuilt whenever missing, damaged or stale |
 | `uploads/` | attached files, in LOCAL's layout |
 | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | my skills and their audit trail (moved to the older copy past 512 KB) |
+| `knowledge/<id>/` | a knowledge collection (S16): `collection.json` (sources and one row per file) and one file of passages and vectors per source file; in backups. See `docs/architecture/2026-12-24-knowledge-collections.md` |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
 | `logs/observatory.log` (+ `observatory.1.log`, `observatory.2.log`) | the structured log: rotated at 1 MiB; an older file not written for 14 days is deleted at start-up. If `logs/` can't be used, the log goes to `%TEMP%\Observatory\logs` with a warning |
@@ -110,7 +112,7 @@ is inside, and a test fails if another module builds these paths. The one except
 
 The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory` on Windows. Its
 storage holds small page preferences (theme, Settings tab, Monitor view, Side Chat's "Can see
-main chat" choice per computer), apart from the data folder and not in backups.
+main chat" choice per computer, which other versions' commands were mentioned), apart from the data folder and not in backups.
 
 ## Chat storage format
 
@@ -120,7 +122,8 @@ so an unchanged part stays byte for byte. Observatory's additions are extra keys
 ignores: each assistant message's `request` (the compact "What was sent" record, S1a),
 summaries (S5) and **versions** (S6a): `messages` is always the conversation shown; versions
 not shown live under a top-level `branches: [{ parent, message }]`, absent when there are none,
-so a chat without versions is identical to LOCAL's. Files from a newer version open read-only.
+so a chat without versions is identical to LOCAL's. What each feature does with them is in the
+[branching note](architecture/2026-12-24-branching-and-replay.md) (S15). Files from a newer version open read-only.
 Ids must match `^[a-f0-9]{24}$`. Every save is written to a temporary file, flushed and renamed;
 a save over the 32 MiB read limit is refused. The full rules are in the
 [chat contract](architecture/2026-12-09-phase2c-chat-contract.md) (sections S1a, S3, S5, S6a)

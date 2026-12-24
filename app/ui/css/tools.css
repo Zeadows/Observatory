@@ -435,3 +435,56 @@
 .plugin-add-folder { justify-self: start; }
 .form-fields:has(.plugin-file) .set-textarea { min-height: 0; }
 .ask-card .set-note { overflow-wrap: anywhere; }
+
+/* ---- S16: knowledge (chat/knowledgechip.js, chat/knowledgeused.js, settings/knowledgetab.js) ---- */
+.know-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: var(--chip-h); padding: 0 var(--chip-pad);
+  font: inherit; font-size: var(--t-sm); color: var(--text-2); background: transparent; border: 1px solid transparent;
+  border-radius: var(--r-chip); cursor: pointer; }
+.know-chip:hover:not(:disabled) { color: var(--text); background: var(--bg-chip-hover); }
+.know-chip:disabled { cursor: default; opacity: .6; }
+.know-chip svg.icon { flex: none; }
+.know-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.know-chip.is-on { color: var(--accent); background: var(--accent-soft); }
+/* The collections could not be read: the chip's title and its list say why. */
+.know-chip.is-failed { color: var(--warn); background: none; border: 1px dashed var(--warn); }
+.know-chip.is-blocked { color: var(--warn); background: none; border-color: var(--warn); }
+.know-remote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); padding: var(--s1) var(--s3);
+  border: 1px solid rgb(242 184 75 / .35); border-radius: var(--r-sm); background: rgb(242 184 75 / .1); font-size: var(--t-sm); }
+.know-remote[hidden] { display: none; }
+.know-remote > span { flex: 1 1 16rem; }
+.know-used { margin: var(--s1) 0; font-size: var(--t-sm); }
+.know-used > summary { cursor: pointer; color: var(--text-2); }
+.know-used-list { list-style: none; display: grid; gap: 2px; margin: var(--s1) 0; padding: 0; }
+.know-used-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.know-used-item { max-width: 100%; padding: 3px var(--s2); font: inherit; font-size: var(--t-sm); text-align: left; overflow-wrap: anywhere;
+  color: var(--text); background: none; border: 1px solid transparent; border-radius: var(--r-sm); cursor: pointer;
+  text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.know-used-item:hover { background: var(--surface-2); border-color: var(--border); }
+.library-page > h2 { margin: var(--s3) 0 0; scroll-margin-top: var(--s4); }
+.know-bar { flex-wrap: wrap; }
+.know-bar > .set-help { flex: 1 1 18rem; }
+.know-list { display: grid; gap: var(--s2); }
+.know-item { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-sm); }
+.know-item[data-state="damaged"], .know-item[data-state="newer"] { border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); }
+.know-head { padding: var(--s2) var(--s3); cursor: pointer; }
+.know-name { font-weight: 600; overflow-wrap: anywhere; }
+.know-line { display: block; overflow-wrap: anywhere; }
+.know-body { display: grid; gap: var(--s3); min-width: 0; padding: var(--s2) var(--s3) var(--s3); border-top: 1px solid var(--border); }
+.know-actions { justify-content: flex-start; }
+.know-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); font-size: var(--t-sm); }
+.know-progress[hidden] { display: none; }
+.know-progress-text { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.know-progress-bar { flex: 0 1 160px; accent-color: var(--accent); }
+.know-sources { display: grid; gap: var(--s3); min-width: 0; }
+.know-source { display: grid; gap: var(--s2); min-width: 0; padding-top: var(--s2); border-top: 1px solid var(--border); }
+.know-source:first-child { padding-top: 0; border-top: 0; }
+.know-source-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); }
+.know-source-head > .set-row-text { flex: 1 1 14rem; min-width: 0; }
+.know-more > summary { cursor: pointer; font-size: var(--t-sm); color: var(--text-2); }
+.know-files { list-style: none; max-height: 320px; margin: var(--s1) 0 0; padding: 0; overflow: auto; }
+.know-file { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); padding: var(--s1) 0; font-size: var(--t-sm); }
+.know-file > .tag { flex: none; }
+.know-file-text { min-width: 0; display: grid; overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+  .know-chip.is-on, .know-chip.is-blocked { border-color: Highlight; }
+}

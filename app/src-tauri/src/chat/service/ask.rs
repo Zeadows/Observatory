@@ -354,19 +354,24 @@ impl ChatService {
                     folder,
                 )?;
             }
-            Answer::Chat => self.permissions.approve_for_chat(
-                chat_id,
-                crate::permissions::model::Capability::Read,
-                &tool,
-                &scope.folders,
-            ),
-            Answer::Once | Answer::Deny | Answer::Task | Answer::TrustProject => {}
+            Answer::Chat | Answer::Once | Answer::Deny | Answer::Task | Answer::TrustProject => {}
         }
         let mut asks = lock(&self.asks);
         let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {
             return Ok(false);
         };
         let sent = pending.answer.send(answer).is_ok();
+        // S15: only an answer that arrived allows more. The reply takes this lock before it goes
+        // on, so the approval is there for its next lookup, and always before the reply ends: it
+        // can't turn up after another branch cleared the approvals.
+        if sent && answer == Answer::Chat {
+            self.permissions.approve_for_chat(
+                chat_id,
+                crate::permissions::model::Capability::Read,
+                &tool,
+                &scope.folders,
+            );
+        }
         asks.remove(chat_id);
         Ok(sent)
     }
@@ -385,5 +390,59 @@ impl ChatService {
                 "change": p.change,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use observatory_chats::{ChatStore, SettingsStore, new_chat_id, new_message_id};
+
+    /// "Allow for this chat" counts only when the waiting lookup got the answer. One that ended
+    /// meanwhile (stopped, timed out) leaves nothing allowed for the next branch.
+    #[test]
+    fn allow_for_this_chat_is_stored_only_when_the_answer_is_delivered() {
+        let dir = TempDir::new();
+        let svc = ChatService::new(
+            ChatStore::open(&dir.0).unwrap(),
+            Arc::new(SettingsStore::open(&dir.0).unwrap()),
+            observatory_ollama::OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap(),
+            observatory_ollama::StreamConfig::default(),
+        );
+        let (chat, lookup) = (new_chat_id(), new_message_id());
+        let wait = || {
+            let (answer, rx) = std::sync::mpsc::channel();
+            lock(&svc.asks).insert(
+                chat.clone(),
+                PendingAsk {
+                    lookup_id: lookup.clone(),
+                    tool: "read_file".into(),
+                    args: json!({}),
+                    asked_at: String::new(),
+                    scope: AskScope {
+                        capability: "read".into(),
+                        folders: vec!["C:/work".into()],
+                        ..AskScope::default()
+                    },
+                    change: None,
+                    answer,
+                },
+            );
+            rx
+        };
+        drop(wait());
+        assert_eq!(
+            svc.answer_lookup_scoped(&chat, &lookup, Answer::Chat),
+            Ok(false)
+        );
+        assert!(svc.permissions.approvals_for(&chat).is_empty());
+        let rx = wait();
+        assert_eq!(
+            svc.answer_lookup_scoped(&chat, &lookup, Answer::Chat),
+            Ok(true)
+        );
+        assert_eq!(rx.try_recv().unwrap(), Answer::Chat);
+        assert_eq!(svc.permissions.approvals_for(&chat).len(), 1);
     }
 }

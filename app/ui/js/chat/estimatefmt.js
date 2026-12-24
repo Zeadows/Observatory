@@ -25,6 +25,7 @@ export const PART_LABELS = [
   ['summaries', 'Summaries sent instead of older messages'],
   ['attachments', 'Text of attached files'],
   ['draft', 'The message you are typing'],
+  ['knowledge', 'Passages from your knowledge collections (at most)'],
 ];
 
 /** The three ways out when a chat no longer fits (brief S5; also the overflow error box). */
@@ -161,11 +162,11 @@ export function overflowLine(detail) {
  * What decides whether a new estimate is needed: the chat, the model, the draft, the files,
  * the stored messages and the summaries. Equal keys → the last reply still holds.
  */
-export function estimateKey({ chatId, model, draft, attachments, messages, summaries }) {
+export function estimateKey({ chatId, model, draft, attachments, messages, summaries, knowledge }) {
   const last = messages?.at?.(-1);
   return JSON.stringify([
     chatId ?? null, model ?? null, draft ?? '', attachments ?? [],
     messages?.length ?? 0, last?.id ?? null, last?.stats?.promptTokens ?? null,
-    (summaries ?? []).map((s) => s?.id ?? null),
+    (summaries ?? []).map((s) => s?.id ?? null), knowledge ?? [],
   ]);
 }

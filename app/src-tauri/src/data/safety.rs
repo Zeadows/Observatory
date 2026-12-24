@@ -34,6 +34,7 @@ pub struct Stores {
     pub skills: Arc<SkillStore>,
     pub audit: Arc<SkillAudit>,
     pub trash: Arc<Trash>,
+    pub knowledge: Arc<crate::knowledge::KnowledgeService>,
 }
 
 /// Copies each file under its store's lock.
@@ -62,9 +63,14 @@ impl StoreLocks for LiveLocks<'_> {
             Store::Settings => s.settings.with_lock(|_| copy()),
             Store::Skills if rel.starts_with("skills-audit") => s.audit.with_lock(copy),
             Store::Skills => s.skills.with_lock(copy),
+            Store::Knowledge => s.knowledge.store().with_lock(copy),
             // The trash is held for the whole backup; the manifest is written only at start-up.
             Store::Trash | Store::Manifest => copy(),
         }
+    }
+
+    fn hold_collections(&self, copy: &mut dyn FnMut()) {
+        self.0.knowledge.store().with_lock(copy);
     }
 }
 

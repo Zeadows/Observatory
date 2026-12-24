@@ -5,31 +5,46 @@ import { card, row, toggle } from '../settings/ui.js';
 import { resetLine } from '../settings/resetrow.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildPluginsTab } from '../settings/pluginstab.js';
+import { buildKnowledgeTab } from '../settings/knowledgetab.js';
 
-export function startLibrary(settings) {
+export function startLibrary(settings, { pulls = null } = {}) {
   const page = $('.page[data-page="library"]');
-  const heading = el('h2', 'set-card-title', 'Skills');
-  heading.id = 'library-skills-title';
-  heading.tabIndex = -1;
-  page.append(heading);
+  const title = (name, id) => {
+    const heading = el('h2', 'set-card-title', name);
+    heading.id = id;
+    heading.tabIndex = -1;
+    page.append(heading);
+    return heading;
+  };
+  title('Skills', 'library-skills-title');
   const skills = buildSkillsTab(page, settings);
-  const pluginsHeading = el('h2', 'set-card-title', 'Plug-ins');
-  pluginsHeading.id = 'library-plugins-title';
-  page.append(pluginsHeading);
+  title('Plug-ins', 'library-plugins-title');
   const plugins = buildPluginsTab(page, settings);
-  card(page, 'Knowledge', 'Coming later. Keep reference material here to use in your chats.');
-  card(page, 'Characters', 'Coming later. Give a chat its own instructions and model preferences.');
+  const knowledgeTitle = title('Knowledge', 'library-knowledge-title');
+  const knowledge = buildKnowledgeTab(page, settings, { pulls });
+  title('Characters', 'library-characters-title');
+  card(page, null, 'Coming later. Give a chat its own instructions and model preferences.');
   settings.onChange(skills.sync);
+  settings.onChange(knowledge.sync);
+  const showKnowledge = () => {
+    knowledgeTitle.scrollIntoView({ block: 'start' });
+    knowledge.focus();
+  };
   return {
+    showKnowledge,
     setActive(on) {
-      if (on) skills.refresh();
       plugins.setActive(on);
+      if (!on) return;
+      skills.refresh();
+      knowledge.refresh();
     },
     actions: [
       { id: 'library:skills', label: 'Library: Skills', route: 'library', run: skills.focusSwitch },
       { id: 'library:skill-add', label: 'Library: Add a skill', route: 'library', run: skills.addSkill },
       { id: 'library:plugins', label: 'Library: Plug-ins', route: 'library', run: plugins.focusFirst },
       { id: 'library:plugin-add', label: 'Library: Add a plug-in', route: 'library', run: plugins.add },
+      { id: 'library:knowledge', label: 'Library: Knowledge', hint: 'Collections of files your chats may search', route: 'library', run: showKnowledge },
+      { id: 'library:knowledge-add', label: 'Library: New knowledge collection', route: 'library', run: knowledge.create },
     ],
   };
 }

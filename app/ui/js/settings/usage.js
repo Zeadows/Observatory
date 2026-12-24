@@ -50,6 +50,7 @@ export function startUsageTab(panel, api, settings) {
   const rows = {
     chats: folderRow('Chats'),
     uploads: folderRow('Attached files'),
+    knowledge: folderRow('Knowledge collections'),
     settings: folderRow('Settings'),
     checkpoints: folderRow('Undo records'),
     vectors: folderRow('Search vectors'),
@@ -186,6 +187,8 @@ export function startUsageTab(panel, api, settings) {
     const opens = (folder) => (folder.exists ? folder.path : null);
     line(rows.chats, folderText(f.chats), f.chats.path, 'one file per chat', opens(f.chats));
     line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages', opens(f.uploads));
+    if (f.knowledge) line(rows.knowledge, folderText(f.knowledge), f.knowledge.path, 'text and search data of your collections; in backups', opens(f.knowledge));
+    setHidden(rows.knowledge.r.row, !f.knowledge);
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
       u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
     // M3: older builds' answers have no such folders.

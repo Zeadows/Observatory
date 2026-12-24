@@ -23,6 +23,10 @@ export function chatCommands(ctx) {
       route: 'chat', run: () => ctx.side.setOpen(true),
     },
     {
+      id: 'chat:branches', label: 'Chat: branches', hint: 'The versions of the open chat, as a tree',
+      route: 'chat', run: () => ctx.branches.openBranches(),
+    },
+    {
       id: 'chat:list', label: 'Fold or show the sidebar', hint: 'Fold the sidebar to icons, or bring the chat list back', keys: 'Ctrl+B',
       route: 'chat', run: () => ctx.toggleList(),
     },

@@ -3261,6 +3261,9 @@ mod h2;
 #[path = "plugin_tests.rs"]
 mod plugin_tests;
 
+#[path = "branch_tests.rs"]
+mod branches;
+
 /// F5: two chats in one folder. Chat A, on this PC, has a decision to run a check: an Allow
 /// once answer (`answered`), or Auto's own Allow for a trusted project. At a controlled pause
 /// (right after the answer, or right before the program is created) chat B, a model on

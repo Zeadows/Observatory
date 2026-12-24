@@ -2,9 +2,37 @@
 
 **Your local AI, fully in view.**
 
-Observatory is a local-first AI workstation for Windows and Linux. It chats with the models in your own
-[Ollama](https://ollama.com) and shows what your PC is doing while they run. GPU telemetry is
-read-only.
+Observatory is a desktop app for running AI models on your own PC, for Windows and Linux. It
+chats and codes with the models in your own [Ollama](https://ollama.com), shows what your
+graphics card is doing while they work, and shows you exactly what was sent to the model and
+why. It is free, open source, and has no accounts and no cloud services.
+
+**What is different about it**
+
+- **It knows your PC.** It reads your graphics card and memory, tells you which models fit, and
+  suggests settings for them. A quick test measures each model's real speed on your machine.
+- **Nothing is hidden.** "What was sent" rebuilds the request behind every reply. Reply details
+  show speed and an estimate of the energy used.
+- **A coding agent you stay in charge of.** It asks before it changes files or runs programs,
+  five permission modes set how much it may do, and every file change can be undone.
+- **It gets out of the way of your games.** Game mode pauses agent work and frees graphics
+  memory when a game starts, then carries on afterwards.
+
+**This is a preview.** I built it for my own PC and a few friends are testing it. Expect rough
+edges, and please report what you find in Issues.
+
+## Get it
+
+1. Install [Ollama](https://ollama.com) (Observatory's setup can do this for you on Windows).
+2. Download the latest installer (Windows `.exe`) or package (Linux `.deb`) from
+   [Releases](https://github.com/Zeadows/Observatory-releases/releases/latest).
+3. Run it. The first start walks you through picking a model that fits your PC.
+
+The Windows installer isn't code-signed yet, so Windows may show "Windows protected your PC".
+Choose **More info**, then **Run anyway**. Each release lists SHA-256 checksums if you want to
+check the file first. There is no Mac build.
+
+## What leaves this PC
 
 By default chat goes only to Ollama on this PC (`127.0.0.1`). Observatory reaches anything else
 only in these cases:
@@ -44,7 +72,10 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills and plug-ins (local MCP servers, off by default). Custom instructions are in Settings › General. **Labs** is
+- **Library** manages skills, plug-ins (local MCP servers, off by default), and knowledge
+  collections: files and folders on this PC that a chat may search when you turn them on with its
+  Knowledge button. The reply lists the passages used.
+  Custom instructions are in Settings › General. **Labs** is
   optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
@@ -139,17 +170,18 @@ see main chat" choice for each computer.
 | "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
 | Plug-ins you added, the key that seals your confirmations, and each one's own folder | `settings.json`, `plugins.key`, `plugins/` | Library › Plug-ins. Removing one deletes its folder |
 | Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
+| Knowledge collections: the text of the files you added, cut into passages, with search data | `knowledge/` | Library › Knowledge: remove a file or folder, delete a collection, or delete all. Your own files are not touched |
 | Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |
 | Exports | `exports/` | Delete the files by hand |
 | Logs (never message text, prompts or file contents) | `logs/`, or `%TEMP%\Observatory\logs` when that folder can't be used | Rotated at 1 MiB with two older files kept. At start-up an older file not written for 14 days is deleted |
 | Settings | `settings.json` | Change them in Settings. Many have a Reset beside them |
 
-A backup holds chats, attachments, settings, skills and the trash. It leaves out logs, exports,
+A backup holds chats, attachments, settings, skills, knowledge collections and the trash. It leaves out logs, exports,
 Undo records, search vectors and another computer's approval. Restoring on this PC keeps the Undo
 records already here.
 
-Settings › Usage shows how much space chats, uploads and logs take, with Open folder and Copy path
+Settings › Usage shows how much space chats, uploads, collections and logs take, with Open folder and Copy path
 buttons. Its speed divides each request's written tokens by that request's own writing time. A
 request that sent no writing time is left out and named, and older replies that saved only
 totals for several requests make the speed approximate (marked "about" or "~"). The export dialog has an Open folder button too.

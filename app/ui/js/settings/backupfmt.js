@@ -20,6 +20,7 @@ export function countsText(counts) {
   const bits = [plural(counts.chats, 'chat')];
   if (counts.uploads) bits.push(plural(counts.uploads, 'attached file'));
   if (counts.skills) bits.push(plural(counts.skills, 'skill'));
+  if (counts.knowledge) bits.push(plural(counts.knowledge, 'knowledge collection'));
   if (counts.trash) bits.push(`${plural(counts.trash, 'chat')} in the trash`);
   bits.push(formatBytes(counts.bytes ?? 0));
   return bits.join(' · ');
@@ -36,12 +37,13 @@ const STORE_NAMES = {
   uploads: 'Attached files',
   settings: 'Settings',
   skills: 'Skills',
+  knowledge: 'Knowledge collections',
   trash: 'Trash',
   manifest: 'Data versions',
 };
 
 /** One row per store of a restore check: { label, text } in plain words. */
-const STORE_ORDER = ['chats', 'uploads', 'settings', 'skills', 'trash', 'manifest'];
+const STORE_ORDER = ['chats', 'uploads', 'settings', 'skills', 'knowledge', 'trash', 'manifest'];
 
 export function storeRows(report) {
   const rank = (s) => (STORE_ORDER.includes(s) ? STORE_ORDER.indexOf(s) : STORE_ORDER.length);

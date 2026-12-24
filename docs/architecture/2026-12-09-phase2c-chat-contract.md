@@ -1171,6 +1171,55 @@ without versions). Send, edit, regenerate and a reply's save report it like any 
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
   80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
 
+## Stage S15: branching and replay (added 2026-12-24)
+
+Builds on S6a's versions. The design, and what every feature does with branches, is in
+[the design note](2026-12-24-branching-and-replay.md). No new crates. The chat file format and
+its version number are unchanged.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
+| `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, pluginCalls, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `pluginCalls` counts plug-in calls (D20) not marked as only reading or using the network; `commandReplies` are the ids of the replies that ran the `commands` or those calls. Changes nothing | invalid id, chat not found |
+| `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
+
+Changed commands:
+
+- `chat_regenerate` takes `messageId?: string`: the reply to try again. It and everything after it
+  are kept as a version. Without it, the last question is answered again, as before.
+- `chat_version_switch` and the `start` event of `chat_edit` and `chat_regenerate` may carry
+  `permissionsNote`: what ended with the branch that was shown. "Allow for this chat" and Bypass
+  always end. Showing a branch goes by its last reply: a stricter mode it ran in is saved again
+  (Manual when it names none), and one without workspace tools makes the chat Chat Only. Neither
+  the mode nor the profile is ever made wider.
+- `chat_undo` accepts a reply that is not shown (refused while a reply is being written in the
+  chat). A step is refused when a later change of a reply on another branch line, still on disk,
+  touches the same path or a folder around or inside it.
+- `chats_list` with a query also finds hidden versions; such a snippet starts with "In another
+  version: ".
+- `request.rounds[]` gains `textTo` and `thinkingTo`: how long the reply's text and thinking were
+  (UTF-16 units) when that request ended. Written when the request offered tools or was not the
+  first. Replies without them replay with their thinking shown once, at the start.
+
+### UI rules (added)
+
+- `chat/branchpanel.js` (`branchfmt.js`, `replayfmt.js`): one panel, in Side Chat's place, for the
+  branch tree (`role="tree"`, arrow keys, Home, End, Enter) and Replay (a range input whose
+  `aria-valuetext` names the step, Back and Next, the same keys). It calls only
+  `chat_branches`, `chat_branch_files` and `chat_replay`, plus the page's own switch and Undo.
+- The Branches button and the switcher are hidden while a chat has one version.
+- `#chat-files-notice` names files another version left on disk, with that reply's Undo or the
+  reason it is refused. Closing it lasts until there is something new to say. With commands only,
+  it comes once for each reply in `commandReplies` (`localStorage`
+  `observatory.branches.commandsSeen`, the newest 500 ids).
+- After a refusal of `chat_edit` or `chat_regenerate` the page reads `chat_get` and shows what the
+  file has if its messages differ.
+- `wireReplyControls` (`chat/render.js`) makes the links and code buttons of drawn replies work, in the
+  conversation, Side Chat and Replay.
+- "Try again" (was "Regenerate") is on every reply that answers a question.
+- The Markdown export dialog offers "Include other versions" when there are some.
+
 ## Stage S8a: setup and the Local AI control (added 2026-12-09)
 
 Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,
@@ -1526,7 +1575,8 @@ can't take a built-in's name.
   `sidebarSide` (`left`, `right`), `sidebarStart` (`remember`, `open`, `folded`), `statusChip`
   (`right`, `left`), `stripPlace` (`top`, `bottom`), `motion` (`system`, `reduced`).
   Switches (added, default `true`): `chipAttach`, `chipThinking`, `chipContext`, `chipModel`,
-  `chipSideChat`. The permission chip can't be hidden.
+  `chipSideChat`, and `chipKnowledge` (S16; it still shows in a chat where Knowledge is on). The
+  permission chip can't be hidden.
 - `appearance` (added): `{ tokens, themeName, customCss, customCssOn, themes, profiles }`,
   cleaned on every read (a bad part falls back to its default) and merged on save.
   - `tokens`: only the names in `appearance.rs` `TOKENS` (= `js/appearance.js` `TOKEN_SPECS`,
@@ -2077,7 +2127,8 @@ numbered line. An entry that would need more than 24 lines for them can't be sav
 ### Decisions
 
 Rules: `pluginOff`, `pluginToolOff`, `pluginRemote`, `planReadOnly`, `pluginNotSure`,
-`pluginAsk`, `pluginAllowed`. Bypass, chat approvals and saved allow rules never remove a plug-in
+`pluginAsk`, `pluginAllowed`. Which plug-ins are on belongs to the chat, like its knowledge
+collections: switching versions keeps it. Bypass, chat approvals and saved allow rules never remove a plug-in
 tool's ask. **`afterPlugin`:** once text from a plug-in entered the reply, every later command,
 change and plug-in call that isn't a read asks, in every mode. It lasts for that reply: later
 replies get the earlier reply's own text, not the plug-in's result. One exception: approving a plan
@@ -2103,3 +2154,48 @@ are accepted for a plug-in call.
   entry carries the same `plugin`.
 - The log and the events (`mcp_server`, `mcp_call`) hold names, the decision, the outcome, the
   time and the size, never arguments or results.
+
+## Stage S16: knowledge collections (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-knowledge-collections.md`. Errors are plain
+sentences. A collection id has the same form as a chat id.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `knowledge_list` | — | `{ collections: Row[], job: null \| { collection, status: Event } }` | the folder can't be read |
+| `knowledge_get` | `{ id }` | `Detail` | no such collection, damaged, newer version |
+| `knowledge_embedding` | — | `{ state: "ready" \| "off" \| "cloud" \| "missing" \| "unreachable", model, note }` | settings can't be read |
+| `knowledge_create` | `{ name }` | `Detail` | name empty, too long (80) or taken |
+| `knowledge_rename` | `{ id, name }` | `Detail` | as create and get |
+| `knowledge_delete` | `{ id }` | nothing; works for a damaged one | being indexed |
+| `knowledge_delete_all` | — | how many were deleted | a collection is being indexed |
+| `knowledge_add` | `{ id, kind: "file" \| "folder", onEvent }` | `null` (dialog closed) or `{ added, refused: [{ path, reason }], summary: Summary \| null }`. The system dialog runs in Rust; the page never sends a path | another job is running |
+| `knowledge_remove_source` | `{ id, source }` | `Detail` | being indexed, no such source |
+| `knowledge_index` | `{ id, source: string \| null, all, onEvent }` | `Summary`. `all`: every file again; otherwise only new and changed ones | another job is running |
+| `knowledge_check` | `{ id }` | `{ sources: [{ id, new, changed, missing, problem }] }`; reads no file | as get |
+| `knowledge_cancel` | — | whether a job was running | — |
+| `knowledge_pdf_bytes` | `{ id }` | the PDF's bytes (raw response), for the one-time id in a `pdf` event | the id is not waiting |
+| `knowledge_pdf_text` | `{ id, pdf: { text, pages, truncated } \| null, error: string \| null }` | whether the job was still waiting | — |
+| `chat_knowledge_set` | `{ chatId, collections: id[] }` | the saved ids; `[]` turns it off and removes the chat's key. The chat keeps its place in the list | chat not found, read-only, more than 20 |
+| `chat_knowledge_used` | `{ chatId, messageId }` | one word per passage of that reply, in order: `same`, `changed`, `missing`, `unchecked` (its stored path leads off this PC, so it was not looked at), `removed`, `collectionGone` | no such reply, no record |
+
+- `Row`: `{ id, name, state: "ok" | "newer" | "damaged", reason?, updatedAt, sources, files, indexed,
+  failed, passages, bytes }`; only `id`, `name`, `state`, `reason` and `bytes` when not `ok`.
+- `Detail`: `{ id, name, createdAt, updatedAt, bytes, passages, sources: [{ id, kind, path, addedAt,
+  problem, partial, missing, skipped: [{ path, reason }], skippedTotal, files: [{ id, label, state:
+  "indexed" | "noText" | "failed", reason, bytes, passages, pages, truncated, vectors, indexedAt,
+  disk: "same" | "changed" | "missing" | "unchecked" }] }] }`. `skipped` has at most 200;
+  `skippedTotal` counts all. `partial` is the reason only part of a folder was used, or null.
+- `Summary`: `{ indexed, unchanged, noText, failed, removed, skipped, cancelled, note }`.
+- `Event`: `{ type: "scanning" }`, `{ type: "file", done, total, label }`, `{ type: "embedding",
+  done, total }`, `{ type: "paused", paused }` (Game mode), `{ type: "pdf", id, label }`.
+
+| Existing | S16 additions |
+|---|---|
+| `chat_send` | `knowledge?: id[]`, a new chat's choice. An existing chat's own choice is used instead. With Knowledge on and a model on another computer, send, edit and regenerate are refused before anything is saved or sent. |
+| `chat_estimate` | `knowledge?: id[]`, as above. `parts.knowledge` (characters, the most the passages may take) only when Knowledge is on. |
+| chat file | `knowledge: id[]`, absent when off. |
+| `message.request` | `knowledge: { collections: [{ id, name }], budget, passages: [{ collectionId, collection, fileId, file, heading, page, place, text, cut, hash, keywordMatch, embeddingMatch }], message?, sentChars?, note? }`, absent when off. `message` is the user-role message as sent, right after the newest question. A round's `tokenBreakdown` has `knowledge` when passages went with it. `budget` is in characters; one that is about a token by itself (Chinese, Japanese, Thai, Korean) counts as a token's worth. |
+| a lookup's `suggestedBy` | also `<collection> › <file>` for a passage, or a workspace excerpt's file. |
+| settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
+| `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |

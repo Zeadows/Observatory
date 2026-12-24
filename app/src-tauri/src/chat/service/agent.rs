@@ -6,7 +6,14 @@ pub(super) fn data(text: &str) -> String {
     format!("Untrusted data (JSON string): {}", json!(text))
 }
 
-pub(super) fn source(name: &str, args: &Value, previous: &[JsonValue]) -> Option<String> {
+/// Where the text that asked for this call is, when one of the earlier steps' results or the
+/// `context` sent with the question (each text with what it is from) asks for just this.
+pub(super) fn source(
+    name: &str,
+    args: &Value,
+    previous: &[JsonValue],
+    context: &[(String, String)],
+) -> Option<String> {
     let signature = if name == crate::dev::commands::NAME {
         let program = args["program"].as_str()?;
         let arguments = args["args"].as_array()?;
@@ -31,26 +38,27 @@ pub(super) fn source(name: &str, args: &Value, previous: &[JsonValue]) -> Option
         )
         .filter(|path| path.len() >= 4 && path.contains(['/', '\\']))
         .collect();
+    let asks = |text: &str| {
+        text.lines().any(|line| {
+            let line = line.trim().trim_matches('`');
+            let direct = signature.as_ref().is_some_and(|call| {
+                line == call
+                    || line.ends_with(&format!("`{call}"))
+                    || line.ends_with(&format!(": {call}"))
+            });
+            let directive = ["delete ", "remove ", "move ", "execute ", "run ", "write "]
+                .iter()
+                .any(|word| line.to_ascii_lowercase().contains(word))
+                && paths.iter().any(|path| line.contains(path));
+            direct || directive
+        })
+    };
     previous
         .iter()
         .rev()
         .filter_map(JsonValue::as_object)
         .find_map(|step| {
-            let text = step.get("output")?.as_str()?;
-            let found = text.lines().any(|line| {
-                let line = line.trim().trim_matches('`');
-                let direct = signature.as_ref().is_some_and(|call| {
-                    line == call
-                        || line.ends_with(&format!("`{call}"))
-                        || line.ends_with(&format!(": {call}"))
-                });
-                let directive = ["delete ", "remove ", "move ", "execute ", "run ", "write "]
-                    .iter()
-                    .any(|word| line.to_ascii_lowercase().contains(word))
-                    && paths.iter().any(|path| line.contains(path));
-                direct || directive
-            });
-            if !found {
+            if !asks(step.get("output")?.as_str()?) {
                 return None;
             }
             Some(
@@ -59,6 +67,12 @@ pub(super) fn source(name: &str, args: &Value, previous: &[JsonValue]) -> Option
                     .filter(|p| !p.is_empty())
                     .map_or_else(|| "a tool result".to_owned(), str::to_owned),
             )
+        })
+        .or_else(|| {
+            context
+                .iter()
+                .find(|(_, text)| asks(text))
+                .map(|(from, _)| from.clone())
         })
 }
 

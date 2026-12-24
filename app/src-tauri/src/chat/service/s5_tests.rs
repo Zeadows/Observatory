@@ -700,7 +700,7 @@ fn developer_token_audit_by_effort() {
         setup.agent = effort.bundle(&setup.settings, &setup.details.name, &setup.tools);
         setup.max_lookups = setup.agent.lookups;
         let skills = svc.skills_for(&setup, "", None).unwrap();
-        let prompt = super::request::developer_lines(&setup);
+        let prompt = super::request::developer_lines(&setup, false);
         let request = super::request::build_request(
             svc.provider.as_ref(),
             &setup,

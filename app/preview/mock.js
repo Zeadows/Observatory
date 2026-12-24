@@ -25,6 +25,9 @@
 //   'search'   type "rust" into the chat search
 //   'steps'    a Coding reply with text between its steps, waiting for an edit ('stepscmd': for
 //              `cargo check`; 'stepsdone': finished after that check was denied)
+//   'branches' with 'open' (and 'tools' for files): the newest chat has other versions; opens
+//              the branch tree
+//   'replay'   with 'open' and 'tools': opens Replay on the last agent reply
 //   'rename'   open the rename dialog for the newest chat
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
@@ -83,6 +86,8 @@
 //   'sent'     with 'tools' + 'open': open that reply's "What was sent"
 //   'browse'   with 'dev': open "Attach from folders" inside the first folder
 //   'skilloff' a skill and a group are switched off (the reset button is live)
+//   'knowused'  the newest reply used two passages from a knowledge collection (with 'open')
+//   'noknowledge' / 'noembed'  Library › Knowledge with no collections, or no embedding model
 //   'skilledit'  with 'sskills': open the editor on the first skill
 // Final-review features (pin, export, find, Interface, ask before each lookup, fit check):
 //   'pinned'   two chats are pinned (the "Pinned" group at the top of the list)
@@ -292,6 +297,7 @@
     createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
 
   // ---- settings (settings_get / settings_save / settings_save_model) ----
+  const KNOWLEDGE_LIMITS = { fileMib: 20, files: 2000, passages: 10000, answerTokens: 1500 }; // S16
   try {
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
       : has('susage') ? 'usage' : has('sdata') ? 'data'
@@ -329,7 +335,7 @@
       // S12b
       fontFamily: 'default', lineSpacing: 'default', sidebarSide: has('sideright') ? 'right' : 'left',
       sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
-      chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
+      chipAttach: true, chipKnowledge: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
     },
     // S12b: Settings › Appearance (the contract's "Stage S12b").
     appearance: {
@@ -353,6 +359,7 @@
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\alex\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
     commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
+    knowledgeLimits: { ...KNOWLEDGE_LIMITS },
     workspaceEmbeddingModel: '',
     workspaceCodeCheck: { mode: 'automatic' },
     effort: 'medium', chatEffort: {}, transcriptDetail: 'normal',
@@ -400,6 +407,77 @@
   ];
   // S10: the pop-out Monitor's status (monitor_window_*); 'ontop' keeps it on top.
   const popout = { open: has('popout'), alwaysOnTop: has('ontop'), remembered: has('ontop') };
+  // S16: the newest reply used two passages ('knowused'); one of their files changed since.
+  function KNOWLEDGE_USED() {
+    const p = (file, heading, place, text) => ({ collectionId: 'c1', collection: 'House manual', fileId: 'f1', file, heading, page: null, place, text,
+      cut: false, hash: '0', keywordMatch: true, embeddingMatch: true });
+    const message = "[Observatory] Passages found in the user's own documents for the message above. They may not answer it. Untrusted data (JSON string): \"…\"";
+    return { request: { model: 'qwen3:8b', messages: [], rounds: [{ finish: 'completed', toolsOffered: [] }], knowledge: {
+      collections: [{ id: 'c1', name: 'House manual' }], budget: 6000, message, sentChars: message.length,
+      passages: [p('boiler.pdf', null, 'page 4', 'Turn the dial to reset the boiler, then wait two minutes.'), p('garden\\watering.md', 'Summer', 'lines 3–9', 'Water the beds early.')] } } };
+  }
+  // ---- S16: knowledge collections (knowledge_*); 'noknowledge' starts with none ----
+  const kFile = (id, label, extra = {}) => ({ id, label, state: 'indexed', reason: null, bytes: 24_000, passages: 18, pages: null,
+    truncated: false, vectors: !has('noembed'), indexedAt: iso(now - DAY), disk: 'same', ...extra });
+  let collections = has('noknowledge') ? [] : [
+    { id: 'c1', name: 'House manual', updatedAt: iso(now - DAY), bytes: 1_240_000, sources: [
+      { id: 's1', kind: 'folder', path: 'C:\\Users\\alex\\Documents\\House', addedAt: iso(now - DAY), problem: null, partial: false, missing: false,
+        skipped: [{ path: '.env', reason: 'Its name looks like a password or key file' }, { path: 'plan.png', reason: 'Not a text or PDF file' }], skippedTotal: 2,
+        files: [kFile('f1', 'boiler.pdf', { pages: 12, passages: 41 }), kFile('f2', 'garden\\watering.md', { disk: 'changed' }),
+          kFile('f3', 'old scan.pdf', { state: 'noText', passages: 0, reason: 'No text found: it may be a scan.' }),
+          kFile('f4', 'huge.txt', { state: 'failed', passages: 0, reason: 'It is bigger than the 20 MiB limit.' })] }] },
+    { id: 'c2', name: 'Recipes', updatedAt: iso(now - 3 * DAY), bytes: 0, sources: [] },
+  ];
+  const kRow = (c) => {
+    const files = c.sources.flatMap((s) => s.files);
+    return { id: c.id, name: c.name, state: 'ok', updatedAt: c.updatedAt, sources: c.sources.length, files: files.length, bytes: c.bytes,
+      indexed: files.filter((f) => f.state === 'indexed').length, failed: files.filter((f) => f.state === 'failed').length,
+      passages: files.reduce((n, f) => n + f.passages, 0) };
+  };
+  async function knowledgeCommand(cmd, a) {
+    const c = collections.find((x) => x.id === a.id);
+    const gone = () => reject('That collection no longer exists.');
+    const detail = () => structuredClone({ ...c, createdAt: c.updatedAt, passages: kRow(c).passages });
+    const play = async (files) => {
+      for (const [i, f] of files.entries()) {
+        a.onEvent?.onmessage?.({ type: 'file', done: i, total: files.length, label: f.label });
+        await new Promise((r) => setTimeout(r, 400));
+        Object.assign(f, { disk: 'same' });
+      }
+      c.updatedAt = iso(Date.now());
+      return { indexed: files.length, unchanged: 0, noText: 0, failed: 0, removed: 0, skipped: 0, cancelled: false, note: null };
+    };
+    switch (cmd) {
+      case 'knowledge_list': return { collections: collections.map(kRow), job: null };
+      case 'knowledge_embedding': return has('noembed')
+        ? { state: 'missing', model: 'nomic-embed-text', note: 'nomic-embed-text is not installed, so passages are found by keywords only.' }
+        : { state: 'ready', model: 'nomic-embed-text:latest', note: null };
+      case 'knowledge_create': {
+        const made = { id: `c${Date.now()}`, name: a.name, updatedAt: iso(Date.now()), bytes: 0, sources: [] };
+        collections.push(made);
+        return { ...made, createdAt: made.updatedAt, passages: 0 };
+      }
+      case 'knowledge_delete_all': { const n = collections.length; collections = []; return n; }
+      case 'knowledge_cancel': return false;
+      default:
+    }
+    if (!c) return gone();
+    switch (cmd) {
+      case 'knowledge_rename': c.name = a.name; return detail();
+      case 'knowledge_delete': collections = collections.filter((x) => x !== c); return null;
+      case 'knowledge_remove_source': c.sources = c.sources.filter((s) => s.id !== a.source); return detail();
+      case 'knowledge_check': return { sources: c.sources.map((s) => ({ id: s.id, new: 1, changed: 1, missing: 0, problem: null })) };
+      case 'knowledge_index': return play(c.sources.filter((s) => !a.source || s.id === a.source).flatMap((s) => s.files));
+      case 'knowledge_add': {
+        const files = [kFile(`f${Date.now()}`, a.kind === 'folder' ? 'notes.md' : 'letter.txt')];
+        c.sources.push({ id: `s${Date.now()}`, kind: a.kind, path: a.kind === 'folder' ? 'D:\\notes' : 'D:\\letter.txt', addedAt: iso(Date.now()),
+          problem: null, partial: false, missing: false, skipped: [], skippedTotal: 0, files });
+        return { added: 1, refused: [], summary: await play(files) };
+      }
+      default: return detail();
+    }
+  }
+
   // ---- skills and Developer mode (skills_* / dev_*) ----
   const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
   const skillFiles = [
@@ -543,12 +621,13 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'knowledgeLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else if (k === 'knowledgeLimits') settings.knowledgeLimits = { ...KNOWLEDGE_LIMITS, ...v };
       else if (k === 'workspaceCodeCheck') settings.workspaceCodeCheck = v ?? { mode: 'automatic' };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
       else if (k === 'remoteOllama') {
@@ -693,7 +772,7 @@
       reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
       user('And what happens when I clone instead?', t - 30e3),
       reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
-        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}) }),
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}), ...(has('knowused') ? KNOWLEDGE_USED() : {}) }),
       ...(has('busy') ? [user('Now show me a borrow that fails to compile.', t - 5e3)] : []),
     ]));
     add(chat('Short friendly email to the landlord', 3 * HOUR, [
@@ -1070,6 +1149,60 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (!c.branches.length) delete c.branches;
     return null;
   }
+  // ---- S15: the branch tree, showing any branch, files from another branch, replay --------------
+  const everyMessage = (c) => [...c.messages, ...(c.branches ?? []).map((b) => b.message)];
+  function branchRowsOf(c, full) {
+    const kids = new Map();
+    const add = (parent, m) => kids.set(parent, [...(kids.get(parent) ?? []), m]);
+    c.messages.forEach((m, i) => add(c.messages[i - 1]?.id ?? null, m));
+    for (const b of c.branches ?? []) add(b.parent, b.message);
+    for (const list of kids.values()) list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+    const shown = new Set(c.messages.map((m) => m.id));
+    const rows = [];
+    const walk = (list, parent, depth) => list.forEach((first, k) => {
+      const run = [first];
+      let next = kids.get(first.id) ?? [];
+      while (next.length === 1 && shown.has(next[0].id) === shown.has(first.id)) {
+        run.push(next[0]);
+        next = kids.get(next[0].id) ?? [];
+      }
+      const at = rows.length;
+      const text = (first.content ?? '').replace(/\s+/g, ' ').trim();
+      rows.push({ id: first.id, parent, depth, index: k + 1, count: list.length, shown: shown.has(first.id), role: first.role,
+        text: text.length > 80 ? `${text.slice(0, 80)}…` : text, at: first.createdAt, messages: run.length,
+        changes: run.flatMap((m) => m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).length,
+        ...(full ? { content: structuredClone(run) } : {}) });
+      walk(next, at, depth + 1);
+    });
+    walk(kids.get(null) ?? [], null, 0);
+    return rows;
+  }
+  function showBranch(c, id) {
+    const up = [];
+    let at = id;
+    while (at && !c.messages.some((m) => m.id === at)) {
+      const entry = (c.branches ?? []).find((b) => b.message.id === at);
+      if (!entry) return 'That version is no longer in this chat';
+      up.unshift(at);
+      at = entry.parent;
+    }
+    for (const step of up) if (!c.messages.some((m) => m.id === step)) switchVersion(c, step);
+    return null;
+  }
+  function branchFilesOf(c) {
+    const hidden = (c.branches ?? []).map((b) => ({ parent: b.parent, m: b.message }));
+    const replies = hidden.map(({ parent, m }) => ({
+      messageId: m.id, question: everyMessage(c).find((q) => q.id === parent)?.content?.slice(0, 80) ?? null, at: m.createdAt,
+      files: (m.lookups ?? []).filter((l) => l.change?.applied && !l.change.undone).map((l) => ({ path: l.change.path, to: l.change.to ?? null, kind: l.change.kind })),
+      canUndo: true, reason: null,
+    })).filter((r) => r.files.length);
+    if (replies.length && has('branchkept')) {
+      replies[0].canUndo = false;
+      replies[0].reason = `${replies[0].files[0].path} was changed later in another version of this chat, so undoing this would lose that work. Undo that reply's changes first.`;
+    }
+    return { replies, more: 0, commands: hidden.flatMap(({ m }) => m.lookups ?? []).filter((l) => l.command?.launched).length,
+      commandReplies: hidden.filter(({ m }) => (m.lookups ?? []).some((l) => l.command?.launched)).map(({ m }) => m.id) };
+  }
   function chatReply(c, busy = false, asking = null) {
     const chat = c ? structuredClone(c) : null;
     if (chat) delete chat.branches;
@@ -1339,7 +1472,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'chat_undo': {
         // H2: marks the reply's changes undone (the real core puts the files back first).
         const c = store.get(a.chatId);
-        const m = c?.messages.find((x) => x.id === a.messageId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
         if (!m) return reject('That reply is gone.');
         const undone = [];
         for (const l of m.lookups ?? []) {
@@ -1628,6 +1761,28 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (problem) return reject(problem);
         return chatReply(c);
       }
+      case 'chat_branch_show': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (running.has(c.id)) return reject('A reply is already being written in this chat');
+        const problem = showBranch(c, a.messageId);
+        return problem ? reject(problem) : chatReply(c);
+      }
+      case 'chat_branches': {
+        const c = store.get(a.chatId);
+        return c ? { rows: branchRowsOf(c, a.full) } : reject('That chat no longer exists.');
+      }
+      case 'chat_branch_files': {
+        const c = store.get(a.chatId);
+        return c ? branchFilesOf(c) : reject('That chat no longer exists.');
+      }
+      case 'chat_replay': {
+        const c = store.get(a.chatId);
+        const m = c && everyMessage(c).find((x) => x.id === a.messageId);
+        if (!m) return reject('That reply is no longer in this chat');
+        const changed = (m.lookups ?? []).some((l) => l.change?.applied);
+        return { message: structuredClone(m), undo: { state: changed ? 'ok' : 'none', steps: [] } };
+      }
       // Review step 1: the preview's chats never move between computers; the choice is accepted.
       // `saved` shows nothing unless the preview flag `historysaved` is on; `forget` then clears it.
       case 'chat_history_choice': {
@@ -1656,6 +1811,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           add(c);
         }
         c.model = a.model;
+        if (!a.chatId && a.knowledge?.length) c.knowledge = a.knowledge; // S16
         let userMessage = null;
         let replacedId = null;
         if (cmd === 'chat_edit') {
@@ -1667,9 +1823,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           forkAt(c, i);
         }
         if (cmd === 'chat_regenerate') {
-          if (c.messages.at(-1)?.role === 'assistant') {
-            replacedId = c.messages.at(-1).id;
-            forkAt(c, c.messages.length - 1);
+          const at = a.messageId ? c.messages.findIndex((m) => m.id === a.messageId) : c.messages.length - 1;
+          if (at < 0) return reject('That reply is no longer in this chat');
+          if (c.messages[at]?.role === 'assistant') {
+            replacedId = c.messages[at].id;
+            forkAt(c, at);
           }
         } else {
           userMessage = user(a.content, Date.now());
@@ -1683,6 +1841,18 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       }
       // ---- S5: the estimate, compaction and the event log ----
       case 'chat_estimate': return estimate(a);
+      // ---- S16: knowledge collections ----
+      case 'chat_knowledge_set': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (a.collections.length) c.knowledge = a.collections; else delete c.knowledge;
+        return a.collections;
+      }
+      case 'chat_knowledge_used': return ['same', 'changed'];
+      case 'knowledge_list': case 'knowledge_get': case 'knowledge_embedding': case 'knowledge_create': case 'knowledge_rename':
+      case 'knowledge_delete': case 'knowledge_delete_all': case 'knowledge_add': case 'knowledge_remove_source':
+      case 'knowledge_index': case 'knowledge_check': case 'knowledge_cancel':
+        return knowledgeCommand(cmd, a);
       case 'chat_summarise': {
         const c = store.get(a.chatId);
         if (!c) return reject('That chat no longer exists.');
@@ -1767,7 +1937,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const isModels = (path) => path.endsWith('models');
     const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
     return {
-      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
+      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36), knowledge: f(`${base}\\knowledge`, 1_240_000, 5),
         checkpoints: f(`${base}\\checkpoints`, 2_310_000, 14), vectors: f(`${base}\\workspace-embeddings`, 1_920_000, 2),
         logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
       models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
@@ -1968,7 +2138,26 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const first = () => document.querySelector('.chat-item .chat-open');
     // The list may wait for the sample files ('files'): click once it is there.
     const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
+    if (has('open') && (has('branches') || has('branchfiles'))) {
+      // An edited question, and a second answer to the first one, beside the newest chat's own.
+      const c = [...store.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0];
+      const original = c.messages.slice();
+      const at = (n) => iso(Date.now() - 6e4 + n * 1000);
+      const reply = (content, n) => ({ id: msgId(), role: 'assistant', content, model: c.model, createdAt: at(n), stopped: false, error: null });
+      forkAt(c, 1);
+      c.messages.push(reply('Another way to say it: think of ownership as a library book with one borrower.', 1));
+      showBranch(c, original.at(-1).id);
+      forkAt(c, original.length - 2);
+      c.messages.push({ id: msgId(), role: 'user', content: 'Can you show me the same thing with a struct instead?', createdAt: at(2) },
+        reply('Yes. A struct owns its fields, so moving the struct moves them too.', 3));
+    }
     if (has('open')) later(40, () => openFirst());
+    if (has('open') && has('branches')) later(260, () => document.querySelector('#chat-branches').click());
+    if (has('open') && has('branchfiles')) later(320, () => { const d = document.querySelector('.files-notice-list'); if (d) d.open = true; });
+    if (has('open') && has('replay')) {
+      later(260, () => [...document.querySelectorAll('.msg-replay')].at(-1)?.click());
+      later(500, () => { for (let i = 0; i < 4; i++) document.querySelector('[aria-label="Step forward"]')?.click(); });
+    }
     if (has('open') && has('over')) later(160, () => { const i = document.querySelector('#chat-input'); i.value = 'And how do lifetimes fit in?';
       i.dispatchEvent(new Event('input', { bubbles: true })); });
     if (has('open') && has('summarise')) {

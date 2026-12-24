@@ -411,3 +411,182 @@ fn branch_messages_can_be_changed_in_place() {
     assert!(c.branch_messages().iter().all(|m| m.content() == "changed"));
     assert_eq!(c.branch_messages().len(), 2);
 }
+
+// ---- S15: the branch tree, showing any branch, and branch lines -------------------------------
+
+/// Shown: u1 a1 v2 b2. Hidden: u2 a2 (with a second reply a3 after u2) beside v2.
+fn nested() -> Chat {
+    let mut c = base();
+    c.fork_at(3).unwrap();
+    c.messages_mut().push(msg(
+        "00000000000000a3",
+        "assistant",
+        "r2 again",
+        "2026-01-01T00:00:05.000Z",
+    ));
+    c.fork_at(2).unwrap();
+    c.messages_mut().push(msg(
+        "00000000000000v2",
+        "user",
+        "q2 edited",
+        "2026-01-01T00:00:06.000Z",
+    ));
+    c.messages_mut().push(msg(
+        "00000000000000b2",
+        "assistant",
+        "r2 edited",
+        "2026-01-01T00:00:07.000Z",
+    ));
+    c
+}
+
+fn tree(c: &Chat) -> Vec<String> {
+    c.branch_tree()
+        .iter()
+        .map(|r| {
+            let ids: Vec<&str> = r.ids.iter().map(|id| &id[14..]).collect();
+            format!(
+                "{}{} {}/{} {}",
+                "-".repeat(r.depth),
+                ids.join(" "),
+                r.index,
+                r.count,
+                if r.shown { "shown" } else { "hidden" }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_tree_has_one_row_per_run_without_a_choice() {
+    assert!(chat(Vec::new()).branch_tree().is_empty());
+    assert_eq!(tree(&base()), ["u1 a1 u2 a2 1/1 shown"]);
+    let c = nested();
+    assert_eq!(
+        tree(&c),
+        [
+            "u1 a1 1/1 shown",
+            "-u2 1/2 hidden",
+            "--a2 1/2 hidden",
+            "--a3 2/2 hidden",
+            "-v2 b2 2/2 shown",
+        ]
+    );
+    let rows = c.branch_tree();
+    assert_eq!(
+        rows.iter().map(|r| r.parent).collect::<Vec<_>>(),
+        [None, Some(0), Some(1), Some(1), Some(0)]
+    );
+    // A reply hidden with nothing shown in its place is its own row.
+    let mut c = base();
+    c.fork_at(3).unwrap();
+    assert_eq!(tree(&c), ["u1 a1 u2 1/1 shown", "-a2 1/1 hidden"]);
+}
+
+#[test]
+fn a_branch_several_choices_away_can_be_shown_and_nothing_is_lost() {
+    let mut c = nested();
+    let mut all: Vec<String> = c.branch_tree().into_iter().flat_map(|r| r.ids).collect();
+    all.sort();
+    // The neighbour arrows still refuse it (its question isn't shown); the tree reaches it.
+    assert!(c.switch_version("00000000000000a2").is_err());
+    c.show_message("00000000000000a2").unwrap();
+    assert_eq!(
+        ids(&c),
+        [
+            "00000000000000u1",
+            "00000000000000a1",
+            "00000000000000u2",
+            "00000000000000a2"
+        ]
+    );
+    assert_eq!(c.branch_count(), 3);
+    // Each branch point remembers what it showed last: back to the edit, then to the question
+    // again, which brings the reply chosen above and not the newer one.
+    c.show_message("00000000000000b2").unwrap();
+    assert_eq!(ids(&c)[2..], ["00000000000000v2", "00000000000000b2"]);
+    c.switch_version("00000000000000u2").unwrap();
+    assert_eq!(ids(&c)[2..], ["00000000000000u2", "00000000000000a2"]);
+    let mut now: Vec<String> = c.branch_tree().into_iter().flat_map(|r| r.ids).collect();
+    now.sort();
+    assert_eq!(now, all);
+    // The remembered branches survive a save and a load.
+    let back = Chat::parse(&c.to_json_string()).unwrap();
+    assert_eq!(tree(&back), tree(&c));
+    // Showing what is shown, or what isn't there, changes nothing.
+    let before = c.to_json_string();
+    c.show_message("00000000000000a2").unwrap();
+    assert!(c.show_message("00000000000000zz").is_err());
+    assert_eq!(c.to_json_string(), before);
+}
+
+#[test]
+fn a_loop_in_a_damaged_file_ends_and_changes_nothing() {
+    let mut c = base();
+    let entry = |id: &str, parent: &str| {
+        JsonValue::parse(&format!(
+            r#"{{"parent":"{parent}","message":{{"id":"{id}","role":"user","content":"x"}}}}"#
+        ))
+        .unwrap()
+    };
+    c.set(
+        BRANCHES,
+        JsonValue::Array(vec![
+            entry("00000000000000x1", "00000000000000x2"),
+            entry("00000000000000x2", "00000000000000x1"),
+            entry("00000000000000x3", "gone"),
+        ]),
+    );
+    let before = c.to_json_string();
+    assert!(c.show_message("00000000000000x1").is_err());
+    assert!(c.show_message("00000000000000x3").is_err());
+    assert_eq!(tree(&c), ["u1 a1 u2 a2 1/1 shown"]);
+    assert_eq!(c.same_line("00000000000000x1").len(), 2);
+    assert_eq!(c.to_json_string(), before);
+}
+
+#[test]
+fn a_line_is_what_comes_before_and_after_a_message_and_no_other_branch() {
+    let c = nested();
+    let line = |id: &str| {
+        let mut l: Vec<String> = c
+            .same_line(id)
+            .into_iter()
+            .map(|id| id[14..].to_owned())
+            .collect();
+        l.sort();
+        l.join(" ")
+    };
+    assert_eq!(line("00000000000000u1"), "a1 a2 a3 b2 u1 u2 v2");
+    assert_eq!(line("00000000000000a2"), "a1 a2 u1 u2");
+    assert_eq!(line("00000000000000u2"), "a1 a2 a3 u1 u2");
+    assert_eq!(line("00000000000000b2"), "a1 b2 u1 v2");
+}
+
+#[test]
+fn a_very_long_chat_with_many_versions_has_a_tree() {
+    // Deep and wide, so the walk may not recurse.
+    let mut c = chat(Vec::new());
+    for i in 0..3000 {
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        c.messages_mut().push(msg(
+            &format!("{i:016}"),
+            role,
+            "x",
+            &format!("2026-01-01T00:{:02}:{:02}.000Z", i / 60, i % 60),
+        ));
+        if i % 2 == 1 {
+            c.fork_at(i).unwrap();
+            c.messages_mut().push(msg(
+                &format!("b{i:015}"),
+                role,
+                "y",
+                "2026-01-02T00:00:00.000Z",
+            ));
+        }
+    }
+    let rows = c.branch_tree();
+    assert_eq!(rows.iter().map(|r| r.ids.len()).sum::<usize>(), 4500);
+    c.show_message(&format!("{:016}", 1)).unwrap();
+    assert_eq!(c.messages().len(), 2);
+}
