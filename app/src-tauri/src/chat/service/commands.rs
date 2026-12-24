@@ -173,6 +173,7 @@ impl ChatService {
                     changed_since: note.as_ref().map(|(change, _)| *change),
                     outside: run.outside.clone(),
                     plugin: None,
+                    memory: None,
                 };
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;

@@ -215,6 +215,8 @@ pub enum ToolClass {
     Skill,
     /// A tool that needs a capability.
     Needs(Capability),
+    /// H7: `remember`: proposes a note for the project's memory. Always asked about.
+    Remember,
     /// D20: a plug-in's tool. What it does is what you said it does ([`crate::mcp::config::Kind`]),
     /// and it is decided apart from the workspace tools.
     Mcp,
@@ -224,6 +226,9 @@ pub enum ToolClass {
 pub fn classify(tool: &str) -> Option<ToolClass> {
     if tool == crate::chat::tool_permissions::SKILL_TOOL {
         return Some(ToolClass::Skill);
+    }
+    if tool == crate::chat::tool_permissions::REMEMBER_TOOL {
+        return Some(ToolClass::Remember);
     }
     if tool.starts_with(crate::mcp::config::PREFIX) {
         return Some(ToolClass::Mcp);

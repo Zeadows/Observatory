@@ -22,7 +22,7 @@ const PASSAGES_FORMAT: &str = "observatory-knowledge-passages";
 pub const VERSION: u64 = 1;
 pub const COLLECTION_FILE: &str = "collection.json";
 /// In the name of a file that could not be read and was moved aside.
-const DAMAGED: &str = ".damaged-";
+pub(crate) const DAMAGED: &str = ".damaged-";
 const DELETING: &str = "deleting-";
 /// The biggest file read back (a big document with vectors is some tens of MiB).
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -240,7 +240,8 @@ pub struct KnowledgeStore {
     pending: Mutex<HashSet<String>>,
 }
 
-enum Problem {
+/// Why a file of a store could not be used (project memory reads its files the same way).
+pub(crate) enum Problem {
     Missing,
     /// It could not be read just now (locked, no permission): nothing is moved.
     Io(io::Error),
@@ -253,7 +254,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Reads one JSON file of ours, checking its format name and version.
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, format: &str) -> Result<T, Problem> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    format: &str,
+) -> Result<T, Problem> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             Problem::Missing
@@ -277,7 +281,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, format: &str) -> Resul
 }
 
 /// Renames a file that can't be read, keeping its bytes.
-fn set_aside(path: &Path) -> Result<(), String> {
+pub(crate) fn set_aside(path: &Path) -> Result<(), String> {
     let stem = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());

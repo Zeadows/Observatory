@@ -59,6 +59,18 @@ pub fn export_name(title: &str, iso_time: &str, ext: &str) -> String {
     format!("{slug}-{stamp}.{ext}")
 }
 
+/// `name` in `folder`, with a number when that is taken.
+pub(super) fn free_path(folder: &std::path::Path, name: &str) -> PathBuf {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "md"));
+    let mut path = folder.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = folder.join(format!("{stem}-{n}.{ext}"));
+        n += 1;
+    }
+    path
+}
+
 impl ChatService {
     /// `<app data dir>/exports`.
     pub fn exports_dir(&self) -> PathBuf {
@@ -143,13 +155,7 @@ impl ChatService {
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("Could not create the export folder: {e}"))?;
         let base = export_name(chat.title(), &now_iso(), ext);
-        let mut path = folder.join(&base);
-        let mut n = 2;
-        while path.exists() {
-            let stem = base.trim_end_matches(&format!(".{ext}"));
-            path = folder.join(format!("{stem}-{n}.{ext}"));
-            n += 1;
-        }
+        let path = free_path(&folder, &base);
         write_atomic(&path, &bytes).map_err(store_error)?;
         Ok(json!({
             "path": path.display().to_string(),

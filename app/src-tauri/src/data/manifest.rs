@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! { "format": "observatory-data", "stores": { "chats": 1, "settings": 1, "uploads": 1,
-//!   "skills": 1, "trash": 1, "knowledge": 1 }, "writtenBy": "0.0.1", "migrations": [ { store, from, to, at,
+//!   "skills": 1, "trash": 1, "knowledge": 1, "memory": 1 }, "writtenBy": "0.0.1", "migrations": [ { store, from, to, at,
 //!   snapshot } ] }
 //! ```
 //!
@@ -59,6 +59,7 @@ pub fn known() -> BTreeMap<String, u64> {
         ("skills", 1),
         ("trash", 1),
         ("knowledge", 1),
+        ("memory", 1),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
@@ -214,7 +215,9 @@ fn store_files(data: &Path, store: &str) -> Result<Vec<String>, String> {
                 ("settings", ["settings.json"]) => true,
                 ("skills", ["skills", .., last]) => last.ends_with(".md"),
                 ("trash", ["trash", _, "entry.json"]) => true,
-                ("knowledge", ["knowledge", _, name]) => !name.contains(".damaged-"),
+                ("knowledge", ["knowledge", _, name]) | ("memory", ["memory", name]) => {
+                    !name.contains(".damaged-")
+                }
                 _ => false,
             }
         })

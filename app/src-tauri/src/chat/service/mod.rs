@@ -397,6 +397,8 @@ pub struct ChatService {
     pub(crate) plugins: Arc<crate::mcp::manager::Manager>,
     /// S16: knowledge collections (`<data>/knowledge`).
     knowledge: Arc<crate::knowledge::KnowledgeService>,
+    /// H7: the notes about each project and about me (`<data>/memory`).
+    memory: Arc<crate::memory::MemoryService>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -466,6 +468,10 @@ impl ChatService {
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
             game,
             knowledge,
+            memory: Arc::new(crate::memory::MemoryService::new(
+                paths.memory.clone(),
+                client.clone(),
+            )),
             gpu: std::sync::OnceLock::new(),
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
@@ -597,6 +603,7 @@ impl ChatService {
                 setup.permission_mode == crate::permissions::mode::Mode::Plan,
             );
         }
+        self.set_memory(&mut setup, profile);
         if setup.destination().remote {
             if setup.permission_mode == crate::permissions::mode::Mode::Bypass {
                 setup.permission_mode = crate::permissions::mode::Mode::Manual;
@@ -1558,8 +1565,11 @@ mod evidence;
 mod extras;
 /// S16: which knowledge collections a chat may search, and the passages for a question.
 mod knowledge;
+/// H7: the notes a reply uses, and the ones the model proposes.
+mod memory;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
+pub use memory::NoteInput;
 mod commands;
 mod plugins;
 mod request;
@@ -1578,6 +1588,8 @@ mod tests;
 
 #[cfg(test)]
 mod knowledge_tests;
+#[cfg(test)]
+mod memory_tests;
 
 #[cfg(test)]
 mod s5_tests;

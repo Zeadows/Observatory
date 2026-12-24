@@ -271,15 +271,19 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             body["think"] = json!(level);
         }
         // H5: the workspace context message, unless a read grant was revoked before this request.
-        // S16: the passages from the knowledge collections come before it.
+        // S16: the passages from the knowledge collections come before it. H7: and the notes
+        // from memory before those.
         insert_contexts(
             &mut body,
             extra_count,
-            record.pointer("/knowledge/message").and_then(Value::as_str),
-            record
-                .pointer("/workspaceContext/message")
-                .and_then(Value::as_str)
-                .filter(|_| round["workspaceContextRemoved"] != true),
+            [
+                record.pointer("/memory/message").and_then(Value::as_str),
+                record.pointer("/knowledge/message").and_then(Value::as_str),
+                record
+                    .pointer("/workspaceContext/message")
+                    .and_then(Value::as_str)
+                    .filter(|_| round["workspaceContextRemoved"] != true),
+            ],
         );
         images_hidden += hide_images(&mut body, &shifted);
         // Stage 7: the same last step the request itself took.
@@ -320,18 +324,14 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     }))
 }
 
-/// H5 and S16: put the knowledge passages, then the workspace context, right after the
+/// H5, S16 and H7: put the notes from memory, the knowledge passages and the workspace
+/// context (`contexts`, in that order) right after the
 /// conversation (so after the newest user message) and before this reply's `extra` tool
 /// messages. Everything before them, the system message included, is the same from one user turn
 /// to the next.
-pub(crate) fn insert_contexts(
-    body: &mut Value,
-    extra: usize,
-    knowledge: Option<&str>,
-    workspace: Option<&str>,
-) {
+pub(crate) fn insert_contexts(body: &mut Value, extra: usize, contexts: [Option<&str>; 3]) {
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in [knowledge, workspace].into_iter().flatten() {
+        for message in contexts.into_iter().flatten() {
             let at = messages.len().saturating_sub(extra);
             messages.insert(at, json!({ "role": "user", "content": message }));
         }
