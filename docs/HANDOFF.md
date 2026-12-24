@@ -7,6 +7,10 @@ history, tags and branches (`phase0-tauri-spike`, `master` and others below) are
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
+**Parked on 2026-12-24.** I'm not testing Observatory right now, so nothing new starts here: no new
+stage, no fixes and no reviews until I pick it up again. When I do, the first thing is the hand check
+in `docs/HAND-CHECK-2026-12-24.md`; the Windows account sandbox stays on hold behind it.
+
 **Next step (2026-12-24): the hand check.** Eight stages were merged today and none has been seen in the
 real window. The list, shortest first, is `docs/HAND-CHECK-2026-12-24.md`. No new stage starts until
 that is done; fixes for what it finds are fine.
