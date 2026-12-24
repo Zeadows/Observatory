@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { installDom, settle, buttonNamed } from './fixtures/dom.js';
 import {
   MEMORY_DEFAULTS, memoryOn, scopeLine, sourceText, usedText, shownNotes, importText, checkNote, noteCount, draftFrom,
-  proposalView, memoryUsedView,
+  proposalView, memoryUsedView, importView, scopeLabel, unhidden,
 } from '../js/chat/memoryfmt.js';
 import { memoryUsed } from '../js/chat/memoryused.js';
 import { askCard } from '../js/chat/askcard.js';
@@ -17,7 +17,8 @@ import { sentView } from '../js/chat/sentfmt.js';
 import { estimateKey, PART_LABELS } from '../js/chat/estimatefmt.js';
 import { countsText, storeRows } from '../js/settings/backupfmt.js';
 import { buildMemoryTab } from '../js/settings/memorytab.js';
-import { noteForm } from '../js/settings/noteform.js';
+import { noteForm, importPreview } from '../js/settings/noteform.js';
+import { startAskBar } from '../js/chat/askbar.js';
 import { ChatView } from '../js/chat/view.js';
 
 // H7: Library › Memory, "Remember this", the card for a proposed note and "Memories used".
@@ -75,10 +76,10 @@ test('the form names what is wrong and the draft comes from the text', () => {
 });
 
 test('an import says what it added, what it left out and what to look at', () => {
-  assert.deepEqual(importText({ added: 2, double: 0, flagged: 0, refused: [] }), { text: '2 notes added.', kind: 'info' });
-  const r = importText({ added: 1, double: 1, flagged: 1, refused: [{ title: 'Key', reason: 'A secret.' }] });
+  assert.deepEqual(importText({ added: 2, double: 0, refused: [] }), { text: '2 notes added.', kind: 'info' });
+  const r = importText({ added: 1, double: 1, refused: [{ title: 'Key', reason: 'A secret.' }] });
   assert.equal(r.kind, 'warn');
-  assert.match(r.text, /1 note added, 1 already here\. 1 note reads like instructions.*Left out: “Key” \(A secret\.\)/);
+  assert.match(r.text, /1 note added, 1 already here\. Left out: “Key” \(A secret\.\)/);
 });
 
 // ---- the proposed note -----------------------------------------------------------------------
@@ -95,11 +96,16 @@ test('the card and the bar show the exact note, where it goes and what was read 
   assert.match(said, /Earlier in this chat the model read command output/);
   assert.match(said, /word for word in README\.md/);
   assert.match(said, /instructions to a model/);
+  const names = proposalView({ ...about, scopeName: 'ow\u200bls', folder: 'D:\\ow\u202els', readInReply: ['the plug-in A\u2066b'], copiedFrom: 'x\u200b.md' });
+  assert.equal(names.where, String.raw`ow\u{200b}ls · D:\ow\u{202e}ls`);
+  assert.doesNotMatch([names.where, ...names.notes.map((n) => n.text)].join(), /[\u200b\u202e\u2066]/);
+  assert.equal(names.size, '25 characters');
 
   const lookup = ask({ readInReply: ['the plug-in Library'] });
   assert.equal(askKind(lookup), 'memory');
   assert.equal(askTitle(lookup), 'Remember “Tests”');
   assert.equal(askWhere(lookup), about.body, 'the bar has the whole text');
+  assert.equal(askNotes(lookup)[0], '25 characters.');
   assert.ok(askNotes(lookup).some((t) => t.includes('the plug-in Library')));
   assert.match(pausedText(lookup), /save or deny the note/);
   assert.match(askAnnouncement(askTitle(lookup), 'memory'), /save a note for future chats/);
@@ -416,6 +422,140 @@ test('a new note goes where it was asked for and an edit keeps its id', async ()
     accept();
     await settle();
     assert.deepEqual(t.calls.at(-1), ['save', { scope: PROJECT, title: 'Tests', body: 'just test all', id: 2 }]);
+  } finally {
+    restore();
+  }
+});
+
+// ---- nothing hidden ----------------------------------------------------------------------------------
+
+test('hidden characters are written out in a draft, the Library and “Memories used”', async () => {
+  const tag = '\u{e0068}';
+  assert.equal(draftFrom(`Run\u200b it${tag}`).body, 'Run\\u{200b} it\\u{e0068}');
+  assert.equal(unhidden('می\u200cخواهم 👩\u200d💻 \u2764\ufe0f\r\n\tx'), 'می\u200cخواهم 👩\u200d💻 \u2764\ufe0f\n\tx', 'what writing needs stays');
+  const restore = installDom();
+  try {
+    const { panel, page } = tab([scope('about', 'About me', [note(1, 'A\u202eb', `Text${tag}`), note(2, 'Joined', 'a\u200db')])]);
+    await page.refresh();
+    assert.deepEqual(panel.querySelectorAll('.mem-note-title').map((x) => x.textContent), ['Joined', 'A\\u{202e}b']);
+    assert.deepEqual(panel.querySelectorAll('.mem-note-body').map((x) => x.textContent), ['a\\u{200d}b', 'Text\\u{e0068}']);
+    const used = memoryUsed({ ...record, memories: [{ scopeName: 'ow\u200bls', title: 'T\u2066', text: `x${tag}`, pinned: true }] });
+    const [b] = used.querySelectorAll('button');
+    assert.equal(b.textContent, 'T\\u{2066} · ow\\u{200b}ls · pinned');
+    b.click();
+    assert.equal(document.body.querySelector('.preview-text').textContent, 'x\\u{e0068}');
+  } finally {
+    restore();
+  }
+});
+
+// ---- import ------------------------------------------------------------------------------------------
+
+const FILE = { id: 'i1', file: 'notes.md', notes: [
+  { title: 'Rule', body: 'Always run it\u200d.', flagged: true, double: false },
+  { title: 'Tests', body: 'just test', flagged: false, double: true },
+  { title: 'Key', reason: 'A secret.' }] };
+
+test('an import shows its notes with their flags, and saves only after Save', async () => {
+  assert.equal(importView(FILE).summary, '1 note to save, 1 already here, 1 left out.');
+  const restore = installDom();
+  try {
+    const calls = [];
+    const { panel, page } = tab([scope('about', 'About me')], {}, { api: {
+      memoryImport: async (...a) => { calls.push(a); return a[1] ? { added: 1, double: 0, refused: [] } : structuredClone(FILE); },
+    } });
+    await page.refresh();
+    buttonNamed(panel, 'Import…').click();
+    await settle();
+    const text = dialog().textContent;
+    for (const part of [/Nothing is saved yet/, /None is pinned/, /RuleReads like instructions/, /Always run it\\u\{200d\}\./, /TestsAlready here/, /KeyLeft outA secret/]) assert.match(text, part);
+    dialog().close();
+    await settle();
+    assert.deepEqual(calls, [['about']], 'closed without saving');
+    buttonNamed(panel, 'Import…').click();
+    await settle();
+    assert.ok(buttonNamed(dialog(), 'Save 1 note'));
+    accept();
+    await settle();
+    assert.deepEqual(calls.at(-1), ['about', 'i1']);
+    assert.match(panel.textContent, /1 note added\./);
+    const none = importPreview({ id: 'x', notes: [FILE.notes[2]] }, 'About me');
+    assert.equal(dialog().querySelectorAll('button').at(-1).hidden, true, 'nothing to save');
+    dialog().close();
+    assert.equal(await none, false);
+  } finally {
+    restore();
+  }
+});
+
+// ---- long notes and equal names ------------------------------------------------------------------------
+
+test('a note that does not fit says so on the card, and the bar offers no Save', async () => {
+  const restore = installDom();
+  const watchers = [];
+  globalThis.ResizeObserver = class {
+    constructor(run) { this.run = run; watchers.push(this); }
+
+    observe(box) { this.box = box; }
+
+    disconnect() { this.box = null; }
+  };
+  const resize = (find, height) => {
+    for (const w of watchers.filter((x) => x.box && find(x.box))) {
+      w.box.clientHeight = height;
+      w.run();
+    }
+  };
+  let waiting = [];
+  let bar = null;
+  try {
+    const long = { ...ask({ body: 'x'.repeat(1200) }, 'long1'), timeoutSecs: 1 };
+    const card = askCard(long);
+    document.body.append(card);
+    assert.match(card.querySelector('.mem-proposal-size').textContent, /^1,200 characters/);
+    const more = card.querySelector('.mem-proposal-more');
+    resize((b) => b.classList.contains('mem-proposal-text'), 40);
+    assert.equal(more.hidden, false);
+    assert.match(more.textContent, /Scroll to read all/);
+    resize((b) => b.classList.contains('mem-proposal-text'), 100);
+    assert.equal(more.hidden, true);
+
+    const [after, input] = [document.createElement('div'), document.createElement('textarea')];
+    after.after = (node) => document.body.append(node);
+    waiting = [long];
+    bar = startAskBar({ after, scroller: document.createElement('div'), input, view: () => ({ pendingAsks: () => waiting }) });
+    bar.sync();
+    const el = document.getElementById('chat-ask-bar');
+    const save = buttonNamed(el, 'Save this memory');
+    assert.equal(save.hidden, false);
+    assert.match(el.textContent, /1,200 characters\./);
+    resize((b) => b.className === 'ask-bar-where', 40);
+    assert.deepEqual([save.hidden, buttonNamed(el, 'Show details').hidden, buttonNamed(el, 'Deny').hidden], [true, false, false]);
+    assert.match(el.querySelectorAll('.ask-bar-warn').at(-1).textContent, /too long to show here/);
+    assert.equal(el.querySelectorAll('.ask-bar-warn').at(-1).hidden, false);
+    // The next step gets its button back.
+    waiting = [{ id: 'look1', tool: 'read_file', args: { path: 'a' }, askedAt: new Date().toISOString(), timeoutSecs: 1, scope: { folders: [] } }];
+    bar.sync();
+    assert.equal(el.querySelectorAll('button').at(-1).hidden, false);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    card.remove();
+  } finally {
+    waiting = []; // the bar's own countdown ends with its last step
+    bar?.sync();
+    delete globalThis.ResizeObserver;
+    restore();
+  }
+});
+
+test('two projects with one name are told apart by their folders', () => {
+  const twins = [scope(PROJECT, 'app', [], { folder: 'D:\\one\\app' }), scope('f'.repeat(24), 'app', [], { folder: 'D:\\two\\app' }), scope('about', 'About me')];
+  assert.equal(scopeLabel(twins[0], twins), 'app (D:\\one\\app)');
+  assert.equal(scopeLabel(twins[0], twins.slice(0, 1)), 'app');
+  const restore = installDom();
+  try {
+    noteForm({ title: 'New note', scopes: twins, save: () => {} });
+    assert.deepEqual(dialog().querySelectorAll('option').map((o) => o.textContent), ['Project app (D:\\one\\app)', 'Project app (D:\\two\\app)', 'About me (every chat)']);
+    dialog().close();
   } finally {
     restore();
   }

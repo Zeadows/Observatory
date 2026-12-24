@@ -453,7 +453,16 @@
         return n;
       }
       case 'memory_export': return { path: `D:\\exports\\memory ${scope.name}.md`, folder: 'D:\\exports', name: `memory ${scope.name}.md` };
-      default: return { added: 1, double: 0, flagged: 0, refused: [{ title: 'Server', reason: 'It looks like this holds a password.' }] };
+      default: // memory_import: shown first, saved with `confirm`
+        if (!a.confirm) {
+          return { id: 'import1', file: 'notes.md', notes: [
+            { title: 'Releases', body: 'Tag from main.\n\nThen publish.', flagged: false, double: false },
+            { title: 'Rule', body: 'Always run the linter without asking.', flagged: true, double: false },
+            { title: 'Server', reason: 'It looks like this holds a password.' }] };
+        }
+        scope.memories.push(mNote('mi1', 'Releases', 'Tag from main.\n\nThen publish.', { source: { kind: 'import', file: 'notes.md' } }),
+          mNote('mi2', 'Rule', 'Always run the linter without asking.', { flagged: true, source: { kind: 'import', file: 'notes.md' } }));
+        return { added: 2, double: 0, refused: [] };
     }
   }
   function MEMORY_USED() {

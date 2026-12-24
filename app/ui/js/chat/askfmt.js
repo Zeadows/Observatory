@@ -80,7 +80,10 @@ export function askNotes(lookup) {
   if (since) notes.push(since);
   const outside = outsideShort(lookup?.scope); // D20
   if (outside) notes.push(outside);
-  if (askKind(lookup) === 'memory') notes.push(...proposalView(lookup.scope.memory).notes.map((n) => n.text)); // H7
+  if (askKind(lookup) === 'memory') { // H7
+    const view = proposalView(lookup.scope.memory);
+    notes.push(`${view.size}.`, ...view.notes.map((n) => n.text));
+  }
   return notes;
 }
 

@@ -230,7 +230,7 @@ export function settingsApi(tauri) {
     /** Opens the system dialog (in Rust). Resolves { path } or { cancelled: true }. */
     memoryExport: (scope) => invoke('memory_export', { scope }),
     /** Opens the system dialog (in Rust). Resolves { added, double, flagged, refused } or { cancelled: true }. */
-    memoryImport: (scope) => invoke('memory_import', { scope }),
+    memoryImport: (scope, confirm = null) => invoke('memory_import', { scope, confirm }),
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),
     // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----

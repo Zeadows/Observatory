@@ -8,13 +8,13 @@
 import { el, setText, setHidden } from '../dom.js';
 import { button, card, row, note, showNote, toggle } from './ui.js';
 import { resetLine } from './resetrow.js';
-import { noteForm } from './noteform.js';
+import { noteForm, importPreview } from './noteform.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { formatInt } from './prefs.js';
 import {
   MEMORY_DEFAULTS, SWITCHES, TOKENS_MIN, TOKENS_MAX, NOTE_LIMITS, memorySettings, scopeLine, sourceText, usedText,
-  shownNotes, importText, dayText,
+  shownNotes, importText, dayText, readable, scopeLabel,
 } from '../chat/memoryfmt.js';
 
 const count = (n, one, more = `${one}s`) => `${formatInt(n)} ${n === 1 ? one : more}`;
@@ -73,7 +73,7 @@ export function buildMemoryTab(panel, settings) {
   tokensRow.text.append(tokensReset.el);
 
   // ---- the notes --------------------------------------------------------------------------
-  const box = card(panel, 'Notes', 'Short notes in plain language. You write or approve every one: here, with “Remember this” under a reply, or on a card when the model proposes one.');
+  const box = card(panel, 'Notes', 'Short notes in plain language. You write or approve every one: here, with “Remember this” under a reply, on a card when the model proposes one, or when you have read what a file you import holds.');
   const bar = el('div', 'set-bar know-bar');
   const search = el('input', 'set-search mem-search');
   search.type = 'search';
@@ -114,6 +114,7 @@ export function buildMemoryTab(panel, settings) {
   }
 
   const limits = () => ({ title: data?.maxTitle ?? NOTE_LIMITS.title, body: data?.maxBody ?? NOTE_LIMITS.body });
+  const label = (scope) => scopeLabel(scope, data?.scopes);
   const scopesOk = () => (data?.scopes ?? []).filter((s) => s.state === 'ok');
 
   // ---- actions ----------------------------------------------------------------------------
@@ -130,7 +131,7 @@ export function buildMemoryTab(panel, settings) {
       return;
     }
     const saved = await noteForm({
-      title: scope ? `New note: ${scope.name}` : 'New note', scopes: targets, limits: limits(),
+      title: scope ? `New note: ${label(scope)}` : 'New note', scopes: targets, limits: limits(),
       save: async (value) => ({ ...(await api.memorySave(value)), scope: value.scope }),
     });
     if (!saved) return;
@@ -161,7 +162,7 @@ export function buildMemoryTab(panel, settings) {
 
   async function remove(scope, m) {
     const ok = await confirmDialog({
-      title: 'Delete this note?', message: `“${m.title}” is deleted for good. Chats that used it keep the text they were sent.`,
+      title: 'Delete this note?', message: `“${readable(m.title)}” is deleted for good. Chats that used it keep the text they were sent.`,
       confirmLabel: 'Delete', danger: true,
     });
     if (!ok) return;
@@ -177,7 +178,7 @@ export function buildMemoryTab(panel, settings) {
 
   async function forget(scope) {
     const n = scope ? scope.memories.length : (data?.scopes ?? []).reduce((sum, s) => sum + s.memories.length, 0);
-    const what = scope ? (scope.kind === 'about' ? 'everything about you' : `everything for ${scope.name}`) : 'everything';
+    const what = scope ? (scope.kind === 'about' ? 'everything about you' : `everything for ${label(scope)}`) : 'everything';
     const ok = await confirmDialog({
       title: `Forget ${what}?`,
       message: `${count(n, 'note')} ${n === 1 ? 'is' : 'are'} deleted for good. ${scope ? 'Export them first if you may want them back.' : 'Export the ones you may want back first.'}`,
@@ -227,12 +228,16 @@ export function buildMemoryTab(panel, settings) {
     item.importBtn = button('Import…', 'btn btn-small');
     item.forgetBtn = button('Forget everything…', 'btn btn-small btn-danger');
     item.exportBtn.title = 'Writes these notes to a Markdown file in a folder you choose';
-    item.importBtn.title = 'Adds the notes of an exported Markdown file';
+    item.importBtn.title = 'Shows the notes of an exported Markdown file, and saves them when you say so';
     actions.append(item.add, item.exportBtn, item.importBtn, item.forgetBtn);
     item.add.addEventListener('click', () => create(item.scope));
     item.exportBtn.addEventListener('click', () => withFile(item, () => api.memoryExport(id),
       (a) => ({ text: `Exported to ${a.path}`, kind: 'info' })));
-    item.importBtn.addEventListener('click', () => withFile(item, () => api.memoryImport(id), importText));
+    item.importBtn.addEventListener('click', () => withFile(item, async () => {
+      const preview = await api.memoryImport(id);
+      if (preview.cancelled || !await importPreview(preview, label(item.scope))) return { cancelled: true };
+      return api.memoryImport(id, preview.id);
+    }, importText));
     item.forgetBtn.addEventListener('click', () => forget(item.scope));
     item.list = el('ul', 'mem-notes');
     bodyEl.append(folder, actions);
@@ -246,7 +251,7 @@ export function buildMemoryTab(panel, settings) {
     const li = el('li', 'mem-note');
     li.dataset.id = m.id;
     const head = el('div', 'mem-note-head');
-    head.append(el('strong', 'mem-note-title', m.title));
+    head.append(el('strong', 'mem-note-title', readable(m.title)));
     if (m.pinned) head.append(el('span', 'tag', 'Pinned'));
     if (m.flagged) {
       const tag = el('span', 'tag tag-warn', 'Reads like instructions');
@@ -255,17 +260,17 @@ export function buildMemoryTab(panel, settings) {
     }
     const facts = el('div', 'set-help', [sourceText(m.source), dayText(m.createdAt), usedText(m)].filter(Boolean).join(' · '));
     const actions = el('div', 'set-bar mem-note-actions');
-    const act = (key, label, run, className = 'btn btn-small') => {
-      const b = button(label, className);
+    const act = (key, text, run, className = 'btn btn-small') => {
+      const b = button(text, className);
       b.dataset.act = key;
-      b.setAttribute('aria-label', `${label}: ${m.title}`);
+      b.setAttribute('aria-label', `${text}: ${readable(m.title)}`);
       b.addEventListener('click', run);
       actions.append(b);
     };
     act('edit', 'Edit', () => edit(scope, m));
     act('pin', m.pinned ? 'Unpin' : 'Pin', () => pin(scope, m));
     act('delete', 'Delete', () => remove(scope, m), 'btn btn-small btn-danger');
-    li.append(head, el('p', 'mem-note-body', m.body), facts);
+    li.append(head, el('p', 'mem-note-body', readable(m.body)), facts);
     const chats = [];
     if (m.source?.open) chats.push({ id: m.source.chatId, title: m.source.chat, label: 'Came from' });
     for (const c of m.usedIn ?? []) chats.push({ ...c, label: 'Used in' });
@@ -276,7 +281,7 @@ export function buildMemoryTab(panel, settings) {
       for (const c of chats) {
         const item = el('li', null, `${c.label} `);
         if (c.title) {
-          const open = button(c.title, 'btn-link');
+          const open = button(readable(c.title), 'btn-link');
           open.addEventListener('click', () => window.dispatchEvent(new CustomEvent('observatory:open-chat', { detail: { id: c.id } })));
           item.append(open);
         } else item.append(el('span', null, 'a chat that was deleted'));
@@ -294,9 +299,9 @@ export function buildMemoryTab(panel, settings) {
     item.scope = scope;
     const ok = scope.state === 'ok';
     item.root.dataset.state = scope.state;
-    setText(item.name, scope.name);
+    setText(item.name, scopeLabel(scope));
     setText(item.line, scopeLine(scope));
-    setText(item.folder, scope.folder ?? '');
+    setText(item.folder, readable(scope.folder));
     setHidden(item.folder, !scope.folder);
     const empty = !scope.memories.length;
     item.add.disabled = !ok;
