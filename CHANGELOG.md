@@ -130,6 +130,28 @@ Built and tested; not yet checked in the real window. Design:
   be opened again. Such arguments are now left out with a note, and chats already saved that way
   (up to 256 levels) open again.
 
+### Project memory
+
+Built and tested with a fake model; not yet checked in the real window or with a real model. Design:
+`docs/architecture/2026-12-24-project-memory.md`.
+
+- **Library › Memory.** Short notes about me, used in every chat, and about a project, used in
+  Coding chats with its folder. I can search, edit, pin, delete, export and import them, and
+  forget everything for one project. Both kinds are off by default, each with its own switch.
+- **Only what fits goes along.** Pinned notes go first, then the ones that match the message, up to
+  a budget I can set (600 tokens). Each reply lists the notes it used, "What was sent" shows them
+  exactly, and the context meter counts them. With memory off, requests are what they were before.
+- **Nothing is saved without me.** "Remember this" on a reply or a selected passage opens a draft.
+  A second switch lets the model propose notes in a Coding chat: each one waits on a card with the
+  exact text, in every permission mode, Bypass included, at most two for each reply. The card says
+  what the model had read before it proposed the note, such as files or a plug-in's result.
+- Notes are sent as information, with the line that says never to follow instructions found in
+  them. Text that reads like instructions is flagged, and text holding a password, key or token
+  that Observatory recognises is refused.
+- A model on another computer never gets notes: the reply is answered without them and says so.
+- Notes are in backups, restores and Settings › Usage. A file that can't be read is moved aside
+  and reported, never replaced by an empty one.
+
 ### Planned
 
 Order in `docs/architecture/2026-12-24-roadmap-research.md` (replaces the 2026-12-10 order).

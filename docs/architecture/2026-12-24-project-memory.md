@@ -109,7 +109,9 @@ counts the most they may take.
   chat, while memory is one switch for the whole app, and refusing would block every chat there.
   The proposal tool is not offered either.
 - **Secrets are refused** wherever a note is written, edited, proposed or imported, with the same
-  patterns the log redaction uses. A proposal with one is refused before it is shown.
+  patterns the log redaction uses, plus access tokens that stand alone (`ghp_…`, `sk-…`, `AKIA…`
+  and similar) and private keys. It can't know every kind of secret. A proposal with one is refused
+  before it is shown.
 - **Restore.** Notes come back from a backup with the rest of the data.
 
 ## Branches
