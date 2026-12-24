@@ -101,7 +101,7 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 38);
+    assert_eq!(s.as_object().unwrap().len(), 39);
     assert_eq!(s["workspaceEmbeddingModel"], "");
     assert_eq!(s["workspaceEmbeddingCpu"], true);
     assert_eq!(s["autoCompact"], true);
@@ -110,6 +110,7 @@ fn defaults_are_locals() {
     assert_eq!(s["gameMode"], true);
     assert_eq!(s["gameModeUnload"], true);
     assert_eq!(s["remoteOllama"], Value::Null);
+    assert_eq!(s["compatibleServer"], Value::Null, "off until added");
     assert_eq!(s["effort"], "medium");
     assert_eq!(s["chatEffort"], json!({}));
     assert_eq!(s["transcriptDetail"], "normal");

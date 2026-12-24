@@ -4,6 +4,8 @@
 // summary in place of the messages it covers, and Undo removes it. These rules mirror
 // app/src-tauri/src/chat/context.rs (`active`, `covered_range`). Pure: runs under `node --test`.
 
+import { isRemoteId } from './chatfmt.js';
+
 /** A stored summary entry, or null when it is not well formed (kept on disk, never applied). */
 function wellFormed(s) {
   if (!s || typeof s !== 'object' || typeof s.id !== 'string' || typeof s.text !== 'string') return null;
@@ -125,6 +127,6 @@ export function summaryDestination(catalog, model) {
   const source = catalog?.reachable && model ? catalog.models?.find((m) => m.name === model) : null;
   if (!source) return null;
   if (source.remote) return { label: source.machine, destination: source.machine };
-  if (String(model).startsWith('@remote:')) return null;
-  return { label: 'Ollama on this computer', destination: 'local' };
+  if (isRemoteId(model)) return null;
+  return { label: `${source.server ? 'your server' : 'Ollama'} on this computer`, destination: 'local' };
 }

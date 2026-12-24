@@ -16,6 +16,24 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-24)
 
+- **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
+  server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
+  the full list of what works and doesn't:
+  `docs/architecture/2026-12-24-compatible-server-connection.md`.
+  - Code: `crates/observatory-ollama/src/compat.rs` (the second `InferenceProvider`),
+    `remote_ollama.rs` (both connections, `Kind`), `chat/service/turn.rs`, `compact.rs` and
+    `side_chat/service.rs` (all streams go through the provider), `settings/servercard.js` and
+    `serverfmt.js`. Tests: `compat_tests.rs`, `chat/service/server_tests.rs`,
+    `remote_ollama.rs`, `app/ui/tests/compatibleserver.test.js`.
+  - main (knowledge collections, branches and replay) is merged in. The existing tests for another
+    computer now run for both kinds of connection (`test_support.rs`: `both_kinds`,
+    `connect_elsewhere`), so a new consent test should use them too.
+  - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
+    run (the latter two are expected to work, from reading their source), no second computer was used, and nothing was looked at in the real window (the new
+    card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
+    tool calls, the thinking switch, the cached-token row and a request that is too long. Then
+    KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
+  - Not built: API keys, more than one saved server, and the later options in the design note.
 - **S16 knowledge collections are merged** (2026-12-24), after an independent review.
   Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
   contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,

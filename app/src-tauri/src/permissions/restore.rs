@@ -18,8 +18,9 @@ use observatory_chats::{JsonValue, Settings, local_v1};
 use serde_json::{Value, json};
 use std::path::Path;
 
+use crate::remote_ollama::{Config, Kind};
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 12] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
@@ -31,6 +32,7 @@ pub const KEYS: [&str; 11] = [
     super::mode::TRUST_KEY,
     super::mode::GRANTS_KEY,
     crate::remote_ollama::KEY,
+    crate::remote_ollama::SERVER_KEY,
 ];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
@@ -75,14 +77,19 @@ fn profile_name(mode: &str) -> &'static str {
 /// Every permission difference from `now` (the settings in use) to `then` (the backup's).
 pub fn diff(now: &Settings, then: &Settings) -> Diff {
     let mut d = Diff::default();
-    let before = crate::remote_ollama::Config::public(now);
-    let after = crate::remote_ollama::Config::public(then);
-    if before["address"] != after["address"] {
-        if let Some(address) = after["address"].as_str() {
-            d.raises.push(format!("Send chats to Ollama at {address}. This address could be outside your home network. Ollama has no login, and HTTP is unencrypted."));
-        } else {
-            d.lowers
-                .push("Turn off Ollama on another computer".to_owned());
+    for kind in Kind::ALL {
+        let before = Config::public(kind, now);
+        let after = Config::public(kind, then);
+        if before["address"] == after["address"] {
+            continue;
+        }
+        match (kind, after["address"].as_str()) {
+            (Kind::Ollama, Some(address)) => d.raises.push(format!("Send chats to Ollama at {address}. This address could be outside your home network. Ollama has no login, and HTTP is unencrypted.")),
+            (Kind::Compatible, Some(address)) => d.raises.push(format!("Send chats to your own server at {address}. Observatory sends it no login or key, and HTTP is unencrypted.")),
+            (Kind::Ollama, None) => d
+                .lowers
+                .push("Turn off Ollama on another computer".to_owned()),
+            (Kind::Compatible, None) => d.lowers.push("Turn off your own server".to_owned()),
         }
     }
     // The default profile.
@@ -253,6 +260,7 @@ pub fn keep(now: &Settings) -> Value {
         (super::mode::GRANTS_KEY): now.get(super::mode::GRANTS_KEY).map(JsonValue::to_serde_json),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
         (crate::remote_ollama::KEY): now.get(crate::remote_ollama::KEY).map(JsonValue::to_serde_json),
+        (crate::remote_ollama::SERVER_KEY): now.get(crate::remote_ollama::SERVER_KEY).map(JsonValue::to_serde_json),
     })
 }
 
@@ -268,6 +276,7 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
                 | super::mode::TRUST_KEY
                 | super::mode::GRANTS_KEY
                 | crate::remote_ollama::KEY
+                | crate::remote_ollama::SERVER_KEY
         ) {
             settings.set(key, JsonValue::Null);
         }

@@ -26,7 +26,7 @@
 // hidden or another chat is shown. It catches up when it becomes visible.
 
 import { chatApi } from '../chat/api.js';
-import { errorText, selectedModelBlocker } from '../chat/chatfmt.js';
+import { errorText, selectedModelBlocker, isRemoteId } from '../chat/chatfmt.js';
 import { ChatView, chatIcon } from '../chat/view.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { toast } from '../chat/dialog.js';
@@ -159,7 +159,7 @@ export function startChat(tauri, settings) {
     tray: ctx.tray,
     details: () => (state.selectedModel ? details.get(state.selectedModel) ?? null : null),
     busy: () => turns.size > 0,
-    remote: () => String(state.selectedModel ?? '').startsWith('@remote:'),
+    remote: () => isRemoteId(state.selectedModel),
     onChange: () => ctx.syncEmpty?.(),
   });
 
@@ -522,7 +522,7 @@ export function startChat(tauri, settings) {
     }
     ctx.renderModels();
     const saved = settings.current;
-    const routing = JSON.stringify([saved?.model, saved?.remoteOllama?.address, saved?.remoteOllama?.only]);
+    const routing = JSON.stringify([saved?.model, saved?.remoteOllama?.address, saved?.remoteOllama?.only, saved?.compatibleServer?.address]);
     if (routing !== sideRouting) {
       sideRouting = routing;
       ctx.side.refreshDestination({ force: true });

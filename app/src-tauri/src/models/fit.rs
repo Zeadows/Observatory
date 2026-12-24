@@ -445,6 +445,7 @@ impl Change {
             ..
         } = self
         {
+            crate::remote_ollama::server_refusal(name, "Fit suggestions are for Ollama's models.")?;
             crate::chat::service::check_model_name(name)?;
             if crate::remote_ollama::is_remote(name) {
                 return Err("Fit can only be applied to a local model.".into());

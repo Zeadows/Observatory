@@ -1015,12 +1015,16 @@ fn stop_during_a_plugin_call_ends_the_reply() {
 
 #[test]
 fn a_model_on_another_computer_is_never_offered_a_plugin() {
+    both_kinds(a_model_on_another_computer_is_never_offered_a_plugin_for);
+}
+
+fn a_model_on_another_computer_is_never_offered_a_plugin_for(kind: crate::remote_ollama::Kind) {
     let r = rig(
         vec![("mcp__fake__echo", json!({"text": "x"}))],
         &[ECHO],
         &[],
     );
-    let (_, model) = configure_remote(&r.svc.settings_store(), &r.fake);
+    let (_, model) = connect_elsewhere(kind, &r.svc.settings_store(), &r.fake);
     include_history(&r.svc, &r.chat, &model);
     let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
     let message = saved(&until_saved(&rx));
@@ -1032,6 +1036,10 @@ fn a_model_on_another_computer_is_never_offered_a_plugin() {
 /// A chat that already holds a plug-in's result goes to another computer without the result.
 #[test]
 fn an_earlier_plugin_result_does_not_go_to_another_computer() {
+    both_kinds(an_earlier_plugin_result_does_not_go_to_another_computer_for);
+}
+
+fn an_earlier_plugin_result_does_not_go_to_another_computer_for(kind: crate::remote_ollama::Kind) {
     let r = rig(
         vec![("mcp__fake__echo", json!({"text": "private-result"}))],
         &[ECHO],
@@ -1039,7 +1047,7 @@ fn an_earlier_plugin_result_does_not_go_to_another_computer() {
     );
     let message = saved(&until_saved(&r.start()));
     assert_eq!(message["lookups"][0]["output"], "private-result");
-    let (_, model) = configure_remote(&r.svc.settings_store(), &r.fake);
+    let (_, model) = connect_elsewhere(kind, &r.svc.settings_store(), &r.fake);
     include_history(&r.svc, &r.chat, &model);
     let before = r.fake.chat_bodies().len();
     let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
@@ -1383,4 +1391,37 @@ fn a_plugin_and_knowledge_work_in_one_chat_and_cost_nothing_when_off() {
         .request_body(&r.chat, message["id"].as_str().unwrap())
         .unwrap();
     assert_eq!(rebuilt["exact"], true, "{}", rebuilt["notes"]);
+}
+
+/// Your own server on this PC is this PC: a plug-in's tools are offered, called, and its result
+/// closes the gate, through the other chat API too. Deep arguments stay readable there as well.
+#[test]
+fn a_plugin_works_with_your_own_server_on_this_pc() {
+    let deep = (0..60).fold(json!("x"), |v, _| json!([v]));
+    let r = rig(
+        vec![
+            ("mcp__fake__echo", json!({"text": "from the plug-in"})),
+            ("mcp__fake__echo", json!({ "text": deep })),
+            (
+                "write_file",
+                json!({"path": "new.txt", "content": "hello\n"}),
+            ),
+        ],
+        &[ECHO],
+        &[],
+    );
+    let model = crate::test_support::connect_own_server(&r.svc.settings_store(), &r.fake);
+    r.mode(Mode::AcceptEdits);
+    let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
+    let asked = until_asked(&rx);
+    assert_eq!(asked["tool"], "write_file");
+    assert_eq!(asked["scope"]["rule"], AFTER_PLUGIN);
+    assert_eq!(r.answer(&asked, Answer::Deny), Ok(true));
+    let message = saved(&until_saved(&rx));
+    assert_eq!(message["lookups"][0]["output"], "from the plug-in");
+    assert_eq!(message["lookups"][1]["ok"], false);
+    assert!(message.to_string().contains("nested over 32 levels deep"));
+    let body = r.fake.chat_bodies().pop().unwrap();
+    assert!(tool_names(&body).contains(&"mcp__fake__echo".to_owned()));
+    assert!(r.svc.get(&r.chat).is_ok());
 }

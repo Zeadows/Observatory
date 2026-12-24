@@ -13,9 +13,10 @@
 import { contextUsage, contextLevel, meterText, meterLabel, lastReplyLabel, bannerText, contextDetails, growthRows, measuredContext, meterShown } from './context.js';
 import {
   estimateUsage, estimateMeterLevel, estimateMeterText, estimateHeadline, estimateLabel, estimateRows,
-  estimateBanner, overBlocker, estimateKey,
+  estimateBanner, overBlocker, estimateKey, sendAnywayTitle, notFittingText,
 } from './estimatefmt.js';
 import { attachmentIds } from './attachfmt.js';
+import { isServerId } from './chatfmt.js';
 import { chatIcon, iconButton } from './view.js';
 import { setHidden, setText, el } from '../dom.js';
 
@@ -66,7 +67,7 @@ export function startMeter(ctx) {
     const view = state.current;
     if (!estimate || !view) return null;
     if (estimate.chatId !== (view.chat.id ?? null) || estimate.model !== state.selectedModel) return null;
-    return estimateUsage(estimate.reply);
+    return estimateUsage(estimate.reply, { server: isServerId(state.selectedModel) });
   }
 
   /** Asks for a new estimate after a short pause, when what it depends on changed. */
@@ -127,7 +128,6 @@ export function startMeter(ctx) {
   const ctxBannerSummaryChat = bannerButton('New chat with a summary', () => ctx.openCompact(state.current, 'newChat'));
   const ctxBannerContext = bannerButton('Increase context', () => ctx.openContextSetting());
   const ctxBannerAnyway = bannerButton('Send anyway', () => sendAnyway());
-  ctxBannerAnyway.title = 'Send it once: Ollama will refuse it if it does not fit, and nothing is cut';
   const ctxBannerNew = bannerButton('New chat', () => ctx.newChat());
   const ctxBannerClose = iconButton('close', 'Hide this message', () => {
     if (state.current?.chat.id) dismissed.add(state.current.chat.id);
@@ -149,12 +149,13 @@ export function startMeter(ctx) {
     if (u?.canAutoCompact && level === 'over') {
       text = 'This request may exceed the model’s context. Sending will first try to compact older messages.';
     }
-    if (!est && !u && id && usage().last) text = bannerText(usage()); // LOCAL's 75% banner from real counts
+    if (!est && !u && id && usage().last) text = bannerText(usage(), isServerId(state.selectedModel)); // LOCAL's 75% banner from real counts
     // "Over" holds the message back, so it cannot be hidden; a warning can.
     const hide = !text || (level !== 'over' && id && dismissed.has(id));
     setHidden(ctxBannerEl, Boolean(hide));
     if (hide) return;
     setText(ctxBannerText, text);
+    ctxBannerAnyway.title = sendAnywayTitle(isServerId(state.selectedModel));
     ctxBannerEl.dataset.level = level ?? 'warn';
     const summarise = Boolean(level) && canSummarise();
     setHidden(ctxBannerSummarise, !summarise);
@@ -191,7 +192,7 @@ export function startMeter(ctx) {
       const width = `${Math.min(100, pct ?? 0)}%`;
       if (meterFill.style.width !== width) meterFill.style.width = width;
       setText(meterTextEl, real.last ? meterText(real) : u ? estimateMeterText(u) : '—');
-      const label = real.last ? `${lastReplyLabel(real)}. ${meterLabel(real)}`
+      const label = real.last ? `${lastReplyLabel(real, isServerId(real.last.model))}. ${meterLabel(real)}`
         : u ? estimateLabel(u) : 'Context usage unavailable. Click for details.';
       if (meterEl.getAttribute('aria-label') !== label) meterEl.setAttribute('aria-label', label);
       if (meterEl.title !== label) meterEl.title = label;
@@ -231,8 +232,8 @@ export function startMeter(ctx) {
     const sub = document.createElement('p');
     sub.className = 'dialog-message';
     sub.textContent = u
-      ? 'An estimate of the next request, made before sending. Real counts from Ollama follow each reply.'
-      : 'Real counts from Ollama, updated after each reply.';
+      ? 'An estimate of the next request, made before sending. Real counts follow each reply.'
+      : 'Real counts, updated after each reply.';
     titles.append(h, sub);
     const close = iconButton('close', 'Close', () => dlg.close());
     head.append(titles, close);
@@ -278,7 +279,7 @@ export function startMeter(ctx) {
         box.append(list);
       }
       if (real.last) {
-        box.append(el('h3', 'context-h3', lastReplyLabel(real)));
+        box.append(el('h3', 'context-h3', lastReplyLabel(real, isServerId(real.last.model))));
         box.append(kv(info.rows.slice(0, 3)));
       }
     } else {
@@ -313,8 +314,9 @@ export function startMeter(ctx) {
     const explain = document.createElement('p');
     explain.className = 'context-explain';
     explain.textContent = 'Every message sends the chat so far to the model again, with a summary in place of the messages it covers '
-      + 'and without messages you chose to leave out for another computer. Observatory asks Ollama to refuse a request '
-      + 'that does not fit rather than quietly drop the oldest messages. To make room, summarise older messages '
+      + 'and without messages you chose to leave out for another computer. '
+      + `${notFittingText(isServerId(state.selectedModel))} `
+      + 'To make room, summarise older messages '
       + '(the originals stay in the chat, and removing the summary sends them again), start a new chat, or give the model more context.';
     const actions = document.createElement('div');
     actions.className = 'dialog-actions';

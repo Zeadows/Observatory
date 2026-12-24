@@ -110,3 +110,11 @@ export function memoryText(entry, state, now = Date.now()) {
   if (entry) return loadedText(entry, now);
   return state?.error ? 'Could not check' : state?.known ? 'Unloaded' : 'Checking…';
 }
+
+/**
+ * Whether this PC's Ollama answered, from a `models_installed` reply. `reachable` alone can mean
+ * another connection did. A reply without `localReachable` is about another computer only.
+ */
+export function ollamaHere(reply) {
+  return reply.localReachable ?? Boolean(reply.reachable && !reply.localError);
+}

@@ -17,8 +17,10 @@ use super::rules::{self, SavedRule};
 use super::service;
 use crate::applog::Logger;
 use crate::chat::service::{Answer, ChatService};
+use crate::remote_ollama::Kind;
 use crate::test_support::{
-    FakeOllama, TempDir, json_reply, show_reply_with, stream_lines, tool_call_line,
+    FakeOllama, TempDir, both_kinds, connect_elsewhere, json_reply, show_reply_with, stream_lines,
+    tool_call_line,
 };
 use observatory_chats::{ChatStore, JsonValue, Settings, SettingsStore};
 use observatory_ollama::{OllamaClient, RetryPolicy, StreamConfig};
@@ -919,6 +921,33 @@ fn restore_treats_allow_unsigned_ollama_as_a_permission() {
     assert_eq!(diff(&now, &then), super::restore::Diff::default());
 }
 
+/// Stage 7: a backup can't add or move a server connection without being confirmed, and
+/// keeping this PC's choices puts the present one back.
+#[test]
+fn restore_treats_your_own_server_as_a_permission() {
+    use super::restore::{diff, keep, put_back};
+    use crate::remote_ollama::{Config, SERVER_KEY};
+    let with = |address: &str| {
+        let mut s = Settings::default();
+        s.set(
+            SERVER_KEY,
+            observatory_chats::JsonValue::from(json!({ "address": address })),
+        );
+        s
+    };
+    let address = |s: &Settings| Config::public(Kind::Compatible, s)["address"].clone();
+    let off = Settings::default();
+    for now in [off.clone(), with("http://127.0.0.1:8080")] {
+        let mut then = with("http://192.168.1.20:8080");
+        let d = diff(&now, &then);
+        assert_eq!(d.raises.len(), 1, "{d:?}");
+        assert!(d.raises[0].contains("http://192.168.1.20:8080"), "{d:?}");
+        put_back(&mut then, &keep(&now));
+        assert_eq!(address(&then), address(&now));
+        assert_eq!(diff(&now, &then), super::restore::Diff::default());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grants for subagents: narrowing never widens
 // ---------------------------------------------------------------------------------------------
@@ -1467,18 +1496,6 @@ fn all_decisions(message: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn configure_remote(store: &SettingsStore, fake: &FakeOllama) -> (String, String) {
-    use crate::remote_ollama::{self, Config};
-    let origin = format!("http://{}", fake.addr);
-    let settings = remote_ollama::save(store, &json!({"address": origin}), |_| {
-        Confirmation::Confirmed
-    })
-    .unwrap();
-    let config = Config::read(&settings).unwrap();
-    let models = remote_ollama::remote_catalog(store, &config).unwrap();
-    (origin, models[0].id.clone())
-}
-
 /// Review step 1: a send to a newly chosen computer is refused until the history choice is
 /// saved; this saves "include" for the messages the refusal names.
 fn include_history(svc: &Arc<ChatService>, chat: &str, model: &str) {
@@ -1502,6 +1519,10 @@ fn include_history(svc: &Arc<ChatService>, chat: &str, model: &str) {
 
 #[test]
 fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
+    both_kinds(existing_coding_chat_switches_to_remote_without_its_local_reads_for);
+}
+
+fn existing_coding_chat_switches_to_remote_without_its_local_reads_for(kind: Kind) {
     use crate::remote_ollama;
     let p = project();
     let local = answer_model();
@@ -1542,7 +1563,7 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
             s.set(super::mode::MODE_KEY, "auto");
         })
         .unwrap();
-    let (origin, model) = configure_remote(&store, &remote);
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
     // Review step 1: the earlier local messages wait for a choice; nothing is sent first.
     include_history(&svc, &id, &model);
     assert!(remote.chat_bodies().is_empty());
@@ -1577,12 +1598,13 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
 
     let confirm = Scripted::new(&[false, true]);
     assert_eq!(
-        remote_ollama::save_workspace(&store, &origin, Capability::Read, true, |p| confirm
-            .confirm(p))
+        remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Read, true, |p| {
+            confirm.confirm(p)
+        })
         .unwrap_err(),
         NOT_CONFIRMED
     );
-    remote_ollama::save_workspace(&store, &origin, Capability::Read, true, |p| {
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Read, true, |p| {
         confirm.confirm(p)
     })
     .unwrap();
@@ -1626,7 +1648,7 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
     );
     service::set_profile(&svc, Some(&id), "coding", "chat").unwrap();
     // Plan suppresses even an independently approved remote write capability.
-    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Write, true, |_| {
         Confirmation::Confirmed
     })
     .unwrap();
@@ -1649,7 +1671,7 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
             .len(),
         4
     );
-    let (_, model) = configure_remote(&store, &other);
+    let (_, model) = connect_elsewhere(kind, &store, &other);
     include_history(&svc, &id, &model);
     let (rx, _) = start_with_model(&svc, Some(&id), &model);
     assert_eq!(
@@ -1660,6 +1682,10 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
 
 #[test]
 fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
+    both_kinds(remote_auto_asks_before_running_a_changed_project_with_local_trust_for);
+}
+
+fn remote_auto_asks_before_running_a_changed_project_with_local_trust_for(kind: Kind) {
     use crate::remote_ollama;
     let p = project();
     fs::write(std::path::Path::new(&p.dir).join("Cargo.toml"), "").unwrap();
@@ -1693,9 +1719,9 @@ fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
             s.set(super::mode::TRUST_KEY, json!([p.dir]));
         })
         .unwrap();
-    let (origin, model) = configure_remote(&store, &remote);
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
     let confirm = Scripted::new(&[true]);
-    remote_ollama::save_workspace(&store, &origin, Capability::Execute, true, |p| {
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Execute, true, |p| {
         confirm.confirm(p)
     })
     .unwrap();
@@ -1762,6 +1788,10 @@ fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
 /// says why, and trusting again runs it. Checked on Windows; Linux is unverified.
 #[test]
 fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
+    both_kinds(a_trusted_check_asks_again_after_another_computer_changed_the_project_for);
+}
+
+fn a_trusted_check_asks_again_after_another_computer_changed_the_project_for(kind: Kind) {
     use crate::remote_ollama;
     let p = project();
     let root = std::path::Path::new(&p.dir);
@@ -1807,8 +1837,8 @@ fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
             s.set(super::mode::TRUST_KEY, json!([trusted]));
         })
         .unwrap();
-    let (origin, model) = configure_remote(&store, &remote);
-    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Write, true, |_| {
         Confirmation::Confirmed
     })
     .unwrap();
@@ -1863,6 +1893,10 @@ fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
 /// workspace, which the change never touched, loses its trust too.
 #[test]
 fn a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile() {
+    both_kinds(a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile_for);
+}
+
+fn a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile_for(kind: Kind) {
     use crate::permissions::mode::{
         RemoteChange, project_grant, project_is_trusted, remote_change,
     };
@@ -1916,8 +1950,8 @@ fn a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile() {
             );
         })
         .unwrap();
-    let (origin, model) = configure_remote(&store, &remote);
-    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Write, true, |_| {
         Confirmation::Confirmed
     })
     .unwrap();
@@ -2088,6 +2122,10 @@ fn a_trust_card_is_refused_in_either_order_after_a_remote_change() {
 /// "since you allowed it", not "since you trusted it". Allowing it once clears the note.
 #[test]
 fn a_manual_ask_after_a_remote_change_says_the_saved_approval_was_removed() {
+    both_kinds(a_manual_ask_after_a_remote_change_says_the_saved_approval_was_removed_for);
+}
+
+fn a_manual_ask_after_a_remote_change_says_the_saved_approval_was_removed_for(kind: Kind) {
     use crate::permissions::mode::{RemoteChange, remote_change};
     let p = project();
     let root = std::path::Path::new(&p.dir);
@@ -2136,10 +2174,15 @@ fn a_manual_ask_after_a_remote_change_says_the_saved_approval_was_removed() {
         })
         .unwrap();
     assert_eq!(crate::dev::commands::rules(&store.get().unwrap()).len(), 1);
-    let (origin, model) = configure_remote(&store, &remote);
-    crate::remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
-        Confirmation::Confirmed
-    })
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
+    crate::remote_ollama::save_workspace_for(
+        kind,
+        &store,
+        &origin,
+        Capability::Write,
+        true,
+        |_| Confirmation::Confirmed,
+    )
     .unwrap();
     let (rx, id) = start_with_model(&svc, None, &model);
     until_saved(&rx);
@@ -3268,7 +3311,11 @@ mod branches;
 /// once answer (`answered`), or Auto's own Allow for a trusted project. At a controlled pause
 /// (right after the answer, or right before the program is created) chat B, a model on
 /// another computer, changes the project. A's program must not start.
-fn a_remote_change_in_another_chat_stops_an_approved_launch(point: &'static str, trusted: bool) {
+fn a_remote_change_in_another_chat_stops_an_approved_launch(
+    kind: Kind,
+    point: &'static str,
+    trusted: bool,
+) {
     use crate::permissions::mode::{self, project_grant};
     use crate::remote_ollama;
     let p = project();
@@ -3312,8 +3359,8 @@ fn a_remote_change_in_another_chat_stops_an_approved_launch(point: &'static str,
             }
         })
         .unwrap();
-    let (origin, model) = configure_remote(&store, &remote);
-    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+    let (origin, model) = connect_elsewhere(kind, &store, &remote);
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Write, true, |_| {
         Confirmation::Confirmed
     })
     .unwrap();
@@ -3372,17 +3419,23 @@ fn a_remote_change_in_another_chat_stops_an_approved_launch(point: &'static str,
 
 #[test]
 fn allow_once_is_refused_when_another_chat_changes_the_project_right_after_the_answer() {
-    a_remote_change_in_another_chat_stops_an_approved_launch("answered", false);
+    both_kinds(|kind| {
+        a_remote_change_in_another_chat_stops_an_approved_launch(kind, "answered", false)
+    });
 }
 
 #[test]
 fn allow_once_is_refused_when_another_chat_changes_the_project_right_before_launch() {
-    a_remote_change_in_another_chat_stops_an_approved_launch("launch", false);
+    both_kinds(|kind| {
+        a_remote_change_in_another_chat_stops_an_approved_launch(kind, "launch", false)
+    });
 }
 
 #[test]
 fn an_automatic_allow_is_refused_when_another_chat_changes_the_project_right_before_launch() {
-    a_remote_change_in_another_chat_stops_an_approved_launch("launch", true);
+    both_kinds(|kind| {
+        a_remote_change_in_another_chat_stops_an_approved_launch(kind, "launch", true)
+    });
 }
 
 /// F5: while a change or command from another computer is still running, Allow once does not

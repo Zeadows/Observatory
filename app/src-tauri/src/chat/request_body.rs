@@ -1,5 +1,5 @@
-//! "Copy request (JSON)" for "What was sent" (principle 9): the exact `/api/chat` body of each
-//! request behind one reply, rebuilt from the chat file and its stored request record.
+//! "Copy request (JSON)" for "What was sent" (principle 9): the exact body of each request
+//! (`/api/chat`, or `/v1/chat/completions` for a compatible server) behind one reply, rebuilt from the chat file and its stored request record.
 //!
 //! **Stored** in the record (`request_record.rs`): the model, the system prompt, the options
 //! and thinking switch, the tool definitions offered, and the tool calls and results sent back
@@ -28,7 +28,7 @@ use crate::dev::tools::js_slice;
 use crate::skills::session::{Slash, strip_slash};
 use crate::uploads::service::expand_history;
 use observatory_chats::{Chat, JsonValue, UploadStore, base64};
-use observatory_ollama::{ChatRequestInput, HistoryMessage, build_chat_request};
+use observatory_ollama::{ChatRequestInput, HistoryMessage, build_chat_request, compatible_wire};
 use serde_json::{Map, Value, json};
 
 pub const NO_RECORD: &str = "This reply was written before Observatory kept a record of what was sent, so its request can't be rebuilt.";
@@ -282,6 +282,10 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
                 .filter(|_| round["workspaceContextRemoved"] != true),
         );
         images_hidden += hide_images(&mut body, &shifted);
+        // Stage 7: the same last step the request itself took.
+        if text(&record, "api") == Some(super::request_record::OPENAI_API) {
+            body = compatible_wire(&body);
+        }
         let json = serde_json::to_string_pretty(&body).unwrap_or_default();
         out.push(json!({ "round": i + 1, "chars": js_len(&json), "json": json }));
     }
