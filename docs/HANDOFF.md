@@ -64,8 +64,8 @@ IDs (F1…F22) used below.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
-- **Linux command sandbox and the sandbox report: built, its limits proved on Linux 6.8
-  (2026-12-24).** Branch `t3/sandbox-linux-report`, with main merged in. Landlock and seccomp around
+- **Linux command sandbox and the sandbox report: merged, its limits proved on Linux 6.8
+  (2026-12-24, after two security reviews and a re-check).** Landlock and seccomp around
   every command on Linux, `command.sandbox` in every started command's record on both systems, and
   a line for it in the command's details, "What was sent" and Replay. Design, limits, the test list
   and "What is proved": `docs/architecture/2026-12-24-linux-command-sandbox.md`.
