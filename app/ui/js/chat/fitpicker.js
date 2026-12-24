@@ -86,8 +86,8 @@ export function startFitCheck({ invoke, api, details, onChange }) {
 
   /** The fit verdict for one installed model (ModelInfo), or null when it cannot be worked out. */
   function fitFor(info, settings) {
-    // The other computer's memory is not known, so its models get no verdict.
-    if (!info?.name || remote(info.name)) return null;
+    // The other computer's memory is not known, and a server says nothing of its own use, so neither gets a verdict.
+    if (!info?.name || connected(info.name)) return null;
     const d = details.get(info.name) ?? null;
     const holding = loaded.find((l) => l.name === info.name)?.sizeVram ?? 0;
     // As in Discover: with no graphics card reading, system memory alone.

@@ -10,6 +10,7 @@ import {
 import { groupModels, sourceName } from '../js/chat/modelpick.js';
 import { summaryDestination } from '../js/chat/compactfmt.js';
 import { suggestFit } from '../js/chat/fit.js';
+import { startFitCheck } from '../js/chat/fitpicker.js';
 import { sentView } from '../js/chat/sentfmt.js';
 import { estimateRows, estimateUsage } from '../js/chat/estimatefmt.js';
 import { FIELDS, cleanOptionInput, inputBounds, recLine, recommended, formatOption, sameAsRecommended, thinkingHelp } from '../js/settings/prefs.js';
@@ -194,4 +195,23 @@ test('the card saves through its own command', async () => {
     ['compatible_server_save', { config: { address: 'http://127.0.0.1:8080', contextLength: null } }],
     ['compatible_server_save', { config: null }],
   ]);
+});
+
+test('the picker gives a fit verdict for a model in Ollama here, and none for a connected one', async () => {
+  const GiB = 2 ** 30;
+  let redrawn;
+  const drawn = new Promise((resolve) => { redrawn = resolve; });
+  const fit = startFitCheck({
+    invoke: async () => ({ memory_total_bytes: 32 * GiB, memory_used_bytes: 8 * GiB,
+      gpu: { state: 'running', count: 1, memory_total_bytes: 12 * GiB, memory_used_bytes: GiB } }),
+    api: { localAiStatus: async () => ({}), loaded: async () => [], details: async () => ({}) },
+    details: new Map(),
+    onChange: () => redrawn(),
+  });
+  fit.refresh([]);
+  await drawn;
+  assert.ok(fit.fitFor({ ...local, size_bytes: 5 * GiB }, {}));
+  for (const model of [here, away, { name: `@remote:${HASH}:m` }]) {
+    assert.equal(fit.fitFor({ ...model, size_bytes: 5 * GiB }, {}), null);
+  }
 });
