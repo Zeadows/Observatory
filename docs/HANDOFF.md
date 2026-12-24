@@ -47,7 +47,7 @@ IDs (F1…F22) used below.
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
 - **S15 chat branching and replay (2026-12-24, merged after an independent review,
-  not reviewed).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  not seen in the real window).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
   chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
   `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
   `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
