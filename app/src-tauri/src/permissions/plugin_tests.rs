@@ -1027,7 +1027,12 @@ fn a_model_on_another_computer_is_never_offered_a_plugin_for(kind: crate::remote
     let (_, model) = connect_elsewhere(kind, &r.svc.settings_store(), &r.fake);
     include_history(&r.svc, &r.chat, &model);
     let (rx, _) = start_with_model(&r.svc, Some(&r.chat), &model);
-    let message = saved(&until_saved(&rx));
+    let events = until_saved(&rx);
+    // It is not even started, and nothing about it is in the request.
+    assert!(events.iter().all(|e| e["type"] != "plugin_start"));
+    let message = saved(&events);
+    assert!(!message["request"].to_string().contains("mcp__"));
+    assert!(!message["request"]["system"].to_string().contains("Plug-in"));
     let body = r.fake.chat_bodies().pop().unwrap();
     assert!(!body["tools"].to_string().contains("mcp__"));
     assert_eq!(lookup_count(&message), 0);
