@@ -1,10 +1,11 @@
 //! Polish C: unsaved text is never lost by closing the window without being asked. The page
 //! says when it holds unsaved text; a close of the main window (its button, Alt+F4, the
-//! taskbar) is then held back and the page asks: save, discard or keep editing. The page
+//! taskbar) is then held back and the page asks: save, discard or keep editing. The page answers a
+//! held close by arming the guard again, so a page that never answers (broken or reloading) cannot
+//! trap the window: the next close goes through.
+//!
 //! With "Keep running in the tray" on (S18a, `tray/`) a close only hides the window, whose page
-//! keeps its text, so nothing is asked then; Quit asks as before. The page
-//! answers a held close by arming the guard again, so a page that never answers (broken or
-//! reloading) cannot trap the window: the next close goes through.
+//! keeps its text, so nothing is asked then. Quit asks as before.
 
 use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Window, WindowEvent};

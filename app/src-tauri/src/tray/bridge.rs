@@ -36,6 +36,9 @@ const NO_TRAY: &str =
 #[cfg(target_os = "linux")]
 const NO_LIBRARY: &str = "Tray icons need the system library libayatana-appindicator3, which isn't installed or can't be used here, so closing the window still ends Observatory.";
 const FAILED: &str = "The tray icon could not be made, so closing the window still ends Observatory. The log file has the details.";
+/// The icon was made, but the system doesn't have it (tray-icon only waits for the taskbar then).
+const NOT_THERE: &str = "The system isn't showing Observatory's tray icon, so closing the window ends Observatory. Try again makes the icon once more.";
+const TOOLTIP: &str = "Observatory";
 const STARTING: &str = "Observatory is still starting. Try again in a moment.";
 const TASK: &str = "The tray setting failed";
 
@@ -44,6 +47,15 @@ struct Live<R: Runtime> {
     quick: MenuItem<R>,
     status: MenuItem<R>,
     game: Option<CheckMenuItem<R>>,
+}
+
+/// Whether the system really has the icon. On Windows tray-icon reports success when the taskbar
+/// refused it, so it is asked to take the tooltip again: `Shell_NotifyIcon(NIM_MODIFY)` fails for
+/// an icon the taskbar doesn't have, and works for one in the closed overflow area too, where
+/// the icon's rectangle may not be known. On Linux this always works; [`missing`] looks there.
+fn is_there<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.tray_by_id(ID)
+        .is_some_and(|icon| icon.set_tooltip(Some(TOOLTIP)).is_ok())
 }
 
 /// Managed state.
@@ -88,12 +100,13 @@ impl<R: Runtime> Tray<R> {
         lock(&self.live).is_some()
     }
 
-    /// `{ keepRunning, shown, problem }`.
-    fn status(&self) -> Value {
+    /// `{ keepRunning, shown, problem }`. `there`: see [`is_there`].
+    fn status(&self, there: bool) -> Value {
+        let made = self.has_icon();
         json!({
             "keepRunning": self.prefs().keep_running,
-            "shown": self.has_icon(),
-            "problem": *lock(&self.problem),
+            "shown": made && there,
+            "problem": lock(&self.problem).or((made && !there).then_some(NOT_THERE)),
         })
     }
 }
@@ -149,7 +162,10 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     if tray.has_icon() {
-        return;
+        if is_there(app) {
+            return;
+        }
+        remove(app);
     }
     let view = view(app, &tray, NOT_ASKED.to_owned());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -167,6 +183,10 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>) {
     let problem = match asked.map(|()| rx.recv()) {
         Ok(Ok(Ok(live))) => {
             *lock(&tray.live) = Some(live);
+            // Kept all the same: it appears once the taskbar is ready.
+            if !is_there(app) {
+                applog::info("tray: the system did not take the icon");
+            }
             return;
         }
         Ok(Ok(Err(why))) => why,
@@ -216,7 +236,7 @@ fn build<R: Runtime>(app: &AppHandle<R>, view: &View) -> tauri::Result<Live<R>> 
     let menu = Menu::with_items(app, &items)?;
     let mut builder = TrayIconBuilder::with_id(ID)
         .menu(&menu)
-        .tooltip("Observatory")
+        .tooltip(TOOLTIP)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|icon, event| match event {
             TrayIconEvent::Click {
@@ -397,6 +417,15 @@ pub fn end<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Whether a hidden window could be found again, asked at the moment it would be hidden.
+fn can_hide<R: Runtime>(app: &AppHandle<R>, tray: &Tray<R>) -> bool {
+    let icon = tray.has_icon() && missing().is_none() && is_there(app);
+    if !icon {
+        applog::info("tray: there is no icon, so the window is not hidden");
+    }
+    icon
+}
+
 /// A close of the main window (its button, Alt+F4, the taskbar). True when it was dealt with
 /// here, so the usual close must not go on.
 pub fn on_close<R: Runtime>(window: &Window<R>) -> bool {
@@ -405,7 +434,7 @@ pub fn on_close<R: Runtime>(window: &Window<R>) -> bool {
         return false;
     };
     let prefs = tray.prefs();
-    let icon = prefs.keep_running && tray.has_icon() && missing().is_none();
+    let icon = prefs.keep_running && can_hide(app, &tray);
     match closing(prefs, icon, tray.explaining.load(Ordering::SeqCst)) {
         Closing::Ends => false,
         Closing::Explains => {
@@ -424,6 +453,10 @@ pub fn on_close<R: Runtime>(window: &Window<R>) -> bool {
     }
 }
 
+#[cfg(test)]
+#[path = "close_tests.rs"]
+mod close_tests;
+
 /// The icon goes with the main window, so none is left behind in the tray.
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if window.label() == MAIN && matches!(event, WindowEvent::Destroyed) {
@@ -434,7 +467,10 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 /// `{ keepRunning, shown, problem }`: the setting, whether the icon is there, and why not.
 #[tauri::command]
 pub async fn tray_status(app: AppHandle) -> Result<Value, String> {
-    Ok(app.try_state::<Tray<Wry>>().ok_or(STARTING)?.status())
+    Ok(app
+        .try_state::<Tray<Wry>>()
+        .ok_or(STARTING)?
+        .status(is_there(&app)))
 }
 
 /// Turns "Keep running in the tray when I close the window" on or off; on again tries a missing
@@ -445,7 +481,7 @@ pub async fn tray_set(app: AppHandle, on: bool) -> Result<Value, String> {
         let tray = state(&app).ok_or(STARTING)?;
         super::save_keep_running(&tray.store, on)?;
         apply(&app);
-        Ok(tray.status())
+        Ok(tray.status(is_there(&app)))
     })
     .await
 }
@@ -460,6 +496,10 @@ pub async fn tray_first_close(app: AppHandle, answer: String) -> Result<(), Stri
         "stay" => {}
         "quit" => quit(&app),
         "hide" => {
+            // It may have gone while the question was open.
+            if !can_hide(&app, &tray) {
+                return Err(NOT_THERE.to_owned());
+            }
             if let Err(e) = super::save_told(&tray.store) {
                 applog::info(&e);
             }
