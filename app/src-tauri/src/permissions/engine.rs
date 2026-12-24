@@ -339,7 +339,7 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         return verdict(
             Decision::Deny,
             "remoteWorkspace",
-            "This Ollama address has no approval for this workspace action.".into(),
+            "This model's computer has no approval for this workspace action.".into(),
             Some(cap),
         );
     }
@@ -914,6 +914,16 @@ impl PermissionEngine {
         let before = s.approvals.len();
         s.approvals.retain(|a| a.chat != chat);
         before - s.approvals.len()
+    }
+
+    /// S15: the conversation shown in `chat` changed to another branch. What was allowed in the
+    /// other one ends here: "Allow for this chat" approvals and Bypass (the chat's saved mode,
+    /// Manual, applies again). Returns whether there were approvals, and whether Bypass was on.
+    pub fn leave_branch(&self, chat: &str) -> (bool, bool) {
+        let mut s = self.lock();
+        let before = s.approvals.len();
+        s.approvals.retain(|a| a.chat != chat);
+        (s.approvals.len() != before, s.bypass.remove(chat))
     }
 
     pub fn approvals_for(&self, chat: &str) -> Vec<Approval> {

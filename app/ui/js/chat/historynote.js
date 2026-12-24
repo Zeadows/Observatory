@@ -4,7 +4,7 @@
 // message there asks again. Shown only when the picked model is on another computer and Rust
 // says a choice is saved for the connection in use now (the page can't tell connections apart).
 
-import { errorText } from './chatfmt.js';
+import { errorText, isRemoteId } from './chatfmt.js';
 import { toast } from './dialog.js';
 import { onHistoryChange, historyChanged } from './historychoice.js';
 
@@ -81,7 +81,7 @@ export function startHistoryNote({ api, el, textEl, button, chat, model, version
     const next = `${chatId}|${modelId}|${version()}|${generation}`;
     if (next === key) return;
     key = next;
-    if (!chatId || !String(modelId ?? '').startsWith('@remote:')) {
+    if (!chatId || !isRemoteId(modelId)) {
       token++;
       return hide();
     }

@@ -79,7 +79,7 @@ impl ChatState {
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// Removes temporary files that interrupted saves left in the data folder (settings), the
-/// chats, uploads, exports and skills folders (skills: two levels down, never through a
+/// chats, uploads, exports, knowledge and skills folders (skills: two levels down, never through a
 /// link), and moves upload data files that never got their
 /// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
 pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<String> {
@@ -116,6 +116,12 @@ pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<St
     if skills > 0 {
         notes.push(format!(
             "start-up: removed {skills} temporary file(s) left by an interrupted save in skills"
+        ));
+    }
+    let knowledge = service.knowledge().store().sweep_temp_files(STALE_AFTER);
+    if knowledge > 0 {
+        notes.push(format!(
+            "start-up: removed {knowledge} temporary file(s) left by an interrupted save in knowledge"
         ));
     }
     match service.uploads().move_orphans(STALE_AFTER) {
@@ -243,6 +249,7 @@ pub async fn chat_send(
     continued_from: Option<String>,
     approves_plan: Option<String>,
     check_only: Option<bool>,
+    knowledge: Option<Vec<String>>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_send", TASK, move |s| {
@@ -256,6 +263,7 @@ pub async fn chat_send(
                 continued_from: continued_from.as_deref(),
                 approves_plan: approves_plan.as_deref(),
                 check_only: check_only.unwrap_or(false),
+                knowledge: &knowledge.unwrap_or_default(),
             },
             sink(on_event),
         )
@@ -296,12 +304,15 @@ pub async fn chat_edit(
     .await
 }
 
+/// Answers a question again. `message_id` (S15) is the reply to replace, anywhere in the
+/// conversation shown; without it, the last one.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // one argument per field the page sends
 pub async fn chat_regenerate(
     state: State<'_, ChatState>,
     chat_id: String,
     model: String,
+    message_id: Option<String>,
     resend_files: Option<String>,
     keep_files: Option<bool>,
     resend_address: Option<String>,
@@ -315,7 +326,13 @@ pub async fn chat_regenerate(
             address: resend_address,
             files: resend_names,
         };
-        s.regenerate_resending(&chat_id, &model, &resend, sink(on_event))
+        s.try_again(
+            &chat_id,
+            message_id.as_deref(),
+            &model,
+            &resend,
+            sink(on_event),
+        )
     })
     .await
 }
@@ -354,6 +371,57 @@ pub async fn chat_version_switch(
     .await
 }
 
+/// S15: the chat's branch tree; with `full`, each row's messages too (the Markdown export).
+#[tauri::command]
+pub async fn chat_branches(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    full: Option<bool>,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branches", TASK, move |s| {
+        s.branches(&chat_id, full.unwrap_or(false))
+    })
+    .await
+}
+
+/// S15: shows the branch a message is in; answers as `chat_version_switch` does.
+#[tauri::command]
+pub async fn chat_branch_show(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branch_show", TASK, move |s| {
+        s.show_branch(&chat_id, &message_id)
+    })
+    .await
+}
+
+/// S15: files on disk that a branch not shown changed. Changes nothing.
+#[tauri::command]
+pub async fn chat_branch_files(
+    state: State<'_, ChatState>,
+    chat_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_branch_files", TASK, move |s| {
+        s.branch_files(&chat_id)
+    })
+    .await
+}
+
+/// S15: one saved reply with its Undo records, for the replay timeline. Changes nothing.
+#[tauri::command]
+pub async fn chat_replay(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_replay", TASK, move |s| {
+        s.replay(&chat_id, &message_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_stop(state: State<'_, ChatState>, chat_id: String) -> Result<bool, String> {
     off_main(state.service(), "chat_stop", TASK, move |s| {
@@ -372,6 +440,32 @@ pub async fn chat_pin(
 ) -> Result<SummaryDto, String> {
     off_main(state.service(), "chat_pin", TASK, move |s| {
         s.pin(&id, pinned)
+    })
+    .await
+}
+
+/// S16: which knowledge collections this chat may search (an empty list turns it off).
+#[tauri::command]
+pub async fn chat_knowledge_set(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    collections: Vec<String>,
+) -> Result<Vec<String>, String> {
+    off_main(state.service(), "chat_knowledge_set", TASK, move |s| {
+        s.knowledge_set(&chat_id, &collections)
+    })
+    .await
+}
+
+/// S16: how each passage an answer used compares with its file and collection now.
+#[tauri::command]
+pub async fn chat_knowledge_used(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Vec<&'static str>, String> {
+    off_main(state.service(), "chat_knowledge_used", TASK, move |s| {
+        s.knowledge_used(&chat_id, &message_id)
     })
     .await
 }
@@ -437,13 +531,15 @@ pub async fn chat_estimate(
     model: String,
     draft: Option<String>,
     attachments: Option<Vec<String>>,
+    knowledge: Option<Vec<String>>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_estimate", TASK, move |s| {
-        s.estimate(
+        s.estimate_for(
             chat_id.as_deref(),
             &model,
             draft.as_deref().unwrap_or_default(),
             &attachments.unwrap_or_default(),
+            &knowledge.unwrap_or_default(),
         )
     })
     .await

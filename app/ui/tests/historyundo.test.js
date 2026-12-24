@@ -68,6 +68,7 @@ test('cancelling the files question puts back the history choice it followed', a
       assert.deepEqual([chatId, model, through, address], ['first', 'remote', '0123456789abcdef', 'fedcba9876543210']);
       return { choice };
     },
+    get: async () => ({ chat: { ...view.chat }, versions: {} }), // S15: read again after a refusal
   };
   const ctx = {
     dom: { inputEl: { value: '' } }, turns: new Map(), waiting: new Map(), api,

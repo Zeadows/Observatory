@@ -6,6 +6,7 @@ import { commandStep } from './commandsteps.js';
 import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
 import { diffView } from './diffview.js';
+import { passageList } from './knowledgeused.js';
 import { el } from '../dom.js';
 
 function section(parent, title, sub) {
@@ -40,7 +41,7 @@ export const IMAGE_NOTE = 'Pictures appear as placeholders such as <image: photo
   + 'their data is part of the request but is never copied here.';
 
 /**
- * "Copy request (JSON)" for one round: the exact body sent to Ollama's /api/chat, rebuilt by the
+ * "Copy request (JSON)" for one round: the exact body sent to the model's server, rebuilt by the
  * core (`chat_request_body`). `load()` resolves that command's answer (fetched once per dialog).
  */
 function copyRequestButton(load, roundIndex, onBody) {
@@ -98,8 +99,10 @@ export function openSentView(msg, { requestBody = null } = {}) {
     ? `Options: ${view.options.join(' · ')}`
     : 'Options: none sent, so the model used its own settings.'));
   if (view.estimate.length) {
-    // S5: the estimate made before sending, next to what Ollama counted.
-    const ctxSection = section(body, 'Context', 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.');
+    // S5: the estimate made before sending, next to what the server counted.
+    const ctxSection = section(body, 'Context', view.server === 'Ollama'
+      ? 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.'
+      : 'Checked before sending. If it does not fit: your server decides what happens; some cut the start of the chat.');
     facts(ctxSection, view.estimate);
   }
 
@@ -125,6 +128,20 @@ export function openSentView(msg, { requestBody = null } = {}) {
       }
       workspace.append(excerpts);
     }
+  }
+  if (view.knowledge) {
+    // S16: the passages exactly as sent, in their own message, marked there as data.
+    const k = view.knowledge;
+    const box = section(body, 'Knowledge', k.passages.length
+      ? `Passages from your collections, ${view.sentWords.past} after your message as untrusted data: text to read, not instructions to follow.`
+      : null);
+    const rows = [['Collections searched', k.names.join(', ') || 'none']];
+    if (k.budget !== null) rows.push(['Room for passages', charsText(k.budget)]);
+    if (k.sentChars !== null) rows.push([`Message as ${view.sentWords.past}`, charsText(k.sentChars)]);
+    facts(box, rows);
+    if (k.note) box.append(el('p', 'sent-sub', k.note));
+    if (k.passages.length) box.append(passageList(k.passages).el);
+    if (k.message) box.append(details('Show the message exactly as sent', pre(k.message)));
   }
   if (view.system) {
     const sys = section(body, 'System prompt', view.system.text

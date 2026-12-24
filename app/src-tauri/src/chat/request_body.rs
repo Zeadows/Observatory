@@ -1,5 +1,5 @@
-//! "Copy request (JSON)" for "What was sent" (principle 9): the exact `/api/chat` body of each
-//! request behind one reply, rebuilt from the chat file and its stored request record.
+//! "Copy request (JSON)" for "What was sent" (principle 9): the exact body of each request
+//! (`/api/chat`, or `/v1/chat/completions` for a compatible server) behind one reply, rebuilt from the chat file and its stored request record.
 //!
 //! **Stored** in the record (`request_record.rs`): the model, the system prompt, the options
 //! and thinking switch, the tool definitions offered, and the tool calls and results sent back
@@ -28,7 +28,7 @@ use crate::dev::tools::js_slice;
 use crate::skills::session::{Slash, strip_slash};
 use crate::uploads::service::expand_history;
 use observatory_chats::{Chat, JsonValue, UploadStore, base64};
-use observatory_ollama::{ChatRequestInput, HistoryMessage, build_chat_request};
+use observatory_ollama::{ChatRequestInput, HistoryMessage, build_chat_request, compatible_wire};
 use serde_json::{Map, Value, json};
 
 pub const NO_RECORD: &str = "This reply was written before Observatory kept a record of what was sent, so its request can't be rebuilt.";
@@ -271,14 +271,21 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             body["think"] = json!(level);
         }
         // H5: the workspace context message, unless a read grant was revoked before this request.
-        if round["workspaceContextRemoved"] != true
-            && let Some(message) = record
+        // S16: the passages from the knowledge collections come before it.
+        insert_contexts(
+            &mut body,
+            extra_count,
+            record.pointer("/knowledge/message").and_then(Value::as_str),
+            record
                 .pointer("/workspaceContext/message")
                 .and_then(Value::as_str)
-        {
-            insert_workspace_context(&mut body, extra_count, message);
-        }
+                .filter(|_| round["workspaceContextRemoved"] != true),
+        );
         images_hidden += hide_images(&mut body, &shifted);
+        // Stage 7: the same last step the request itself took.
+        if text(&record, "api") == Some(super::request_record::OPENAI_API) {
+            body = compatible_wire(&body);
+        }
         let json = serde_json::to_string_pretty(&body).unwrap_or_default();
         out.push(json!({ "round": i + 1, "chars": js_len(&json), "json": json }));
     }
@@ -313,13 +320,21 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     }))
 }
 
-/// H5: put the workspace context message right after the conversation (so after the newest
-/// user message) and before this reply's `extra` tool messages. Everything before it, the
-/// system message included, is the same from one user turn to the next.
-pub(crate) fn insert_workspace_context(body: &mut Value, extra: usize, message: &str) {
+/// H5 and S16: put the knowledge passages, then the workspace context, right after the
+/// conversation (so after the newest user message) and before this reply's `extra` tool
+/// messages. Everything before them, the system message included, is the same from one user turn
+/// to the next.
+pub(crate) fn insert_contexts(
+    body: &mut Value,
+    extra: usize,
+    knowledge: Option<&str>,
+    workspace: Option<&str>,
+) {
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        let at = messages.len().saturating_sub(extra);
-        messages.insert(at, json!({ "role": "user", "content": message }));
+        for message in [knowledge, workspace].into_iter().flatten() {
+            let at = messages.len().saturating_sub(extra);
+            messages.insert(at, json!({ "role": "user", "content": message }));
+        }
     }
 }
 

@@ -14,7 +14,7 @@ import { formatBytes, formatInt } from './prefs.js';
 import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder, cellText, isIncomplete, unansweredText, evalUnmeasured, speedCell } from './datafmt.js';
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
-import { errorText } from '../chat/chatfmt.js';
+import { errorText, modelDisplayName } from '../chat/chatfmt.js';
 import { toast } from '../chat/dialog.js';
 import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
@@ -51,6 +51,7 @@ export function startUsageTab(panel, api, settings) {
   const rows = {
     chats: folderRow('Chats'),
     uploads: folderRow('Attached files'),
+    knowledge: folderRow('Knowledge collections'),
     settings: folderRow('Settings'),
     checkpoints: folderRow('Undo records'),
     vectors: folderRow('Search vectors'),
@@ -142,7 +143,7 @@ export function startUsageTab(panel, api, settings) {
   tk.append(tkBody);
 
   const side = card(panel, 'Side chat',
-    'Side replies are never saved, so they are counted here in memory, using Ollama’s own counts, and reset when Observatory closes.');
+    'Side replies are never saved, so they are counted here in memory, using the counts the model’s server gave, and reset when Observatory closes.');
   const sideDesc = side.querySelector('.set-desc');
   const SIDE_DESC = sideDesc.textContent;
   const sideBody = el('div', 'usage-models');
@@ -177,8 +178,8 @@ export function startUsageTab(panel, api, settings) {
     return wrap;
   }
 
-  // A total that leaves out requests Ollama sent no count for says so (never shown as complete).
-  const modelCells = (m, label = m.model) => [
+  // A total that leaves out requests that came back without a count says so (never shown as complete).
+  const modelCells = (m, label = modelDisplayName(m.model)) => [
     label,
     formatInt(m.replies),
     cellText(formatInt(m.prompt_tokens), m.input_unmeasured),
@@ -202,6 +203,8 @@ export function startUsageTab(panel, api, settings) {
     const opens = (folder) => (folder.exists ? folder.path : null);
     line(rows.chats, folderText(f.chats), f.chats.path, 'one file per chat', opens(f.chats));
     line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages', opens(f.uploads));
+    if (f.knowledge) line(rows.knowledge, folderText(f.knowledge), f.knowledge.path, 'text and search data of your collections; in backups', opens(f.knowledge));
+    setHidden(rows.knowledge.r.row, !f.knowledge);
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
       u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
     // M3: older builds' answers have no such folders.
@@ -222,7 +225,7 @@ export function startUsageTab(panel, api, settings) {
     // A reply Ollama never answered is not a gap in the totals: a plain note, not a warning.
     const gap = r.complete === false
       ? (r.problem ?? 'Some chat files could not be read, so these totals are incomplete.')
-      : isIncomplete(r.totals) ? 'Some requests came back without Ollama’s counts (often a stopped reply). Those are marked “not measured”, so the totals are incomplete, not zero.' : '';
+      : isIncomplete(r.totals) ? 'Some requests came back without token counts (often a stopped reply). Those are marked “not measured”, so the totals are incomplete, not zero.' : '';
     showNote(tkNote, gap || unansweredText(r.totals), gap ? 'warn' : 'info');
     if (!r.models.length) {
       tkBody.replaceChildren(el('p', 'set-help', r.complete === false
@@ -234,7 +237,7 @@ export function startUsageTab(panel, api, settings) {
       detail.append(el('summary', '', 'More about each model'));
       for (const m of r.models) {
         const box = el('div', 'usage-kv');
-        box.append(el('h4', 'usage-kv-title', m.model));
+        box.append(el('h4', 'usage-kv-title', modelDisplayName(m.model)));
         for (const [k, v] of modelRows(m)) {
           const item = el('div', 'usage-kv-row');
           item.append(el('span', 'usage-kv-key', k), el('span', 'usage-kv-value num', v));
@@ -254,7 +257,7 @@ export function startUsageTab(panel, api, settings) {
       sideBody.replaceChildren(el('p', 'set-help', `No side replies ${s ? sinceText(s.since) : 'yet'}.`));
     } else {
       const cells = s.models.map((m) => [
-        m.model,
+        modelDisplayName(m.model),
         formatInt(m.replies),
         formatInt(m.prompt_tokens),
         formatInt(m.output_tokens),

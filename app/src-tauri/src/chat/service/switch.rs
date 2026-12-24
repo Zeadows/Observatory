@@ -31,7 +31,12 @@ const MARK: &str = "historyChoice";
 
 /// Refused before anything is saved when the other computer's connection has no lasting id:
 /// with none, no choice or recipient can be kept for it.
-const NO_RECORD: &str = "I could not record this connection, so nothing was saved or sent. Turn Ollama on another computer off and on again in Settings › Model.";
+fn no_record(destination: &Destination) -> String {
+    format!(
+        "I could not record this connection, so nothing was saved or sent. Turn {} off and on again in Settings › Model.",
+        destination.setting()
+    )
+}
 
 /// M7: the plan an approval names is not the chat's last reply.
 pub const PLAN_GONE: &str = "This plan is no longer the latest reply. Ask for the plan again.";
@@ -48,7 +53,7 @@ const MAX_FILES_SENT_TO: usize = 8;
 /// saved for it (a question's recipient, a history choice).
 pub fn usable(destination: &Destination) -> Result<(), String> {
     if destination.remote && destination.address_id.is_none() {
-        return Err(NO_RECORD.to_owned());
+        return Err(no_record(destination));
     }
     Ok(())
 }
@@ -244,6 +249,10 @@ const SUMMARIES_CHOSEN: &str = "summaries";
 /// It goes to `destination` only under a choice made after it was saved. Returns the last
 /// message a summary that no choice covers stands in for. A summary that "Start fresh" leaves
 /// out anyway is not counted.
+///
+/// `active` is about the whole conversation shown, and `messages` may be only its start (Edit and
+/// Try again, S15). A summary reaching past `messages` is not sent with them: the branch about
+/// to start doesn't show all it covers. So it is ignored, never cut to fit.
 fn unchosen_summary(
     active: &[Active],
     saved: Option<&(Choice, String, Vec<String>)>,
@@ -258,6 +267,7 @@ fn unchosen_summary(
     };
     active
         .iter()
+        .filter(|a| a.last < messages.len())
         .filter(|a| a.first >= withheld)
         .filter(|a| saved.is_none_or(|(_, _, ids)| !ids.contains(&a.summary.id)))
         .map(|a| a.last)

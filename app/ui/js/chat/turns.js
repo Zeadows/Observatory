@@ -1,6 +1,6 @@
 // The Chat page's replies (pages/chat.js is the coordinator): running a turn (send, edit one of
-// your messages, regenerate), its stream events, stop, switching between versions of a message
-// (S6a), and watching a reply this page did not start (one that was running before a reload).
+// your messages, try again), its stream events, stop, switching between versions of a message
+// (S6a) or to any branch (S15), and watching a reply this page did not start (one that was running before a reload).
 //
 // Live-view rule: stream events only update the turn's state; the reply is drawn at most once
 // per animation frame, and not at all while the page or the window is hidden or another chat
@@ -118,6 +118,13 @@ export function startTurns(ctx) {
     ctl.frame = requestAnimationFrame(() => drawTurn(ctl));
   }
 
+  /** S15: a new or another branch ended an approval or a mode: say so and show what applies now. */
+  function permissionsChanged(note) {
+    if (typeof note !== 'string' || !note) return;
+    toast(note, { timeout: 9000 });
+    ctx.devBar?.refresh();
+  }
+
   function onStart(ctl) {
     const { view, turn } = ctl;
     if (!view.chat.id && turn.chatId) {
@@ -171,7 +178,10 @@ export function startTurns(ctx) {
     // S6b: milestones (started, retrying, failed, finished) for screen readers, never the words.
     const said = turnAnnouncement(ctl.turn, changed, { title: ctl.view.chat.title, shown: ctl.view === state.current && state.active });
     if (said) announce(said.text, said);
-    if (changed.has('start')) onStart(ctl);
+    if (changed.has('start')) {
+      onStart(ctl);
+      permissionsChanged(ev.permissionsNote);
+    }
     if (changed.has('compaction') && Array.isArray(ev.summaries)) ctl.view.setSummaries(ev.summaries);
     if (changed.has('saved')) {
       endTurn(ctl, { message: ctl.turn.saved ?? liveMessage(ctl.turn, { model: ctl.model }) });
@@ -201,8 +211,9 @@ export function startTurns(ctx) {
    * ask what to send there (review step 1), save the answer and try once more (only once).
    * `history.files` ('edit' or 'regenerate') lets a refusal over a question's files ask
    * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles, resendAddress, resendNames }`.
+   * `reload`: the call starts a branch, so after a refusal the file decides what is shown (S15).
    */
-  async function runTurn(view, { call, undo, pendingId = null, history = null }) {
+  async function runTurn(view, { call, undo, pendingId = null, history = null, reload = false }) {
     const ctl = {
       view, turn: newTurn(now()), model: state.selectedModel, pendingId,
       live: null, frame: 0, dirty: false, stopping: false, stopRequested: false, ended: false, saveTimer: 0,
@@ -250,7 +261,9 @@ export function startTurns(ctx) {
           }
         }
         const kept = chosen && !ctl.turn.chatId ? await undoHistory(api, history, chosen) : '';
+        const started = Boolean(ctl.turn.chatId);
         refused(view, ctl, shown, undo, kept);
+        if (reload && !started) await reloadFromFile(view);
         return;
       }
     }
@@ -280,6 +293,34 @@ export function startTurns(ctx) {
     ctx.markList();
     toast(text, ask ? { timeout: 7000 } : { kind: 'error', timeout: 7000 });
     if (!ask && /model|ollama/i.test(text)) ctx.loadModels();
+  }
+
+  /**
+   * S15: Edit and Try again save the new branch before the reply starts, so a late refusal can
+   * leave the file on the new branch. The page then shows what the file has; the old
+   * conversation is one step away in the switcher. The same messages: nothing to do.
+   */
+  async function reloadFromFile(view) {
+    if (turnClaimed(view) || view.busy) return;
+    const idsOf = (messages) => messages.map((m) => m.id).join(' ');
+    view.setBusy(true); // nothing starts from a conversation that may be out of date
+    if (view === state.current) ctx.renderComposer();
+    let stored = null;
+    try {
+      stored = await api.get(view.chat.id);
+    } catch (err) {
+      toast(`Could not read this chat again: ${errorText(err)} Open it again before you go on.`, { kind: 'error', timeout: 9000 });
+    }
+    view.setBusy(false);
+    const messages = stored?.chat?.messages;
+    if (Array.isArray(messages) && !stored.busy && idsOf(messages) !== idsOf(view.chat.messages)) {
+      loadStored(view, stored);
+      branchChanged(view, stored);
+      if (view === state.current) ctx.devBar?.refresh(); // the branch may have ended an approval
+      ctx.refreshList();
+    } else if (view === state.current) {
+      ctx.renderComposer();
+    }
   }
 
   function send() {
@@ -385,10 +426,13 @@ export function startTurns(ctx) {
     const chatId = view.chat.id;
     // A new chat started from a summary says which chat it continues, for its title.
     const continued = !chatId && view.chat.continuedFrom ? { continuedFrom: view.chat.continuedFrom } : {};
+    // S16: a new chat's collections go with its first message; afterwards the chat has them.
+    const ids = chatId ? [] : ctx.knowledge?.ids() ?? [];
+    const knowledge = ids.length ? { knowledge: ids } : {};
     runTurn(view, {
       pendingId,
       history: { chatId, model },
-      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), approvesPlan, ...continued }, onEv),
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), approvesPlan, ...continued, ...knowledge }, onEv),
       undo: () => {
         onRefused?.();
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
@@ -426,12 +470,17 @@ export function startTurns(ctx) {
     runTurn(view, {
       pendingId,
       history: { chatId, model, files: 'edit' },
+      reload: true,
       call: (onEv, resend) => api.edit({ chatId, messageId: msg.id, content: text, model, ...resend }, onEv),
       undo: () => view.restore(before),
     });
   }
 
-  function regenerate(view) {
+  /**
+   * Answers a question again. `msg` (S15): the reply to replace, anywhere in the conversation;
+   * without it, the last question. The core keeps the old reply and what follows as a version.
+   */
+  function regenerate(view, msg = null) {
     if (view.readOnly) return;
     if (turnClaimed(view) || view.busy || !view.chat.id) return;
     const blocker = selectedModelBlocker(state.models, state.selectedModel);
@@ -440,13 +489,17 @@ export function startTurns(ctx) {
       return;
     }
     const before = view.chat.messages.slice();
-    const last = before.length - 1;
-    if (before[last]?.role === 'assistant') view.truncate(last);
+    const at = msg ? before.indexOf(msg) : before.length - 1;
+    if (at < 0) return;
+    const reply = before[at]?.role === 'assistant' ? before[at] : null;
+    if (reply) view.truncate(at);
+    const messageId = msg && at < before.length - 1 ? reply?.id ?? null : null;
     const chatId = view.chat.id;
     const model = state.selectedModel;
     runTurn(view, {
       history: { chatId, model, files: 'regenerate' },
-      call: (onEv, resend) => api.regenerate({ chatId, model, ...resend }, onEv),
+      reload: true,
+      call: (onEv, resend) => api.regenerate({ chatId, model, messageId, ...resend }, onEv),
       undo: () => view.restore(before),
     });
   }
@@ -487,21 +540,19 @@ export function startTurns(ctx) {
    * was on screen, and the focus stays on the same arrow for keyboard users.
    */
   let switching = false;
-  async function switchVersion(view, shownId, otherId, dir = 0) {
-    if (view.readOnly || switching || !otherId || !view.chat.id || turnClaimed(view) || view.busy) return;
-    const i = view.chat.messages.findIndex((m) => m.id === shownId);
-    if (i < 0) return;
-    const hadFocus = view.el.contains(document.activeElement);
-    const at = ctx.rowOffset(view, shownId);
+  const cannotSwitch = (view) => view.readOnly || switching || !view.chat.id || turnClaimed(view) || view.busy;
+
+  /** Runs `call` (a command that shows another branch) and loads what it answers. Null: refused. */
+  async function changeBranch(view, call) {
     switching = true;
     view.setBusy(true);
     let reply = null;
     try {
-      reply = await api.switchVersion(view.chat.id, otherId);
+      reply = await call(view.chat.id);
     } catch (err) {
       view.setBusy(false);
       toast(errorText(err), { kind: 'error' });
-      return;
+      return null;
     } finally {
       switching = false;
     }
@@ -509,22 +560,66 @@ export function startTurns(ctx) {
       view.setBusy(false);
       toast('That chat no longer exists.', { kind: 'error' });
       ctx.refreshList();
-      return;
+      return null;
     }
     view.busy = false;
-    view.load(Array.isArray(reply.chat.messages) ? reply.chat.messages : [], reply.versions);
+    reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
+    loadStored(view, reply);
+    return reply;
+  }
+
+  /** Shows the conversation of a `chat_get`-shaped answer in `view`. */
+  function loadStored(view, reply) {
+    view.load(reply.chat.messages, reply.versions);
     if (reply.chat.summaries) view.chat.summaries = reply.chat.summaries;
     else delete view.chat.summaries;
     view.refresh();
-    const shown = reply.chat.messages?.[i]?.id ?? null;
+    if (view === state.current) ctx.renderStage();
+  }
+
+  /** The rest of the page follows the branch shown now. */
+  function branchChanged(view, reply) {
     if (view === state.current) {
-      ctx.renderStage();
-      ctx.keepRowAt(view, shown, at);
       ctx.renderComposer();
       ctx.renderMeter();
       ctx.refreshEstimate?.();
       ctx.updateJump();
       ctx.find?.refresh({ quiet: true });
+      ctx.branches?.sync();
+    }
+    permissionsChanged(reply.permissionsNote);
+  }
+
+  /** S15: shows the branch the message `id` is in (the branch tree), and goes to that message. */
+  async function showBranch(view, id) {
+    if (view.readOnly) {
+      toast(view.readOnly);
+      return;
+    }
+    if (cannotSwitch(view)) {
+      toast('Wait for the reply to finish, then choose a branch.');
+      return;
+    }
+    const reply = await changeBranch(view, (chatId) => api.showBranch(chatId, id));
+    if (!reply) return;
+    if (view === state.current) ctx.scrollToMessage(view, id);
+    branchChanged(view, reply);
+    announce('Showing another branch.', { key: 'chat-version' });
+    ctx.refreshList();
+  }
+
+  async function switchVersion(view, shownId, otherId, dir = 0) {
+    if (!otherId || cannotSwitch(view)) return;
+    const i = view.chat.messages.findIndex((m) => m.id === shownId);
+    if (i < 0) return;
+    const hadFocus = view.el.contains(document.activeElement);
+    const at = ctx.rowOffset(view, shownId);
+    const reply = await changeBranch(view, (chatId) => api.switchVersion(chatId, otherId));
+    if (!reply) return;
+    const shown = reply.chat.messages[i]?.id ?? null;
+    if (view === state.current) ctx.keepRowAt(view, shown, at);
+    branchChanged(view, reply);
+    if (view === state.current) {
       // S6a + S6b: say which version is shown now (polite; a quick run of switches keeps only
       // the newest, through the shared key).
       const v = shown ? versionOf(reply.versions, shown) : null;
@@ -546,6 +641,6 @@ export function startTurns(ctx) {
 
   return {
     busyIds, drawTurn, schedule, endTurn, send, editMessage, regenerate, stop, replyRunning,
-    watchBusy, stopWatching, switchVersion, approvePlan, approvingPlan,
+    watchBusy, stopWatching, switchVersion, showBranch, approvePlan, approvingPlan,
   };
 }

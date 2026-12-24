@@ -272,6 +272,7 @@ impl ChatService {
             replaced_id,
             mut skills,
             limits,
+            permissions_note,
         } = plan;
         // Settings › Data won't delete Undo records of the folders this reply can change.
         guard.set_folders(&self.writable_folders(&setup));
@@ -300,6 +301,7 @@ impl ChatService {
             model: setup.wire_model().to_owned(),
             destination: Some(setup.destination().origin.clone()),
             destination_address: setup.destination().address_id.clone(),
+            server: setup.destination().is_server(),
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
@@ -339,7 +341,9 @@ impl ChatService {
             request: Value::Null,
             summaries: spans,
             estimated_tokens: None,
+            knowledge_message: None,
             context_message: None,
+            context_sources: Vec::new(),
             context_note: None,
             compaction_note: None,
             failed_compaction: None,
@@ -362,7 +366,7 @@ impl ChatService {
         run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
         run.record.estimate = Some(estimate);
 
-        let start = json!({
+        let mut start = json!({
             "type": "start",
             "chat": summary_of(&chat),
             "userMessage": user_message.as_ref().map(message_json),
@@ -371,6 +375,10 @@ impl ChatService {
             // S6a: the versions of the messages shown (an edit or a regenerate adds one).
             "versions": versions_json(&chat),
         });
+        // S15: only when a new branch ended an approval or a mode.
+        if let Some(note) = permissions_note {
+            start["permissionsNote"] = Value::from(note);
+        }
         sink(start.clone());
         for record in &run.skills.records {
             // /name, before the answer.
@@ -396,7 +404,7 @@ impl ChatService {
             return;
         }
         let budget =
-            workspace_context::budget(setup.agent.level, setup.context_limit, run.base_chars);
+            workspace_context::budget(setup.agent.level, setup.context_limit, run.prompt_chars());
         let query = run
             .history
             .iter()
@@ -434,6 +442,7 @@ impl ChatService {
             prompt.record["sentChars"] = json!(js_len(&message));
             prompt.record["message"] = json!(message);
             run.context_message = Some(message);
+            run.context_sources = prompt.sources;
         }
         run.record.workspace_context = Some(prompt.record);
         run.context_note = prompt.chat_note;
@@ -481,12 +490,16 @@ impl ChatService {
     /// the remote connection and scope before each attempt can send that body.
     fn remote_request_allowed(&self, run: &TurnRun) -> bool {
         let setup = &run.setup;
-        if !setup.destination().remote {
+        if !setup.destination().remote && !setup.destination().is_server() {
             return true;
         }
         let Ok(settings) = self.settings.get() else {
             return false;
         };
+        if !setup.destination().remote {
+            // A server on this PC has this PC's own rules, but turning it off ends its replies.
+            return setup.destination().still_current(&self.settings, &settings);
+        }
         if setup
             .destination()
             .workspace_access(&self.settings, &settings)
@@ -587,6 +600,7 @@ impl ChatService {
             run.record.system_note = skills.trimmed().map(str::to_owned);
             run.skills = skills;
         }
+        self.refresh_knowledge(run, chat, cancel);
         if !run.workspace_folders.is_empty()
             && run.context_message.is_none()
             && run
@@ -666,7 +680,7 @@ impl ChatService {
     ) {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
-        let client = run.setup.destination().client().clone();
+        let provider = run.setup.destination().provider();
         let mut energy = ReplyEnergy::new(gpu);
         let cancel = guard.cancel.clone();
         let mut content = String::new();
@@ -816,6 +830,7 @@ impl ChatService {
                 }
             }
             if round_no == 0 {
+                self.add_knowledge(&mut run, &chat, &cancel);
                 self.add_workspace_context(&mut run, &cancel);
                 if cancel.is_cancelled() {
                     stopped = true;
@@ -823,11 +838,14 @@ impl ChatService {
                     break;
                 }
             }
-            if round_no == 0
-                && let Some(message) = &run.context_message
-            {
-                // The first request was built before the context existed (no tool messages yet).
-                request_body::insert_workspace_context(&mut current, 0, message);
+            if round_no == 0 {
+                // The first request was built before these existed (no tool messages yet).
+                request_body::insert_contexts(
+                    &mut current,
+                    0,
+                    run.knowledge_message.as_deref(),
+                    run.context_message.as_deref(),
+                );
             }
             context_removed |= self.remove_revoked_context(&mut run, &mut current);
             if round_no == 0 {
@@ -972,6 +990,7 @@ impl ChatService {
                     context::measure(&current, attachment_chars, 0).token_breakdown(
                         &current,
                         run.context_message.as_deref().map_or(0, js_len),
+                        run.knowledge_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -992,23 +1011,32 @@ impl ChatService {
             let mut calls: Vec<(String, Value)> = Vec::new();
             let mut workspace_attempts = Vec::new();
             energy.begin();
-            let outcome = client.stream_chat_attempts(
+            let serving = run
+                .setup
+                .destination()
+                .is_server_here()
+                .then(|| self.game.serving());
+            let outcome = provider.chat_stream_attempts(
                 &cancel,
                 &self.config,
-                || {
+                &mut || {
                     context_removed |= self.remove_revoked_context(&mut run, &mut current);
                     self.remove_revoked_tools(&run, &mut current);
-                    let body = serde_json::to_vec(&current).expect("JSON values always serialise");
+                    let body = provider.wire_bytes(&current);
                     if !self.remote_request_allowed(&run) {
                         return Err(observatory_ollama::OllamaError::new(
                             observatory_ollama::ErrorKind::RequestRefused,
-                            "The Ollama connection or workspace access changed. Send again to use the current settings.",
+                            if run.setup.destination().is_server() {
+                                "The connection to your server or its workspace access changed. Send again to use the current settings."
+                            } else {
+                                "The Ollama connection or workspace access changed. Send again to use the current settings."
+                            },
                         ));
                     }
                     workspace_attempts.push(run.context_message.is_some());
                     Ok(body)
                 },
-                |event| match event {
+                &mut |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
@@ -1033,6 +1061,7 @@ impl ChatService {
                     }
                 },
             );
+            drop(serving);
             round.tools_offered = offered_names(&current);
             if round_no > 0 && initial_tools.as_ref() != current.get("tools") {
                 round.stable_prefix = run.setup.developer.then_some(false);
@@ -1040,6 +1069,9 @@ impl ChatService {
             let round_text = js_slice(&content[round_text_from..], TOOL_ROUND_TEXT_MAX);
             // Everything this round does happens after its text.
             marks.push((lookups.len(), run.skills.records.len(), js_len(&content)));
+            if with_tools || round_no > 0 {
+                round.ended_at = Some((js_len(&content), js_len(&thinking)));
+            }
             if run.record.workspace_context.is_some() {
                 round.workspace_context_attempts = outcome
                     .sent_attempts
@@ -1062,6 +1094,7 @@ impl ChatService {
                     context::measure(&current, attachment_chars, 0).token_breakdown(
                         &current,
                         0,
+                        run.knowledge_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
                         js_len(&run.setup.system_prompt),
                         per_token,
@@ -1133,6 +1166,7 @@ impl ChatService {
                     content.truncate(round_text_from);
                     thinking.truncate(round_thinking_from);
                     marks.pop();
+                    round.ended_at = Some((js_len(&content), js_len(&thinking)));
                     sink(json!({
                         "type": "round_rewind",
                         "textChars": js_len(&content),
@@ -1731,7 +1765,7 @@ impl ChatService {
                     continue;
                 }
                 if name == commands::NAME && offered.contains(name) {
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut outcome = self.command_call(
                         &run,
                         (args, original),
@@ -1779,7 +1813,7 @@ impl ChatService {
                 }
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
-                    let source = agent::source(name, args, &lookups);
+                    let source = agent::source(name, args, &lookups, &run.sent_texts());
                     let mut whole_path = None;
                     let outcome = self.change_call(
                         &run,
@@ -2369,6 +2403,7 @@ impl ChatService {
             };
             *record = json!({"budget": record["budget"], "note": note});
         }
+        Self::settle_knowledge(&mut run);
         let watt_hours = energy.finish();
         let rate = crate::settings::service::energy_cost(&run.setup.settings);
         run.record.energy = Some(json!({
@@ -2928,9 +2963,14 @@ pub(super) struct TurnRun {
     pub(super) summaries: Vec<SummarySpan>,
     /// S5: the pre-send estimate of the first request, in tokens.
     pub(super) estimated_tokens: Option<u64>,
+    /// S16: the message with the passages found in the chat's collections, right after the
+    /// newest user message (None when knowledge is off or nothing was found).
+    pub(super) knowledge_message: Option<String>,
     /// H5: the workspace context message sent after the newest user message (None when
     /// there is none, or after a read grant was revoked mid-reply).
     pub(super) context_message: Option<String>,
+    /// The excerpts in it: each file and its text.
+    context_sources: Vec<(String, String)>,
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
@@ -2942,8 +2982,31 @@ pub(super) struct TurnRun {
 }
 
 impl TurnRun {
+    /// The texts sent with the question that are not the user's own words, each with what it
+    /// is from: knowledge passages, then workspace excerpts.
+    fn sent_texts(&self) -> Vec<(String, String)> {
+        let text = |p: &Value, key: &str| p[key].as_str().unwrap_or_default().to_owned();
+        let mut out: Vec<(String, String)> = self
+            .record
+            .knowledge
+            .iter()
+            .flat_map(|k| k["passages"].as_array().into_iter().flatten())
+            .map(|p| {
+                let from = format!("{} › {}", text(p, "collection"), text(p, "file"));
+                (from, text(p, "text"))
+            })
+            .collect();
+        if self.context_message.is_some() {
+            out.extend(self.context_sources.iter().cloned());
+        }
+        out
+    }
+
     fn prompt_chars(&self) -> usize {
-        self.base_chars + self.context_message.as_deref().map_or(0, js_len)
+        [&self.knowledge_message, &self.context_message]
+            .into_iter()
+            .flatten()
+            .fold(self.base_chars, |sum, message| sum + js_len(message))
     }
 }
 
@@ -2952,13 +3015,14 @@ impl ChatService {
     /// counts and error kinds only).
     fn note_round(&self, run: &TurnRun, outcome: &TurnOutcome) {
         let model = &run.setup.details.name;
+        let server = run.setup.destination().server_name();
         for r in &outcome.retries {
             self.events.record(
                 EventKind::Retry,
                 format!(
                     "Attempt {} for {model} failed ({}); retried after {:.1} s",
                     r.attempt,
-                    retry_reason(&r.error),
+                    retry_reason(server, &r.error),
                     r.waited_ms as f64 / 1000.0
                 ),
             );
@@ -2982,7 +3046,7 @@ impl ChatService {
                 self.events.record(
                     EventKind::ContextOverflow,
                     format!(
-                        "Ollama refused a request to {model}: about {} tokens for a context of {}",
+                        "{server} refused a request to {model}: about {} tokens for a context of {}",
                         n(needed),
                         n(available)
                     ),
@@ -2991,7 +3055,10 @@ impl ChatService {
             Some(kind) => {
                 self.events.record(
                     EventKind::Error,
-                    format!("A reply from {model} failed ({})", error_kind_text(kind)),
+                    format!(
+                        "A reply from {model} failed ({})",
+                        error_kind_text(server, kind)
+                    ),
                 );
             }
             None => {}
@@ -3074,29 +3141,31 @@ fn js_number(n: f64) -> Value {
 const MODEL_LOAD_EVENT_MS: u64 = 1000;
 
 /// A retried error in a few words (the event log never quotes an error's own text).
-fn retry_reason(error: &str) -> &'static str {
+fn retry_reason(server: &str, error: &str) -> String {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("not running") {
-        "Ollama not answering"
+    if lower.contains("not running") || lower.contains("not answering") {
+        format!("{server} not answering")
     } else if lower.contains("too long") || lower.contains("in time") {
-        "no answer in time"
+        "no answer in time".to_owned()
     } else {
-        "Ollama busy"
+        format!("{server} busy")
     }
 }
 
 /// An error kind in a few words, for the event log.
-fn error_kind_text(kind: ErrorKind) -> String {
+fn error_kind_text(server: &str, kind: ErrorKind) -> String {
     match kind {
-        ErrorKind::NotRunning => "Ollama not running".to_owned(),
+        ErrorKind::NotRunning => format!("{server} not running"),
         ErrorKind::Timeout => "timed out".to_owned(),
-        ErrorKind::Http(status) => format!("Ollama answered HTTP {status}"),
+        ErrorKind::Http(status) => format!("{server} answered HTTP {status}"),
         ErrorKind::Protocol => "unreadable reply".to_owned(),
         ErrorKind::Cloud => "cloud model refused".to_owned(),
         ErrorKind::NotLoopback => "address refused".to_owned(),
         ErrorKind::RequestRefused => "request refused".to_owned(),
         ErrorKind::Cancelled => "cancelled".to_owned(),
         ErrorKind::ContextOverflow { .. } => "context overflow".to_owned(),
+        ErrorKind::NeedsKey => "the server needs a key".to_owned(),
+        ErrorKind::NotSupported => "not supported by the server".to_owned(),
         ErrorKind::Io => "connection problem".to_owned(),
     }
 }

@@ -5,8 +5,10 @@
 use super::ChatService;
 use crate::permissions::confirm::Confirmation;
 use crate::permissions::model::Capability;
-use crate::remote_ollama;
-use crate::test_support::{FakeOllama, TempDir, json_reply, show_reply_with, stream_lines};
+use crate::remote_ollama::{self, Kind};
+use crate::test_support::{
+    FakeOllama, TempDir, both_kinds, connect_elsewhere, json_reply, show_reply_with, stream_lines,
+};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore};
 use observatory_ollama::{OllamaClient, RetryPolicy, StreamConfig};
 use serde_json::{Value, json};
@@ -89,7 +91,7 @@ fn service(local: &FakeOllama, data: &TempDir) -> Arc<ChatService> {
 }
 
 /// Coding with A and B, the other computer allowed to read both. Returns its model id.
-fn remote_coding(svc: &ChatService, f: &Folders, remote: &FakeOllama) -> String {
+fn remote_coding(kind: Kind, svc: &ChatService, f: &Folders, remote: &FakeOllama) -> String {
     let store = svc.settings_store();
     store
         .update(|s| {
@@ -101,19 +103,12 @@ fn remote_coding(svc: &ChatService, f: &Folders, remote: &FakeOllama) -> String 
             );
         })
         .unwrap();
-    let origin = format!("http://{}", remote.addr);
-    let settings = remote_ollama::save(&store, &json!({"address": origin}), |_| {
+    let (origin, model) = connect_elsewhere(kind, &store, remote);
+    remote_ollama::save_workspace_for(kind, &store, &origin, Capability::Read, true, |_| {
         Confirmation::Confirmed
     })
     .unwrap();
-    remote_ollama::save_workspace(&store, &origin, Capability::Read, true, |_| {
-        Confirmation::Confirmed
-    })
-    .unwrap();
-    let config = remote_ollama::Config::read(&settings).unwrap();
-    remote_ollama::remote_catalog(&store, &config).unwrap()[0]
-        .id
-        .clone()
+    model
 }
 
 fn start(svc: &Arc<ChatService>, model: &str) -> (Receiver<Value>, String) {
@@ -161,12 +156,16 @@ fn run(
 
 #[test]
 fn a_folder_removed_and_added_back_mid_reply_ends_the_remote_reply() {
+    both_kinds(a_folder_removed_and_added_back_mid_reply_ends_the_remote_reply_for);
+}
+
+fn a_folder_removed_and_added_back_mid_reply_ends_the_remote_reply_for(kind: Kind) {
     let local = FakeOllama::start(|_, s| json_reply(s, 404, &json!({"error": "unused"})));
     let f = folders();
     let remote = remote_model(&f);
     let data = TempDir::new();
     let svc = service(&local, &data);
-    let model = remote_coding(&svc, &f, &remote);
+    let model = remote_coding(kind, &svc, &f, &remote);
 
     // Control: nothing changes, so both results go back and the reply finishes.
     let (rx, chat) = start(&svc, &model);

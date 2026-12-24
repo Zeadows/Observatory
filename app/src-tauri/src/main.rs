@@ -45,6 +45,7 @@ mod diag;
 mod events;
 mod external;
 mod game_mode;
+mod knowledge;
 mod lifecycle;
 mod local_ai;
 mod models;
@@ -56,6 +57,7 @@ mod preview;
 #[cfg(test)]
 mod release_tests;
 mod remote_ollama;
+mod retrieval;
 #[cfg(test)]
 mod security_tests;
 mod settings;
@@ -195,8 +197,28 @@ fn main() {
             chat::bridge::chat_regenerate,
             chat::bridge::chat_stop,
             chat::bridge::chat_version_switch,
+            chat::bridge::chat_branches,
+            chat::bridge::chat_branch_show,
+            chat::bridge::chat_branch_files,
+            chat::bridge::chat_replay,
             chat::bridge::chat_history_choice,
             chat::bridge::chat_pin,
+            chat::bridge::chat_knowledge_set,
+            chat::bridge::chat_knowledge_used,
+            knowledge::bridge::knowledge_list,
+            knowledge::bridge::knowledge_get,
+            knowledge::bridge::knowledge_embedding,
+            knowledge::bridge::knowledge_create,
+            knowledge::bridge::knowledge_rename,
+            knowledge::bridge::knowledge_delete,
+            knowledge::bridge::knowledge_delete_all,
+            knowledge::bridge::knowledge_add,
+            knowledge::bridge::knowledge_remove_source,
+            knowledge::bridge::knowledge_index,
+            knowledge::bridge::knowledge_check,
+            knowledge::bridge::knowledge_cancel,
+            knowledge::bridge::knowledge_pdf_bytes,
+            knowledge::bridge::knowledge_pdf_text,
             chat::bridge::chat_export,
             chat::bridge::chats_delete_all,
             chat::bridge::chat_request_body,
@@ -212,6 +234,7 @@ fn main() {
             settings::bridge::settings_get,
             settings::bridge::settings_save,
             settings::bridge::remote_ollama_save,
+            settings::bridge::compatible_server_save,
             settings::bridge::settings_save_model,
             settings::bridge::models_details,
             settings::bridge::models_loaded,

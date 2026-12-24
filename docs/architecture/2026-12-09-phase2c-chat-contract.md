@@ -1171,6 +1171,55 @@ without versions). Send, edit, regenerate and a reply's save report it like any 
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
   80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
 
+## Stage S15: branching and replay (added 2026-12-24)
+
+Builds on S6a's versions. The design, and what every feature does with branches, is in
+[the design note](2026-12-24-branching-and-replay.md). No new crates. The chat file format and
+its version number are unchanged.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_branches` | `{ chatId, full?: bool }` | `{ rows: [{ id, parent, depth, index, count, shown, role, text, at, messages, changes }] }`, parents before children. `id` is the row's first message, `parent` an index into `rows` or null, `changes` the file changes not undone. With `full`, `content` holds the row's messages | invalid id, chat not found |
+| `chat_branch_show` | `{ chatId, messageId }` (any message of the chat) | what `chat_get` returns, and `permissionsNote` | as `chat_version_switch` |
+| `chat_branch_files` | `{ chatId }` | `{ replies: [{ messageId, question, at, files: [{ path, to, kind }], canUndo, reason }], more, commands, commandReplies }`: what replies that are not shown left on disk, newest first (50 at most, `more` counts the rest); `commandReplies` are the ids of the replies that ran the `commands`. Changes nothing | invalid id, chat not found |
+| `chat_replay` | `{ chatId, messageId }` | `{ message, undo: { state: "none" \| "ok" \| "gone" \| "damaged", steps, error? } }`. Reads only | invalid ids, chat not found, the reply is no longer in the chat |
+
+Changed commands:
+
+- `chat_regenerate` takes `messageId?: string`: the reply to try again. It and everything after it
+  are kept as a version. Without it, the last question is answered again, as before.
+- `chat_version_switch` and the `start` event of `chat_edit` and `chat_regenerate` may carry
+  `permissionsNote`: what ended with the branch that was shown. "Allow for this chat" and Bypass
+  always end. Showing a branch goes by its last reply: a stricter mode it ran in is saved again
+  (Manual when it names none), and one without workspace tools makes the chat Chat Only. Neither
+  the mode nor the profile is ever made wider.
+- `chat_undo` accepts a reply that is not shown (refused while a reply is being written in the
+  chat). A step is refused when a later change of a reply on another branch line, still on disk,
+  touches the same path or a folder around or inside it.
+- `chats_list` with a query also finds hidden versions; such a snippet starts with "In another
+  version: ".
+- `request.rounds[]` gains `textTo` and `thinkingTo`: how long the reply's text and thinking were
+  (UTF-16 units) when that request ended. Written when the request offered tools or was not the
+  first. Replies without them replay with their thinking shown once, at the start.
+
+### UI rules (added)
+
+- `chat/branchpanel.js` (`branchfmt.js`, `replayfmt.js`): one panel, in Side Chat's place, for the
+  branch tree (`role="tree"`, arrow keys, Home, End, Enter) and Replay (a range input whose
+  `aria-valuetext` names the step, Back and Next, the same keys). It calls only
+  `chat_branches`, `chat_branch_files` and `chat_replay`, plus the page's own switch and Undo.
+- The Branches button and the switcher are hidden while a chat has one version.
+- `#chat-files-notice` names files another version left on disk, with that reply's Undo or the
+  reason it is refused. Closing it lasts until there is something new to say. With commands only,
+  it comes once for each reply in `commandReplies` (`localStorage`
+  `observatory.branches.commandsSeen`, the newest 500 ids).
+- After a refusal of `chat_edit` or `chat_regenerate` the page reads `chat_get` and shows what the
+  file has if its messages differ.
+- `wireReplyControls` (`chat/render.js`) makes the links and code buttons of drawn replies work, in the
+  conversation, Side Chat and Replay.
+- "Try again" (was "Regenerate") is on every reply that answers a question.
+- The Markdown export dialog offers "Include other versions" when there are some.
+
 ## Stage S8a: setup and the Local AI control (added 2026-12-09)
 
 Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,
@@ -1526,7 +1575,8 @@ can't take a built-in's name.
   `sidebarSide` (`left`, `right`), `sidebarStart` (`remember`, `open`, `folded`), `statusChip`
   (`right`, `left`), `stripPlace` (`top`, `bottom`), `motion` (`system`, `reduced`).
   Switches (added, default `true`): `chipAttach`, `chipThinking`, `chipContext`, `chipModel`,
-  `chipSideChat`. The permission chip can't be hidden.
+  `chipSideChat`, and `chipKnowledge` (S16; it still shows in a chat where Knowledge is on). The
+  permission chip can't be hidden.
 - `appearance` (added): `{ tokens, themeName, customCss, customCssOn, themes, profiles }`,
   cleaned on every read (a bad part falls back to its default) and merged on save.
   - `tokens`: only the names in `appearance.rs` `TOKENS` (= `js/appearance.js` `TOKEN_SPECS`,
@@ -2025,6 +2075,37 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `chat_history_choice` (new) | `{ chatId, model, choice: "include" \| "fresh", through }` → `{ choice, origin }`. Saved on the chat under `historyChoices[origin]`. `fresh` leaves out every message up to `through` (and any summary reaching into them) for that computer. A later message from another machine asks again. Errors: invalid ids, a local model, a read-only chat, or `through` not a message from another machine in this chat. |
 | `chat_history_choice` `saved` / `forget` (2026-12-17) | `{ chatId, model, choice: "saved" }` → `{ saved: null \| { choice, through, throughAt, at, origin, address } }`: the choice saved for the connection in use now (null for a model on this PC, a read-only chat, nothing saved, or a choice for an earlier connection). `{ chatId, model, choice: "forget", address }` → `{ choice: "forget", origin, forgotten }`: deletes that chat's entry for the origin (with its undo backup) when it names that connection; other chats and origins are untouched, and the next request there asks again (a reply already running finishes under the choice it started with). `through` is not needed for either. Errors: invalid ids, the connection off or changed (`forget` with another `address`), a local model (`forget`), a read-only chat (`forget`), chat not found. |
 
+## Stage 7: a server that speaks the OpenAI chat API (added 2026-12-24)
+
+Design and sources: `2026-12-24-compatible-server-connection.md`. Off until an address is added.
+Model ids: `@server:<32 hex>:<name>` on this PC, `@remote-server:<32 hex>:<name>` on another
+computer. A server on this PC (loopback) follows this PC's rules. One on another computer follows
+every rule of Ollama on another computer above, with its own approval file.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `compatible_server_save` (main window only) | `{ config }`: `null` (off), `{ address, contextLength? }`, or `{ address, workspaceCapability: "read" \| "write" \| "execute", allow }` | the settings, as `settings_get` | an invalid address; a public internet address or known cloud host; a name that points to one; a context length outside 512 to 1,048,576; a declined or unavailable confirmation; workspace access for a server on this PC |
+
+`contextLength` left out or null is the default (4,096), which is not written down. Link-local and
+100.64/10 addresses and host names ask natively; other home-network addresses don't. The address
+is saved without a trailing `/v1`, and `localhost` as `127.0.0.1`. `settings_save` refuses the key.
+
+| Existing command or record | Additions |
+|---|---|
+| `settings_get` | `compatibleServer`: null, or `{ address, private, thisPc, contextLength, defaultContextLength, approved, workspace }` |
+| `chat_models` | `server_error` (why its models are missing; absent when they aren't). Its models have `server: true`, `display_name` and `machine` (the address), and `remote` when on another computer |
+| `models_installed` | `serverError`; `localReachable`, whether this PC's Ollama answered (`reachable` is true when any connection did; left out when only another computer's models are used); rows have `server`, and `displayName` and `machine` as above |
+| `models_details` | Works. `configuredContext` is what the server reports, `parameters` is empty and `shape` holds nothing |
+| `models_delete`, `models_unload`, `models_test`, `models_fit_save` | Refuse these ids before anything is contacted |
+| `chat_estimate` and a record's `estimate` | `source` can also be `server` (reported) or `setting` (`contextLength`). `default` is the untouched 4,096: assumed, not known |
+| A reply's `request` | `api: "openai"` when it went to such a server (absent for Ollama), with `destination` |
+| A reply's `request.rounds[]` | `cachedTokens` when the server reports it. `promptTokens` includes them. Counts and timings a server leaves out are null or absent, never 0. `ollamaTotalMs` holds the server's prompt and writing time |
+| `chat_request_body` | Rebuilds the `/v1/chat/completions` body for these replies |
+| `telemetry_snapshot`, `game-mode` event | `game_server_kept` and `server_kept` (absent when false): a server on this PC keeps its model loaded through Game mode |
+
+A model setting of `num_ctx` is never sent to such a server. The other generation settings are sent
+only when changed. Ollama's request body is unchanged.
+
 ## Polish C: unsaved text and closing the window (added 2026-12-11)
 
 | Command | Arguments | Returns | Errors |
@@ -2035,3 +2116,48 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 While `unsaved` is true, a close of the main window is held back and the main window gets the
 `close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
 close goes through.
+
+## Stage S16: knowledge collections (added 2026-12-24)
+
+Design and reasons: `docs/architecture/2026-12-24-knowledge-collections.md`. Errors are plain
+sentences. A collection id has the same form as a chat id.
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `knowledge_list` | — | `{ collections: Row[], job: null \| { collection, status: Event } }` | the folder can't be read |
+| `knowledge_get` | `{ id }` | `Detail` | no such collection, damaged, newer version |
+| `knowledge_embedding` | — | `{ state: "ready" \| "off" \| "cloud" \| "missing" \| "unreachable", model, note }` | settings can't be read |
+| `knowledge_create` | `{ name }` | `Detail` | name empty, too long (80) or taken |
+| `knowledge_rename` | `{ id, name }` | `Detail` | as create and get |
+| `knowledge_delete` | `{ id }` | nothing; works for a damaged one | being indexed |
+| `knowledge_delete_all` | — | how many were deleted | a collection is being indexed |
+| `knowledge_add` | `{ id, kind: "file" \| "folder", onEvent }` | `null` (dialog closed) or `{ added, refused: [{ path, reason }], summary: Summary \| null }`. The system dialog runs in Rust; the page never sends a path | another job is running |
+| `knowledge_remove_source` | `{ id, source }` | `Detail` | being indexed, no such source |
+| `knowledge_index` | `{ id, source: string \| null, all, onEvent }` | `Summary`. `all`: every file again; otherwise only new and changed ones | another job is running |
+| `knowledge_check` | `{ id }` | `{ sources: [{ id, new, changed, missing, problem }] }`; reads no file | as get |
+| `knowledge_cancel` | — | whether a job was running | — |
+| `knowledge_pdf_bytes` | `{ id }` | the PDF's bytes (raw response), for the one-time id in a `pdf` event | the id is not waiting |
+| `knowledge_pdf_text` | `{ id, pdf: { text, pages, truncated } \| null, error: string \| null }` | whether the job was still waiting | — |
+| `chat_knowledge_set` | `{ chatId, collections: id[] }` | the saved ids; `[]` turns it off and removes the chat's key. The chat keeps its place in the list | chat not found, read-only, more than 20 |
+| `chat_knowledge_used` | `{ chatId, messageId }` | one word per passage of that reply, in order: `same`, `changed`, `missing`, `unchecked` (its stored path leads off this PC, so it was not looked at), `removed`, `collectionGone` | no such reply, no record |
+
+- `Row`: `{ id, name, state: "ok" | "newer" | "damaged", reason?, updatedAt, sources, files, indexed,
+  failed, passages, bytes }`; only `id`, `name`, `state`, `reason` and `bytes` when not `ok`.
+- `Detail`: `{ id, name, createdAt, updatedAt, bytes, passages, sources: [{ id, kind, path, addedAt,
+  problem, partial, missing, skipped: [{ path, reason }], skippedTotal, files: [{ id, label, state:
+  "indexed" | "noText" | "failed", reason, bytes, passages, pages, truncated, vectors, indexedAt,
+  disk: "same" | "changed" | "missing" | "unchecked" }] }] }`. `skipped` has at most 200;
+  `skippedTotal` counts all. `partial` is the reason only part of a folder was used, or null.
+- `Summary`: `{ indexed, unchanged, noText, failed, removed, skipped, cancelled, note }`.
+- `Event`: `{ type: "scanning" }`, `{ type: "file", done, total, label }`, `{ type: "embedding",
+  done, total }`, `{ type: "paused", paused }` (Game mode), `{ type: "pdf", id, label }`.
+
+| Existing | S16 additions |
+|---|---|
+| `chat_send` | `knowledge?: id[]`, a new chat's choice. An existing chat's own choice is used instead. With Knowledge on and a model on another computer, send, edit and regenerate are refused before anything is saved or sent. |
+| `chat_estimate` | `knowledge?: id[]`, as above. `parts.knowledge` (characters, the most the passages may take) only when Knowledge is on. |
+| chat file | `knowledge: id[]`, absent when off. |
+| `message.request` | `knowledge: { collections: [{ id, name }], budget, passages: [{ collectionId, collection, fileId, file, heading, page, place, text, cut, hash, keywordMatch, embeddingMatch }], message?, sentChars?, note? }`, absent when off. `message` is the user-role message as sent, right after the newest question. A round's `tokenBreakdown` has `knowledge` when passages went with it. `budget` is in characters; one that is about a token by itself (Chinese, Japanese, Thai, Korean) counts as a token's worth. |
+| a lookup's `suggestedBy` | also `<collection> › <file>` for a passage, or a workspace excerpt's file. |
+| settings | `knowledgeLimits: { fileMib, files, passages, answerTokens }`; `null` puts the defaults back. `interface.chipKnowledge` (default true). |
+| `usage_get`, backups, manifest | `folders.knowledge`; `counts.knowledge` and the store `knowledge`; store version `knowledge: 1`. |

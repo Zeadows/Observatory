@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-branch-show"
+description = "Enables the chat_branch_show command without any pre-configured scope."
+commands.allow = ["chat_branch_show"]
+
+[[permission]]
+identifier = "deny-chat-branch-show"
+description = "Denies the chat_branch_show command without any pre-configured scope."
+commands.deny = ["chat_branch_show"]

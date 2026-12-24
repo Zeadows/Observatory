@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-17 (0.6.0 published). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-24 (S16 on its branch; 0.6.0 published 2026-12-17). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -14,7 +14,45 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
-## Current state (2026-12-17)
+## Current state (2026-12-24)
+
+- **Stage 7 is merged (2026-12-24, after two reviews):** a connection to a
+  server that speaks the OpenAI chat API (Settings › Model › Your own server). Design, sources and
+  the full list of what works and doesn't:
+  `docs/architecture/2026-12-24-compatible-server-connection.md`.
+  - Code: `crates/observatory-ollama/src/compat.rs` (the second `InferenceProvider`),
+    `remote_ollama.rs` (both connections, `Kind`), `chat/service/turn.rs`, `compact.rs` and
+    `side_chat/service.rs` (all streams go through the provider), `settings/servercard.js` and
+    `serverfmt.js`. Tests: `compat_tests.rs`, `chat/service/server_tests.rs`,
+    `remote_ollama.rs`, `app/ui/tests/compatibleserver.test.js`.
+  - main (knowledge collections, branches and replay) is merged in. The existing tests for another
+    computer now run for both kinds of connection (`test_support.rs`: `both_kinds`,
+    `connect_elsewhere`), so a new consent test should use them too.
+  - Unverified: it has only met fake servers. No real `llama-server` (or KoboldCpp, TabbyAPI) was
+    run (the latter two are expected to work, from reading their source), no second computer was used, and nothing was looked at in the real window (the new
+    card, the picker's labels, narrow widths, large text). Check a real `llama-server` first:
+    tool calls, the thinking switch, the cached-token row and a request that is too long. Then
+    KoboldCpp: a long reply with tools (it sends nothing until it is done) and its context length.
+  - Not built: API keys, more than one saved server, and the later options in the design note.
+- **S16 knowledge collections are merged** (2026-12-24), after an independent review.
+  Design: `docs/architecture/2026-12-24-knowledge-collections.md`; commands and record fields: the
+  contract doc, "Stage S16". Rust: `app/src-tauri/src/knowledge/` (`store`, `passages`, `index`,
+  `search`, `service`, `limits`, `bridge`), `chat/service/knowledge.rs`, and `retrieval.rs`, which
+  holds the embedding and ranking code the workspace context (H5) now shares. Page:
+  `settings/knowledgetab.js`, `chat/knowledgechip.js`, `chat/knowledgeused.js`,
+  `chat/knowledgefmt.js`.
+  - Not verified: the real window, the system file dialog, a real embedding model or chat model,
+    pdf.js on real PDFs in a job, Linux, and a big folder's speed. The similarity floor (0.45) is
+    H5's and has not been tuned on real documents. I looked at the page and the chip only in a
+    headless browser with the mock bridge.
+  - The independent review found 13 problems and all are fixed on the branch, each with a test. The
+    parts worth knowing: `Source.left_out` remembers every file that was looked into and is not a
+    document (`skipped` holds only what the rules left out); the file limit counts documents, one
+    at a time, in `Job::run_all`; rows under an unreadable folder stay (`Listed::unknown`); stored
+    paths pass `policy::check_path_text` before the disk is asked; a backup copies one collection
+    under one lock (`StoreLocks::hold_collections`), so a question waits while a big one is copied.
+  - Left for later: sending passages to another computer after asking, a folder watcher, citations
+    in the reply, Office files and OCR.
 
 - **Roadmap order changed 2026-12-24:** `docs/architecture/2026-12-24-roadmap-research.md`
   (research on similar apps, engines and sandboxing; Workflows now built in the app). First
@@ -26,18 +64,33 @@ IDs (F1…F22) used below.
   The prototypes stay on branch `t3/sandbox-windows-writes` (unmerged). Open decision for me: a
   separate Windows account for commands (one admin prompt at setup) or Microsoft's MXC.
 
-- **Linux command sandbox and the sandbox report: built, partly proved on Linux (2026-12-24).**
-  Branch `t3/sandbox-linux-report`. Landlock and seccomp around every command on Linux,
-  `command.sandbox` in every started command's record on both systems, and a line for it in the
-  command's details. Design, limits and the test list:
-  `docs/architecture/2026-12-24-linux-command-sandbox.md`. The second Linux CI run
-  (kernel 6.8, Landlock level 4) ran the common tools under the limits. The three tests that try
-  every way out stopped early at a wrong expectation of mine (corrected since), so most of their attempts
-  have no result yet; "What is proved" in that note has the list. **Next:** the Linux CI run of the
-  corrected tests. A skipped sandbox test fails there when the kernel has Landlock. The new line in the command details, the Linux
-  setting "Block local connections" and the cache row in Settings › Usage have not been seen in the
-  real window. Not built: a setting for folders commands may change besides the workspace (adding
-  the folder to the workspace is the workaround), and hiding private files from commands.
+- **Linux command sandbox and the sandbox report: built, its limits proved on Linux 6.8
+  (2026-12-24).** Branch `t3/sandbox-linux-report`, with main merged in. Landlock and seccomp around
+  every command on Linux, `command.sandbox` in every started command's record on both systems, and
+  a line for it in the command's details, "What was sent" and Replay. Design, limits, the test list
+  and "What is proved": `docs/architecture/2026-12-24-linux-command-sandbox.md`.
+  - Linux CI run 51475743137: every escape test passed at Landlock levels 1, 2, 3 and 4, with local
+    connections allowed and blocked. Two tool tests failed: .NET (fixed in the app, not run since)
+    and read-only Git (the test was wrong).
+  - **Next:** read `dotnet_builds_offline` and `read_only_git_gets_no_folder` in the "Sandbox tests"
+    step of the next Linux run. The first prints what .NET does with several projects and with local
+    connections blocked; correct the note, and the help text of "Block local connections", from it.
+  - Not seen in the real window: the new line in the command details, "Block local connections" and
+    the cache row in Settings › Usage.
+  - Not built: a setting for folders commands may change besides the workspace (adding the folder to
+    the workspace is the workaround), and hiding private files from commands.
+- **S15 chat branching and replay (2026-12-24, merged after an independent review,
+  not seen in the real window).** Design `docs/architecture/2026-12-24-branching-and-replay.md`, commands in the
+  chat contract's S15 section. Rust: `chat/service/branching.rs`, `edits::undo_beside`,
+  `PermissionEngine::leave_branch`, `branches.rs` in `observatory-chats`. Page: `chat/branchpanel.js`,
+  `branchfmt.js`, `replayfmt.js`. Tests: `permissions/branch_tests.rs`, `branches_tests.rs`,
+  `app/ui/tests/branches.test.js`, and the chat self-test's branch step.
+  - Its safety review (2026-12-24) found nine things, all fixed on the branch: a panic on Try again
+    or Edit inside a summarised part with a remote model (`switch::unchosen_summary`), a Chat Only
+    version keeping the other version's workspace access, "Allow for this chat" stored before its
+    card was known to be waiting, and smaller ones. The fixes have not been reviewed.
+  - **Not checked:** the real window, a real model, a screen reader, Linux.
+
 - **0.6.0 is published** (2026-12-17, `Zeadows/Observatory-releases`, Windows installer and
   `.deb`, notes `docs/releases/v0.6.0.md`). It holds every fix from the final review
   (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, F1–F12), each reviewed by Opus before

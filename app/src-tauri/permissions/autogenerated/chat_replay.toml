@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-replay"
+description = "Enables the chat_replay command without any pre-configured scope."
+commands.allow = ["chat_replay"]
+
+[[permission]]
+identifier = "deny-chat-replay"
+description = "Denies the chat_replay command without any pre-configured scope."
+commands.deny = ["chat_replay"]

@@ -60,18 +60,32 @@ pub(super) fn should_compact(setup: &Setup, limits: ContextLimits, needed: u64) 
 }
 
 impl ChatService {
-    /// The context meter's numbers before sending (`chat_estimate`): the full next request
-    /// (system prompt, skills, tool definitions, the chat with its summaries applied, attached
-    /// files, and the draft with the files waiting to be sent) as a token estimate, the reply
-    /// allowance, the effective context and where it came from, the active summaries and the
-    /// messages they exclude. Never sends anything to the model (it reads `/api/show` and, when
-    /// nothing else sets the context, `/api/ps`).
+    /// [`Self::estimate_for`] a chat's own saved knowledge choice.
+    #[cfg(test)]
     pub fn estimate(
         &self,
         chat_id: Option<&str>,
         model: &str,
         draft: &str,
         attachments: &[String],
+    ) -> Result<Value, String> {
+        self.estimate_for(chat_id, model, draft, attachments, &[])
+    }
+
+    /// The context meter's numbers before sending (`chat_estimate`): the full next request
+    /// (system prompt, skills, tool definitions, the chat with its summaries applied, attached
+    /// files, and the draft with the files waiting to be sent) as a token estimate, the reply
+    /// allowance, the effective context and where it came from, the active summaries and the
+    /// messages they exclude. Never sends anything to the model (it reads `/api/show` and, when
+    /// nothing else sets the context, `/api/ps`).
+    /// `knowledge` is a new chat's choice of collections; an existing chat has its own.
+    pub fn estimate_for(
+        &self,
+        chat_id: Option<&str>,
+        model: &str,
+        draft: &str,
+        attachments: &[String],
+        knowledge: &[String],
     ) -> Result<Value, String> {
         if js_len(draft) > MAX_DRAFT_CHARS {
             return Err(format!(
@@ -147,6 +161,14 @@ impl ChatService {
             limits,
             self.policy,
         );
+        let searches = if chat_id.is_some() {
+            !super::knowledge::chosen(&chat).is_empty()
+        } else {
+            !knowledge.is_empty()
+        };
+        if searches && !setup.destination().remote {
+            super::knowledge::add_to_estimate(&mut estimate, &setup, limits, self.policy);
+        }
         let needed =
             estimate["tokens"].as_u64().unwrap_or(0) + estimate["reserve"].as_u64().unwrap_or(0);
         let auto_compact = should_compact(&setup, limits, needed)
@@ -333,7 +355,7 @@ impl ChatService {
         });
         let measured = context::measure(&request, attachment_chars, 0);
         let token_breakdown =
-            measured.token_breakdown(&request, 0, 0, 0, context::DEFAULT_CHARS_PER_TOKEN);
+            measured.token_breakdown(&request, 0, 0, 0, 0, context::DEFAULT_CHARS_PER_TOKEN);
         let model_name = setup.details.name.clone();
         self.events.record(
             EventKind::Compaction,
@@ -344,19 +366,24 @@ impl ChatService {
             ),
         );
         let mut text = String::new();
-        let outcome = setup.destination().client().stream_chat_attempts(
+        let provider = setup.destination().provider();
+        let _serving = setup
+            .destination()
+            .is_server_here()
+            .then(|| self.game.serving());
+        let outcome = provider.chat_stream_attempts(
             cancel,
             &self.config,
-            || {
+            &mut || {
                 if !allowed() {
                     return Err(observatory_ollama::OllamaError::new(
                         observatory_ollama::ErrorKind::RequestRefused,
-                        "The Ollama connection or this chat's history choice changed, so nothing more was sent.",
+                        "The connection or this chat's history choice changed, so nothing more was sent.",
                     ));
                 }
-                Ok(serde_json::to_vec(&request).expect("JSON values always serialise"))
+                Ok(provider.wire_bytes(&request))
             },
-            |event| {
+            &mut |event| {
                 if let ChatEvent::TextDelta { text: t } = event {
                     text.push_str(&t);
                 }
@@ -442,7 +469,7 @@ impl ChatService {
         let guard = self.claim(chat_id)?;
         let (setup, limits) = self.resolve_model_cancellable(model, &guard.cancel)?;
         if setup.destination().remote {
-            return Err("Compact now requires Ollama on this computer.".into());
+            return Err("Compact now requires a model on this computer.".into());
         }
         let chat = self
             .store
@@ -477,7 +504,7 @@ impl ChatService {
         }
         if setup.destination().remote {
             return Err(
-                "Compact now and automatic compaction require Ollama on this computer.".into(),
+                "Compact now and automatic compaction require a model on this computer.".into(),
             );
         }
         // Local only (checked above): each attempt still needs local models turned on.

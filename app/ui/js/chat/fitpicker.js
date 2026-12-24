@@ -8,9 +8,10 @@
 
 import { modelVerdict, contextFor, gpuMemory, cpuMemory } from './fit.js';
 import { optionsFor } from '../settings/prefs.js';
+import { isRemoteId, isServerId } from './chatfmt.js';
 
 const REFRESH_MS = 15000;
-const remote = (name) => name.startsWith('@remote:');
+const connected = (name) => isRemoteId(name) || isServerId(name);
 
 /**
  * `invoke` is tauri.core.invoke; `api` is settingsApi (loaded, details); `details` is the
@@ -63,7 +64,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     asking = true;
     await null; // let the page ask for the picked model's details first
     let changed = false;
-    const wanted = [...models].sort((a, b) => remote(a.name) - remote(b.name));
+    const wanted = [...models].sort((a, b) => connected(a.name) - connected(b.name));
     for (const m of wanted) {
       if (details.has(m.name)) continue;
       details.set(m.name, null);
@@ -85,8 +86,8 @@ export function startFitCheck({ invoke, api, details, onChange }) {
 
   /** The fit verdict for one installed model (ModelInfo), or null when it cannot be worked out. */
   function fitFor(info, settings) {
-    // The other computer's memory is not known, so its models get no verdict.
-    if (!info?.name || remote(info.name)) return null;
+    // The other computer's memory is not known, and a server says nothing of its own use, so neither gets a verdict.
+    if (!info?.name || connected(info.name)) return null;
     const d = details.get(info.name) ?? null;
     const holding = loaded.find((l) => l.name === info.name)?.sizeVram ?? 0;
     // As in Discover: with no graphics card reading, system memory alone.

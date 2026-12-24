@@ -273,13 +273,16 @@ const RULE = {
 };
 const ANSWER = { once: 'you allowed it once', chat: 'you allowed it for this chat', always: 'you always allowed it', task: 'you allowed changes for this reply', deny: 'you denied it', timeout: 'no answer in time', stopped: 'the reply was stopped', revoked: 'permission was withdrawn' };
 
+/** How an ask was answered ("you allowed it once"), or null when that wasn't recorded. */
+export const answerWords = (answer) => (answer ? ANSWER[answer] ?? String(answer) : null);
+
 /** One recorded decision as a line: "Read file: allowed (the profile allows it; Coding)". */
 export function decisionLine(d) {
   const tool = TOOL_LABEL[d?.tool] || (d?.tool === 'load_skill' ? 'Load skill' : String(d?.tool ?? 'tool'));
   const what = DECISION[d?.decision] ?? String(d?.decision ?? '?');
   const profileRule = d?.decision === 'allow' ? 'the profile allows it' : 'the chat’s profile doesn’t allow it';
   const why = [d?.rule === 'profile' ? profileRule : RULE[d?.rule] ?? d?.rule];
-  if (d?.answer) why.push(ANSWER[d.answer] ?? d.answer);
+  if (d?.answer) why.push(answerWords(d.answer));
   if (d?.timedOut) why.push('stopped: it took too long');
   const profile = typeof d?.profile === 'string' ? profileById(null, d.profile).label : null;
   if (profile) why.push(profile);

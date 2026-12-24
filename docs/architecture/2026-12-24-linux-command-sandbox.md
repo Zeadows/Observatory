@@ -1,10 +1,10 @@
 # Linux command sandbox (2026-12-24)
 
-Status: **built, and partly proved on a real kernel (Linux 6.8, Landlock level 4) by CI.** The changes
-made after that run are only type-checked for Linux until the next one. [What is proved and what
-isn't](#what-is-proved) has the list. This is step 1 of section 3
-in the [roadmap research](2026-12-24-roadmap-research.md). Windows has no equivalent yet; see
-[what I measured there](2026-12-24-windows-command-sandbox.md).
+Status: **built, and its limits proved by CI on a real kernel (Linux 6.8, Landlock levels 1 to 4).**
+What I changed for .NET after that run is only type-checked for Linux until the next one. [What is
+proved and what isn't](#what-is-proved) has the list. This is step 1 of section 3 in the [roadmap
+research](2026-12-24-roadmap-research.md). Windows has no equivalent yet; see [what I measured
+there](2026-12-24-windows-command-sandbox.md).
 
 ## What a command is held to
 
@@ -68,9 +68,10 @@ start and a way to pass it the rules, for no gain here.
   rule holds that open folder, so swapping the path afterwards changes nothing.
 - `landlock` 0.4.8 (MIT OR Apache-2.0) builds the rules. The seccomp filter is my own:
   `seccompiler` 0.5.0 doesn't refuse the x32 system calls, which mine does.
-- Commands may not make device files, not even in the workspace. One kind can still be made there on newer
-  kernels (and on older ones with the fix): number 0:0, which overlay file systems use to mark a deleted
-  file. Landlock counts it as a plain file, any account may make one, and it opens no device.
+- Commands may not make device files, not even in the workspace. One kind can still be made there on
+  newer kernels (and on older ones with the fix): number 0:0, which overlay file systems use to mark
+  a deleted file. Landlock counts it as a plain file, any account may make one, and it opens no
+  device.
 
 ## Temporary files and caches
 
@@ -99,6 +100,11 @@ one project plant something for another's. Now:
 Cargo's, Go's, npm's and Maven's downloads stay in the home folder, readable and not writable.
 NuGet needs one more setting for that: `DOTNET_CLI_HOME` moves its packages too, so `NUGET_PACKAGES`
 points back at `~/.nuget/packages` when it is there.
+
+`XDG_RUNTIME_DIR` is the command's temporary folder. Commands never got the desktop's own, and .NET (10
+and newer) keeps named locks there; without it, it tried the home folder and stopped.
+`UseSharedCompilation=false` makes .NET compile without its shared compiler program, which listens
+in `/tmp` and so can't start.
 
 Settings › Usage shows the size of the caches on Linux, with a button that clears them. While a
 command runs, that waits until it ends.
@@ -164,6 +170,13 @@ one text that Rust works out from this PC's kernel, not from the name of the sys
   folder, or a linked Git worktree whose main repository isn't in the workspace (commits fail).
 - Gradle: it writes in `~/.gradle`, which isn't redirected because its downloads are there, and its
   parts talk over local network sockets.
+- .NET, because some of its paths are fixed to `/tmp`:
+  - .NET 9 and older (and the first 10.0) make a lock there the first time an account uses `dotnet`, and
+    stop when they can't. Running any `dotnet` build once outside Observatory settles it for good.
+  - A build of several projects uses several processes that talk over sockets there. `-m:1` builds
+    them in one.
+  - `dotnet test` with VSTest talks to its test program over local TCP, which was refused before
+    this too. I know that from how it works and haven't tried it.
 - Programs that open the graphics card, make their own terminal, or insist on `/tmp`.
 - `uv` offline with its usual cache, and first use of a downloaded crate Cargo hasn't unpacked.
 
@@ -175,45 +188,51 @@ In `dev/commands/sandbox/tests.rs` and `tool_tests.rs`, all in the normal suite:
   device nodes. Also ordinary work inside, sockets, namespaces, keys, other programs' memory and
   leaked files. All at every level from 1 to the kernel's own, with local connections blocked and not.
   A test hook lowers the level.
-- The same from a program two starts further down, and with no Landlock, where the attempts succeed. That
-  shows they are real.
+- The same from a program two starts further down, and with no Landlock, where the attempts succeed.
+  That shows they are real.
 - One project's planted cache is never seen by another, and can't be written by its path.
 - A step that fails in the child, a second folder that leaves the workspace, a folder swapped for a
   link, a folder on another mount (when the temporary folder is one), spaces, accents and
   names that aren't UTF-8.
 - cargo, node, npm, python (with `multiprocessing`, venv and pytest), git with a hook, and go, each when
   installed and with local connections blocked and not; and sh.
-- .NET builds an empty project, only with local connections allowed.
+- .NET: one project with the newest SDK of every major version installed, for an account that has
+  used `dotnet` before and one that hasn't (which has to fail before .NET 10), and three projects
+  with `-m:1`. Three without it, and one with local connections blocked, are tried and their result
+  printed, not required.
 
 Java, uv and pnpm have no test, and .NET with packages has none beyond checking the setting. Without
-Landlock in the kernel the tests that need it print `SKIPPED`; `OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1`
-makes that a failure. The Linux CI job sets it when the runner's kernel lists Landlock, and warns when it
-doesn't.
+Landlock in the kernel the tests that need it print `SKIPPED`;
+`OBSERVATORY_REQUIRE_LANDLOCK_TESTS=1` makes that a failure. The Linux CI job sets it when the
+runner's kernel lists Landlock, and warns when it doesn't.
 
 ## What is proved
 
-From the Linux CI run of 2026-12-24, on kernel 6.8 with Landlock level 4:
+From the Linux CI run of 2026-12-24 (51475743137), on kernel 6.8 with Landlock level 4 and skipping
+forbidden. A test hook lowers the level, so levels 1 to 3 are the same kernel asked for less.
 
+| Test | Landlock levels | Result |
+|---|---|---|
+| Every attempt to get out: files, moves, links, swaps, unnamed files, device nodes, network, namespaces, keys, other programs, `/dev/shm` | 1, 2, 3 and 4 | Held, apart from the gaps the record names at that level |
+| The same with local connections blocked | 1, 2, 3 and 4 | Held, and the listening programs couldn't be reached |
+| The same from a program two starts further down | 4 | Held |
+| The same without Landlock | none | The attempts do their damage, so they are real |
+
+- **Also passed, at level 4:** a step that fails in the child, a folder swapped for a link, a second
+  folder, caches shared only with exactly the same folders, leftovers of a crash, the quick syntax
+  checks, the sentence after a failure, and NuGet's folder.
 - **Ran under the limits, with local connections allowed and blocked:** cargo build and test, git
   (add, commit with a hook, status, diff), go test, node, npm test, and python with
-  `multiprocessing` and venv. What `multiprocessing` loses when they are blocked is as described
-  above.
-- **Passed:** a step that fails in the child, a folder swapped for a link, a second folder, caches
-  kept apart by project, leftovers of a crash, the quick syntax checks, and the control without
-  Landlock, where the attempts do their damage.
-- **Not finished: the three tests that try every way out.** Each stopped at its first difference,
-  the 0:0 node above, made inside the workspace. The kernel's source shows that this is intended, so
-  the test expected the wrong thing. The attempts before it in the list were held (network,
-  namespaces, keys, creating, appending and deleting outside), at level 1 and, for programs two
-  starts down, at level 4. **The later ones have no result yet:** among them overwriting, moves,
-  links and swaps outside, other programs' memory, local services and the limits of `/dev/shm`. The
-  test now lists all differences at once, and tries real device numbers too.
+  `multiprocessing` and venv. A shell script ran with them allowed.
+- **Failed, for two reasons, both changed since:** `dotnet build` stopped with .NET 11 because of
+  the missing `XDG_RUNTIME_DIR` above. The test of read-only Git used a stand-in for Git from a
+  temporary folder, which the app rightly refuses; the test now starts it one step further down.
 
-No result at all yet:
+No result yet:
 
-- everything changed after that run: caches by set of folders, the sentence after a failure, labels
-  in the record, read-only Git trying to write, and .NET;
+- .NET with those changes, and read-only Git trying to write;
+- Landlock levels above 4, so the refusals that need 5, 6 or 9;
 - a folder on another mount (the runner's temporary folder isn't one) and pytest (not installed
   there);
-- levels 2 and 3 through the test hook, and levels above 4, so the refusals that need 5, 6 or 9;
+- whether Landlock alone stops one program tracing another: Ubuntu's own rule refuses that too;
 - the app's own window on Linux.

@@ -193,6 +193,7 @@ html[data-maximized] .win-icon-restore { display: block; }
 :root[data-strip-place="bottom"] .chat-main > :is(.composer, .chat-starters) { order: 2; }
 /* Chips the owner hid from the message box (never the permission chip or Send). */
 :root[data-chips-hidden~="attach"] .composer-chips .attach-btn,
+:root[data-chips-hidden~="knowledge"] .composer-chips .know-chip:not(.is-on),
 :root[data-chips-hidden~="thinking"] .composer-chips .think-chip,
 :root[data-chips-hidden~="context"] .composer-chips .chat-compact-slot,
 :root[data-chips-hidden~="context"] .composer-chips .context-meter,
@@ -203,7 +204,7 @@ html[data-maximized] .win-icon-restore { display: block; }
 
 /* ---- Windows contrast themes -------------------------------------------------------------- */
 @media (forced-colors: active) {
-  .win-btn, .status-chip, .side-item, .composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter,
+  .win-btn, .status-chip, .side-item, .composer-chips .perm-chip, .composer-chips .know-chip, .composer-chips .think-chip, .composer-chips .context-meter,
   .coding-tools .perm-chip, .coding-tools .context-meter, .model-chip {
     border: 1px solid ButtonText; color: ButtonText; }
   .win-btn:hover, .win-btn.is-hover, .win-close:hover, .side-link[aria-current="page"], .status-chip[aria-expanded="true"] {

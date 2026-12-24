@@ -113,17 +113,21 @@ export function statsLine(msg, extra = null) {
   const ex = normalizeStats(extra);
   const parts = [];
   const details = [];
-  if (msg?.model) parts.push(msg.model);
+  const own = msg?.request?.api === 'openai'; // stage 7: from your own server
+  if (msg?.model) parts.push(own ? serverName(msg.model) : modelDisplayName(msg.model));
   if (st) {
     const firstToken = st.firstTokenMs ?? ex?.firstTokenMs ?? null;
     // LOCAL's order (model · tokens · time · speed), plus time to first token when known.
     if (st.outputTokens) parts.push(`${count(st.outputTokens)} tokens`);
+    else if (own && st.outputTokens == null) parts.push('token counts unavailable');
     if (finite(st.totalMs)) parts.push(seconds(st.totalMs));
     const r = rate(st.tokensPerSec);
     if (r) parts.push(r);
+    else if (own && st.outputTokens) parts.push('speed unavailable');
     if (finite(firstToken)) parts.push(`first token ${seconds(firstToken)}`);
     if (st.doneReason === 'length') parts.push('hit the length limit');
 
+    if (own && st.outputTokens == null) details.push('Your server did not report token counts or timings for this reply.');
     if (finite(st.promptTokens)) details.push(`Prompt: ${count(st.promptTokens)} tokens${st.contextLimit ? ` of ${count(st.contextLimit)} context` : ''}`);
     if (finite(st.outputTokens)) details.push(`Reply: ${count(st.outputTokens)} tokens${r ? ` at ${r}` : ''}`);
     if (finite(firstToken)) details.push(`Time to first token: ${seconds(firstToken)}`);
@@ -148,12 +152,27 @@ export function sizeLabel(bytes) {
 export function ollamaStatus(models, { checkedAt = null } = {}) {
   const at = checkedAt ? ` Checked at ${new Date(checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.` : '';
   if (models?.reachable == null) return { state: 'none', text: 'Checking Ollama…', title: 'Asking Ollama which models are installed' };
+  if (!models.reachable && models.serverError && !models.remoteError && !models.error) {
+    return { state: 'down', text: 'Your server unavailable', title: models.serverError };
+  }
   if (!models.reachable && models.remoteError) return { state: 'down', text: 'Ollama unavailable', title: models.remoteError };
   if (!models.reachable) {
     return { state: 'down', text: 'Ollama not running', title: `Ollama did not answer at 127.0.0.1:11434.${models.error ? ` ${String(models.error).replace(/\.$/, '')}.` : ''}${at}` };
   }
   const n = Array.isArray(models.models) ? models.models.length : 0;
   const version = models.version ? ` ${models.version}` : '';
+  // Stage 7: models of your own server are not Ollama's, so they are never called that.
+  const own = n ? models.models.filter((m) => m.server).length : 0;
+  if (own) {
+    const words = (k) => `${k} ${k === 1 ? 'model' : 'models'}`;
+    const ollama = n - own;
+    return {
+      state: 'ok',
+      text: ollama ? `${words(n)} available` : `Your server · ${words(own)}`,
+      title: `Your server offers ${words(own)}.${ollama ? ` Ollama${version} has ${words(ollama)}.` : ''}${at}`,
+      ollama: ollama ? words(ollama) : '',
+    };
+  }
   if (!n) return { state: 'warn', text: 'Ollama · no models', title: `Ollama${version} is running with no models installed.${at}` };
   return {
     state: 'ok',
@@ -163,17 +182,34 @@ export function ollamaStatus(models, { checkedAt = null } = {}) {
 }
 
 /**
+ * Where a model id points (remote_ollama.rs). An id without one of these prefixes is this PC's
+ * Ollama. `@remote:` is Ollama on another computer, `@server:` your own server on this PC and
+ * `@remote-server:` your own server on another computer.
+ */
+export const isServerId = (id) => /^@(?:remote-)?server:/.test(String(id ?? ''));
+/** On another computer: Ollama or your own server. */
+export const isRemoteId = (id) => /^@remote(?:-server)?:/.test(String(id ?? ''));
+
+/** The name a compatible server's model is shown with: a file path without folders and `.gguf`. */
+function serverName(name) {
+  if (!/\.gguf$/i.test(name)) return name;
+  return name.split(/[\\/]/).pop().slice(0, -'.gguf'.length) || name;
+}
+
+/**
  * Text for a model option: "qwen3:8b  ·  8.2B · Q4_K_M", or just the name when `compact`
  * (a narrow chat header; the tooltip still has the rest).
  */
 export function modelDisplayName(id) {
-  return String(id ?? '').replace(/^@remote:[a-f0-9]{32}:/, '');
+  const name = String(id ?? '').replace(/^@(?:remote|server|remote-server):[a-f0-9]{32}:/, '');
+  return isServerId(id) ? serverName(name) : name;
 }
 
 export function modelLabel(info, { compact = false } = {}) {
   const extras = compact ? [] : [info?.parameter_size, info?.quantization].filter(Boolean);
   const name = info?.display_name ?? modelDisplayName(info?.name);
-  const label = [name, info?.machine].filter(Boolean).join(' · ');
+  const machine = info?.server ? `your server (${info.machine})` : info?.machine;
+  const label = [name, machine].filter(Boolean).join(' · ');
   return extras.length ? label + '  ·  ' + extras.join(' · ') : label;
 }
 
@@ -188,7 +224,8 @@ export function modelTitle(info) {
 
 /** Keep the chosen destination even when its catalog is unavailable. */
 export function chooseModel(models, { chatModel = null, saved = null } = {}) {
-  return chatModel || saved || models?.find((model) => !model.name.startsWith('@remote:'))?.name || null;
+  return chatModel || saved || (models?.find((model) => !isRemoteId(model.name) && !isServerId(model.name))
+    ?? models?.find((model) => !isRemoteId(model.name)))?.name || null;
 }
 
 export function selectedModelBlocker(catalog, model) {
@@ -200,7 +237,7 @@ export function selectedModelBlocker(catalog, model) {
 }
 
 export function remoteCodingNotice(model) {
-  return model?.startsWith('@remote:')
+  return isRemoteId(model)
     ? 'Coding chats send this machine the full paths of the workspace folders you allowed it to use.' : '';
 }
 
@@ -259,7 +296,8 @@ export function outboundLinkDialog(shown, href, { deceptive = false, readFiles =
 
 /**
  * The page's model list from `chat_models`' answer (Rust's ModelsReply). Each model keeps
- * every field Rust sent: `machine`, and `remote` for a model on the other computer.
+ * every field Rust sent: `machine`, `remote` for a model on another computer and `server` for
+ * one of your own server's.
  */
 export function modelsFromReply(result) {
   return {
@@ -268,6 +306,7 @@ export function modelsFromReply(result) {
     models: Array.isArray(result?.models) ? result.models : [],
     error: result?.error ?? null,
     remoteError: result?.remote_error ?? null,
+    serverError: result?.server_error ?? null,
   };
 }
 

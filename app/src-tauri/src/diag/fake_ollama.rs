@@ -61,11 +61,17 @@ impl FakeOllama {
     /// Bodies of the `/api/chat` requests received so far.
     #[cfg(test)]
     pub fn chat_bodies(&self) -> Vec<Value> {
+        self.bodies("/api/chat")
+    }
+
+    /// Bodies of the requests for `path` received so far.
+    #[cfg(test)]
+    pub fn bodies(&self, path: &str) -> Vec<Value> {
         self.requests
             .lock()
             .unwrap()
             .iter()
-            .filter(|(path, _)| path == "/api/chat")
+            .filter(|(p, _)| p == path)
             .map(|(_, body)| body.clone())
             .collect()
     }
@@ -164,6 +170,19 @@ pub fn done_line_for(body: &Value) -> Value {
     let mut line = done_line();
     line["prompt_eval_count"] = json!(prompt_tokens_of(body));
     line
+}
+
+/// Stage 7: a compatible server's streamed reply: each event, then `[DONE]`.
+#[cfg(test)]
+pub fn sse_reply(s: &mut TcpStream, events: &[Value]) {
+    let mut out = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    );
+    for event in events {
+        out.push_str(&format!("data: {event}\n\n"));
+    }
+    out.push_str("data: [DONE]\n\n");
+    let _ = s.write_all(out.as_bytes());
 }
 
 /// S5: Ollama 0.40.21's refusal of a request that does not fit (`truncate: false`, D14).

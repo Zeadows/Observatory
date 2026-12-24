@@ -11,7 +11,7 @@ test('an active notice says which program triggered Game mode and why', () => {
   assert.equal(gameModeView('active', full).detail,
     'Game mode is active because owlhunt.exe is full screen. Chat work pauses between steps and resumes automatically.');
   assert.match(gameModeView('unloaded', { ...full, reason: 'graphics' }).detail,
-    /because owlhunt\.exe is using the graphics card heavily\. Local models were unloaded\./);
+    /because owlhunt\.exe is using the graphics card heavily\. No local models are loaded now\./);
   assert.equal(gameModeView('unload_failed', full).active, true);
 });
 

@@ -33,7 +33,7 @@ never know about the app or each other's callers. The repository root is a virtu
 | Crate | Job | Start reading |
 |---|---|---|
 | `crates/observatory-core` | Telemetry: the owned sampler thread, in-session history, display rules (dash for missing, GiB = 1024³), read-only NVIDIA readings from a supervised `nvidia-smi`, and `child.rs` (children in a kill-on-close job object). No GUI code. Its integration tests are in `tests/`. | [`lib.rs`](../crates/observatory-core/src/lib.rs) |
-| `crates/observatory-ollama` | A loopback HTTP/1.1 client with an opt-in transport for another Ollama machine: models, streaming `/api/chat` as normalised events, cancel, timeouts, retries; the request body (`truncate: false`); the `InferenceProvider` trait | [`lib.rs`](../crates/observatory-ollama/src/lib.rs), [`provider.rs`](../crates/observatory-ollama/src/provider.rs) |
+| `crates/observatory-ollama` | A loopback HTTP/1.1 client with an opt-in transport for another machine: models, streaming chat as normalised events, cancel, timeouts, retries; the request body (`truncate: false`); the `InferenceProvider` trait and its two implementations, Ollama and servers that speak the OpenAI chat API (`compat.rs`) | [`lib.rs`](../crates/observatory-ollama/src/lib.rs), [`provider.rs`](../crates/observatory-ollama/src/provider.rs) |
 | `crates/observatory-chats` | Storage in LOCAL's byte-exact JSON format: chats, settings, uploads, the chat index, versions (`branches`), the LOCAL v1 layer; atomic, flushed writes | [`lib.rs`](../crates/observatory-chats/src/lib.rs) |
 | `app/src-tauri` (`observatory-app`) | The app: window, commands, services, permissions, log, self-tests, installer config | [`main.rs`](../app/src-tauri/src/main.rs) |
 
@@ -53,9 +53,11 @@ never know about the app or each other's callers. The repository root is a virtu
 Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settings`,
 `skills`, `dev` (the Coding tools: lookups, file changes with their Undo checkpoints,
 commands, workspace context and the path policy), `preview` (sandboxed HTML preview),
-`uploads`, `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
+`uploads`, `knowledge` (collections a chat may search; it shares `retrieval.rs` with the workspace
+context in `dev`), `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
 models, fit, tests, Discover), `local_ai`, `updates`, `diag` (app info, log export, self-test),
-`telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds another computer's approval
+`telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds the connections
+besides this PC's Ollama (Ollama on another computer, and my own server): addresses, approvals
 and transport. Each has a thin
 `bridge.rs` (the commands) and the logic beside it, tested on its own. Commands run their work
 off the main thread through [`bridge_util.rs`](../app/src-tauri/src/bridge_util.rs), which
@@ -85,8 +87,9 @@ also logs every error with the command's name.
 One folder, by default `%APPDATA%\com.zead.observatory` on Windows and
 `~/.local/share/com.zead.observatory` on Linux (Tauri's `app_data_dir`), or a temporary folder
 in the self-tests. [`paths.rs`](../app/src-tauri/src/paths.rs) (`AppPaths::under`) names what
-is inside, and a test fails if another module builds these paths. The one exception is
-`remote-ollama-approval.json`, which `remote_ollama.rs` names beside `settings.json`.
+is inside, and a test fails if another module builds these paths. The exceptions are
+`remote-ollama-approval.json` and `compatible-server-approval.json`, which `remote_ollama.rs`
+names beside `settings.json`.
 
 | Path | What |
 |---|---|
@@ -94,6 +97,7 @@ is inside, and a test fails if another module builds these paths. The one except
 | `chat-index.json` | the chat list cache (S6a); rebuilt whenever missing, damaged or stale |
 | `uploads/` | attached files, in LOCAL's layout |
 | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | my skills and their audit trail (moved to the older copy past 512 KB) |
+| `knowledge/<id>/` | a knowledge collection (S16): `collection.json` (sources and one row per file) and one file of passages and vectors per source file; in backups. See `docs/architecture/2026-12-24-knowledge-collections.md` |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
 | `logs/observatory.log` (+ `observatory.1.log`, `observatory.2.log`) | the structured log: rotated at 1 MiB; an older file not written for 14 days is deleted at start-up. If `logs/` can't be used, the log goes to `%TEMP%\Observatory\logs` with a warning |
@@ -105,11 +109,12 @@ is inside, and a test fails if another module builds these paths. The one except
 | `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
 | `sandbox/` | Linux: temporary files (`t/`, one folder per command) and caches (`c/`) of the commands the model runs; the only folder here they may write in. Not in backups |
 | `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
+| `compatible-server-approval.json` | the same for my own server when it is on another computer |
 | `downloads/` | the one-click Ollama installer while it runs (S8b) |
 
 The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory` on Windows. Its
 storage holds small page preferences (theme, Settings tab, Monitor view, Side Chat's "Can see
-main chat" choice per computer), apart from the data folder and not in backups.
+main chat" choice per computer, which other versions' commands were mentioned), apart from the data folder and not in backups.
 
 ## Chat storage format
 
@@ -119,7 +124,8 @@ so an unchanged part stays byte for byte. Observatory's additions are extra keys
 ignores: each assistant message's `request` (the compact "What was sent" record, S1a),
 summaries (S5) and **versions** (S6a): `messages` is always the conversation shown; versions
 not shown live under a top-level `branches: [{ parent, message }]`, absent when there are none,
-so a chat without versions is identical to LOCAL's. Files from a newer version open read-only.
+so a chat without versions is identical to LOCAL's. What each feature does with them is in the
+[branching note](architecture/2026-12-24-branching-and-replay.md) (S15). Files from a newer version open read-only.
 Ids must match `^[a-f0-9]{24}$`. Every save is written to a temporary file, flushed and renamed;
 a save over the 32 MiB read limit is refused. The full rules are in the
 [chat contract](architecture/2026-12-09-phase2c-chat-contract.md) (sections S1a, S3, S5, S6a)
@@ -148,10 +154,10 @@ call, in Rust, right before it runs:
 - nothing in a chat file, a model reply, a skill, tool output or an import can change a profile
   or rule
 - grants are bound to the model server that receives the turn (H2): chat approvals, saved
-  allow rules, command rules and project trust apply only to this PC's Ollama. Ollama on
-  another computer starts with no workspace access; Read, Write and Execute each need their
+  allow rules, command rules and project trust apply only to this PC's Ollama and to my own
+  server on this PC. A model server on another computer starts with no workspace access; Read, Write and Execute each need their
   own native confirmation for that address, stored with its network approval in
-  `remote-ollama-approval.json` and forgotten when the connection is turned off. With another
+  that connection's approval file and forgotten when the connection is turned off. With another
   computer, Bypass acts as Manual and Auto asks before every project check
   ([`remote_ollama.rs`](../app/src-tauri/src/remote_ollama.rs))
 
@@ -163,13 +169,15 @@ Web search and MCP are designed, not built:
 
 [`InferenceProvider`](../crates/observatory-ollama/src/provider.rs) (S5, D21) is what the chat
 needs from a model server: health, models, model details and context limits, loaded models, one
-streamed turn with cancel, unload. `OllamaProvider` is the only implementation, and
-`checked()` accepts loopback and explicitly configured self-hosted providers. The application validates and approves remote origins before supplying its Rust-side transport. It knows nothing about tools, permissions or
-storage. The chat service builds the request through it and estimates the context before
-sending. The streamed turn itself (main chat and Side Chat) still calls the Ollama client
-directly (`stream_chat_attempts` in `chat/service/turn.rs`, `stream_chat` in
-`side_chat/service.rs`), so the trait is not yet enough
-for a second kind of server. Only temporary failures before the first byte are retried (at
+streamed turn with cancel, unload. It has two implementations: `OllamaProvider`, and
+`CompatibleProvider` for a server that speaks the OpenAI chat API, with more detail from
+llama-server's `/props`
+([design](architecture/2026-12-24-compatible-server-connection.md)). `checked()` accepts loopback and explicitly configured self-hosted providers. The application validates and approves remote origins before supplying its Rust-side transport. It knows nothing about tools, permissions or
+storage. The chat service builds one neutral request, in the shape Ollama takes, and
+estimates the context before sending; `wire` turns it into the bytes for that server (unchanged
+for Ollama). Main chat, Side Chat and summaries all stream through the provider. Model ids say
+which connection they belong to (`@remote:`, `@server:`, `@remote-server:`; none is this PC's
+Ollama), and managing models stays Ollama only. Only temporary failures before the first byte are retried (at
 most three, shown), and the stats are saved.
 
 [`local_ai/`](../app/src-tauri/src/local_ai/mod.rs) (S8a) is the Local AI On/Off control and

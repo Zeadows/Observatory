@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-knowledge-check"
+description = "Enables the knowledge_check command without any pre-configured scope."
+commands.allow = ["knowledge_check"]
+
+[[permission]]
+identifier = "deny-knowledge-check"
+description = "Denies the knowledge_check command without any pre-configured scope."
+commands.deny = ["knowledge_check"]
