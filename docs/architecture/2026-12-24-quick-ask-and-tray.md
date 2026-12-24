@@ -37,7 +37,7 @@ other candidate, but it is never saved by design, and I want nothing lost.
   computer is not listed, the other computer is not contacted to build the list, and Rust refuses
   one that is named anyway. The box starts with my default chat model when it is local, else with
   the first one that can chat.
-- It does not use up the permission profile or effort waiting for "the next new chat".
+- It does not use up the permission profile, plug-ins or effort waiting for "the next new chat".
 
 ### The box
 
